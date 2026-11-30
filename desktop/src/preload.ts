@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, IpcRendererEvent, webUtils } from 'electron';
-import type { ElectronAPI } from '@verbweaver/shared';
+import type { ElectronAPI, FileChangeEvent } from '@verbweaver/shared';
 
 
 // Expose protected methods that allow the renderer process to use
@@ -70,10 +70,6 @@ const electronAPI: ElectronAPI = {
   setStoreValue: (key: string, value: any) => ipcRenderer.invoke('set-store-value', key, value),
   
   // Events with proper cleanup
-  onFileChanged: (callback: (event: IpcRendererEvent, path: string) => void) => {
-    ipcRenderer.on('file:changed', callback);
-    return () => ipcRenderer.removeListener('file:changed', callback);
-  },
   // Manual update check
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   onProjectOpened: (callback: (event: IpcRendererEvent, path: string) => void) => {
@@ -117,12 +113,10 @@ const electronAPI: ElectronAPI = {
   openInstallUrl: (url: string) => ipcRenderer.invoke('dependencies:openInstallUrl', url),
   
   // File watching
-  watchProject: (callback: (event: any) => void) => {
-    ipcRenderer.on('file:changed', callback);
-  },
-  
-  unwatchProject: () => {
-    ipcRenderer.removeAllListeners('file:changed');
+  watchProject: (callback: (change: FileChangeEvent) => void) => {
+    const listener = (_event: IpcRendererEvent, change: FileChangeEvent) => callback(change);
+    ipcRenderer.on('file:changed', listener);
+    return () => ipcRenderer.removeListener('file:changed', listener);
   },
   
   // Graph operations (new)

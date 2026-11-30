@@ -23,7 +23,8 @@ interface NodeState {
   error: string | null
   
   // Core operations
-  loadNodes: () => Promise<void>
+  /** `background` skips the loading flag, so refreshes don't flash spinners. */
+  loadNodes: (opts?: { background?: boolean }) => Promise<void>
   getNode: (path: string) => VerbweaverNode | undefined
   getNodesByFilter: (filter: NodeFilter) => VerbweaverNode[]
   
@@ -40,10 +41,31 @@ interface NodeState {
   createSoftLink: (sourcePath: string, targetPath: string) => Promise<void>
   removeSoftLink: (sourcePath: string, targetPath: string) => Promise<void>
   
-  // File watching
+  // File watching (issue #172): outside changes to project files refresh the views
+  /** The most recent batch of outside changes, for views that show file content (Editor). */
+  lastExternalChange: ExternalChange | null
+  /** Record a batch of changed paths and reload nodes once the burst settles. */
+  handleExternalChange: (paths: string[]) => void
   watchForChanges: () => void
   stopWatching: () => void
 }
+
+/** Project-relative paths ('/' separators) that changed outside the app. Empty = unknown. */
+export interface ExternalChange {
+  paths: string[]
+  at: number
+}
+
+/** Wait this long after the last change of a burst before reloading. */
+const EXTERNAL_CHANGE_DEBOUNCE_MS = 250
+
+// Debounce state for handleExternalChange (module level: one store per window)
+let externalTimer: ReturnType<typeof setTimeout> | null = null
+let externalPaths = new Set<string>()
+let externalUnknown = false
+let reloadRunning = false
+let reloadQueued = false
+let unwatchElectron: (() => void) | null = null
 
 // Define VerbweaverNode interface
 interface VerbweaverNode {
@@ -305,8 +327,9 @@ export const useNodeStore = create<NodeState>((set, get) => ({
   nodes: new Map(),
   isLoading: false,
   error: null,
+  lastExternalChange: null,
 
-  loadNodes: async () => {
+  loadNodes: async (opts) => {
     const { currentProject, currentProjectPath } = useProjectStore.getState();
     if (!currentProject && !currentProjectPath) {
       console.log('[NodeStore] No project selected');
@@ -314,7 +337,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     }
 
     console.log('[NodeStore] Loading nodes for project:', currentProjectPath || currentProject?.id);
-    set({ isLoading: true, error: null });
+    set(opts?.background === true ? { error: null } : { isLoading: true, error: null });
 
     try {
       if (isElectron() && currentProjectPath && window.electronAPI) {
@@ -757,37 +780,53 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     }
   },
 
+  handleExternalChange: (paths: string[]) => {
+    if (paths.length === 0) externalUnknown = true
+    paths.forEach(p => externalPaths.add(p.replace(/\\/g, '/')))
+    // Trailing debounce: every event pushes the reload back, so a burst ends in one reload
+    if (externalTimer) clearTimeout(externalTimer)
+    externalTimer = setTimeout(async () => {
+      externalTimer = null
+      const batch = externalUnknown ? [] : [...externalPaths]
+      externalPaths = new Set()
+      externalUnknown = false
+      if (reloadRunning) {
+        // A reload is in flight and may have read the files before this change; run one more
+        reloadQueued = true
+      } else {
+        reloadRunning = true
+        try {
+          do {
+            reloadQueued = false
+            await get().loadNodes({ background: true })
+          } while (reloadQueued)
+        } catch (error) {
+          console.error('[NodeStore] Refresh after outside change failed:', error)
+        } finally {
+          reloadRunning = false
+        }
+      }
+      set({ lastExternalChange: { paths: batch, at: Date.now() } })
+    }, EXTERNAL_CHANGE_DEBOUNCE_MS)
+  },
+
   watchForChanges: () => {
-    // Set up file watching
+    // Desktop: the main process watches the project folder. Web: the project websocket
+    // (services/websocket.ts) calls handleExternalChange.
+    get().stopWatching()
     if (isElectron() && window.electronAPI?.watchProject) {
-      // Use Electron's file watching API
-      let pending = false
-      let lastEventAt = 0
-      const DEBOUNCE_MS = 150
-      window.electronAPI.watchProject((event: any) => {
-        // Debounce bursts of file events to avoid load loops
-        const now = Date.now()
-        lastEventAt = now
-        if (pending) return
-        pending = true
-        setTimeout(async () => {
-          if (Date.now() - lastEventAt >= DEBOUNCE_MS) {
-            try { await get().loadNodes() } finally { pending = false }
-          } else {
-            pending = false
-          }
-        }, DEBOUNCE_MS)
-      });
-    } else {
-      // Use WebSocket for web version
-      // Implementation depends on backend WebSocket setup
+      unwatchElectron = window.electronAPI.watchProject(change => {
+        get().handleExternalChange(change?.paths ?? [])
+      })
     }
   },
 
   stopWatching: () => {
-    // Clean up file watching
-    if (isElectron() && window.electronAPI?.unwatchProject) {
-      window.electronAPI.unwatchProject();
-    }
+    unwatchElectron?.()
+    unwatchElectron = null
+    if (externalTimer) clearTimeout(externalTimer)
+    externalTimer = null
+    externalPaths = new Set()
+    externalUnknown = false
   }
 })) 

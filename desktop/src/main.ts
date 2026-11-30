@@ -22,6 +22,7 @@ import * as path from 'path';
 import * as fs from 'fs/promises';
 import matter from 'gray-matter';
 import * as jsYaml from 'js-yaml';
+import { ProjectWatcher } from './projectWatcher';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -211,6 +212,17 @@ async function loadDocsHiddenOnDesktop(docsPath: string): Promise<Set<string>> {
 const store = new Store({
   encryptionKey: process.env.ELECTRON_STORE_ENCRYPTION_KEY || 'verbweaver-secret-key'
 });
+
+// Watches the open project for outside changes and tells the renderer (issue #172)
+const projectWatcher = new ProjectWatcher((change) => {
+  mainWindow?.webContents.send('file:changed', change);
+});
+
+/** Make `projectPath` the current project for the main process and watch it. */
+function setCurrentProject(projectPath: string): void {
+  store.set('currentProjectPath', projectPath);
+  projectWatcher.start(projectPath);
+}
 
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
@@ -652,7 +664,7 @@ function createWindow() {
     if (existsSync(mostRecentProject)) {
       console.log('Auto-opening most recent project:', mostRecentProject);
       // Set the project path in the store
-      store.set('currentProjectPath', mostRecentProject);
+      setCurrentProject(mostRecentProject);
       // Notify the renderer after a short delay to ensure it's loaded
       setTimeout(() => {
         mainWindow?.webContents.send('project:opened', mostRecentProject);
@@ -1520,7 +1532,7 @@ function setupIpcHandlers() {
       }
       
       // Set current project path in electron-store for the main process
-      store.set('currentProjectPath', projectPath);
+      setCurrentProject(projectPath);
       // Cache userData path for renderer convenience
       try { store.set('userDataPath', app.getPath('userData')); } catch {}
       
@@ -1872,7 +1884,7 @@ function setupIpcHandlers() {
       }
       
       // Set current project path in electron-store for the main process
-      store.set('currentProjectPath', projectPath);
+      setCurrentProject(projectPath);
       // Cache userData path in case it wasn't already
       try { store.set('userDataPath', app.getPath('userData')); } catch {}
 
@@ -1950,10 +1962,6 @@ function setupIpcHandlers() {
         }
       });
       await fs.writeFile(absoluteFilePath, newFileContent, 'utf8');
-      
-      // Optionally, notify the renderer that the file has changed, if a generic file watcher isn't already doing this.
-      // mainWindow?.webContents.send('file:changed', absoluteFilePath);
-
     } catch (error) {
       console.error(`Failed to update node metadata for ${filePath}:`, error);
       throw error; // Re-throw to be caught by the renderer
@@ -3271,7 +3279,10 @@ app.on('before-quit', () => {
   }
 });
 
-app.on('will-quit', () => { try { void stopBackend(); } catch {} });
+app.on('will-quit', () => {
+  projectWatcher.stop();
+  try { void stopBackend(); } catch {}
+});
 app.on('quit', () => {
   if (process.platform === 'win32') {
     try { spawn('taskkill', ['/im', 'verbweaver-backend.exe', '/f']); } catch {}

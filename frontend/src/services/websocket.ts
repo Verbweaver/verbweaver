@@ -1,7 +1,8 @@
 import React from 'react';
 import { create } from 'zustand';
-import { WebSocketEventType, getWsUrl } from '@verbweaver/shared';
+import { WebSocketEventType, getWsUrl, isElectron } from '@verbweaver/shared';
 import { useNodeStore } from '../store/nodeStore';
+import { useAuthStore } from './auth';
 import toast from 'react-hot-toast';
 
 interface WebSocketState {
@@ -12,6 +13,11 @@ interface WebSocketState {
   disconnect: () => void;
   send: (event: any) => void;
 }
+
+// Reconnect state (issue #172): the project the app wants a socket for, and a pending retry
+const RECONNECT_MS = 5000;
+let wantedProjectId: string | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useWebSocketStore = create<WebSocketState>((set, get) => ({
   socket: null,
@@ -25,19 +31,10 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => ({
     if (socket) {
       disconnect();
     }
+    wantedProjectId = projectId;
 
-    // Get auth token
-    const token = localStorage.getItem('auth-storage');
-    let accessToken = null;
-    
-    if (token) {
-      try {
-        const authData = JSON.parse(token);
-        accessToken = authData.state?.accessToken;
-      } catch (error) {
-        console.error('Failed to parse auth token:', error);
-      }
-    }
+    // Use the auth store's token (it persists under its own key, not 'auth-storage')
+    const accessToken = useAuthStore.getState().accessToken;
 
     if (!accessToken) {
       set({ connectionError: 'No authentication token available' });
@@ -46,16 +43,27 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => ({
 
     // Create new WebSocket connection with dynamic URL
     const wsUrl = getWsUrl();
-    const ws = new WebSocket(`${wsUrl}/${projectId}?token=${accessToken}`);
+    const ws = new WebSocket(`${wsUrl}/${encodeURIComponent(projectId)}?token=${encodeURIComponent(accessToken)}`);
 
     ws.onopen = () => {
       console.log('WebSocket connected');
       set({ socket: ws, isConnected: true, connectionError: null });
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
+      // Ignore close events from a socket this store has already replaced
+      if (get().socket !== ws) return;
       console.log('WebSocket disconnected');
       set({ socket: null, isConnected: false });
+      // Reconnect after a dropped connection (e.g. backend restart) while the project is open.
+      // 4001 means the token was refused, so don't retry with the same one.
+      if (wantedProjectId === projectId && event.code !== 4001) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (wantedProjectId === projectId) get().connect(projectId);
+        }, RECONNECT_MS);
+      }
     };
 
     ws.onerror = (error) => {
@@ -77,6 +85,9 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => ({
 
   disconnect: () => {
     const { socket } = get();
+    wantedProjectId = null;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     if (socket) {
       socket.close();
       set({ socket: null, isConnected: false });
@@ -91,45 +102,28 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => ({
   }
 }));
 
+// Every change notice goes through the store's debounced refresh, so a burst of
+// messages leads to one reload
+function refresh(paths: string[]) {
+  useNodeStore.getState().handleExternalChange(paths);
+}
+
 // Handle incoming WebSocket messages
 function handleWebSocketMessage(message: any) {
-  const { type, data, event, path } = message;
+  const { type, data } = message;
 
   switch (type) {
     case 'connection':
-      console.log('WebSocket connection status:', data);
+      console.log('WebSocket connection status:', message.status);
       break;
       
     case 'file_change':
-      console.log('File change detected:', event, path);
-      // Reload nodes when files change
-      const nodeStore = useNodeStore.getState();
-      nodeStore.loadNodes().then(() => {
-        // Show a subtle notification
-        if (event === 'modified') {
-          toast.success(`File updated: ${path.split('/').pop()}`, {
-            duration: 2000,
-            position: 'bottom-right'
-          });
-        } else if (event === 'created') {
-          toast.success(`File created: ${path.split('/').pop()}`, {
-            duration: 2000,
-            position: 'bottom-right'
-          });
-        } else if (event === 'deleted') {
-          toast.error(`File deleted: ${path.split('/').pop()}`, {
-            duration: 2000,
-            position: 'bottom-right'
-          });
-        }
-      });
+      // The backend batches outside changes to the project's files (issue #172)
+      refresh(Array.isArray(message.paths) ? message.paths : []);
       break;
-      
+
     case 'refresh_required':
-      console.log('Refresh required');
-      // Reload all data
-      const store = useNodeStore.getState();
-      store.loadNodes();
+      refresh([]);
       break;
       
     case 'pong':
@@ -138,7 +132,7 @@ function handleWebSocketMessage(message: any) {
       
     case 'error':
       console.error('WebSocket error:', data);
-      toast.error(data.message || 'WebSocket error occurred');
+      toast.error(message.message || data?.message || 'WebSocket error occurred');
       break;
       
     // Legacy event types (for backwards compatibility)
@@ -156,32 +150,32 @@ function handleWebSocketMessage(message: any) {
       
     case WebSocketEventType.NODE_CREATE:
       // Add new node to graph
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.NODE_UPDATE:
       // Update existing node
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.NODE_DELETE:
       // Remove node from graph
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.EDGE_CREATE:
       // Add new edge to graph
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.EDGE_DELETE:
       // Remove edge from graph
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.FILE_UPDATE:
       // Update file content
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.TASK_CREATE:
@@ -189,7 +183,7 @@ function handleWebSocketMessage(message: any) {
     case WebSocketEventType.TASK_MOVE:
     case WebSocketEventType.TASK_DELETE:
       // Reload nodes since tasks are nodes
-      useNodeStore.getState().loadNodes();
+      refresh([]);
       break;
       
     case WebSocketEventType.COMMENT_CREATE:
@@ -215,7 +209,8 @@ export function useWebSocket(projectId?: string) {
 
   // Auto-connect when projectId changes
   React.useEffect(() => {
-    if (projectId) {
+    // Desktop watches files in the main process instead (see nodeStore.watchForChanges)
+    if (projectId && !isElectron()) {
       connect(projectId);
       
       // Set up ping interval to keep connection alive

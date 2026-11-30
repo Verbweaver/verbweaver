@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
-import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo } from 'lucide-react'
+import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
 import { editorApi } from '../api/editorApi'
 import { useProjectStore } from '../store/projectStore'
 import { useEditorStore } from '../store/editorStore'
@@ -403,6 +403,84 @@ function EditorView() {
     
     loadContent()
   }, [filePath, currentProject, loadFile, navigate, findEditorTab])
+
+  // Live refresh (#172): when the open file changes outside the app, reload it if it has no
+  // unsaved edits; otherwise keep the edits and say so. diskTextRef is the file's text as last
+  // loaded or saved, so the app's own saves (which the watcher also reports) are ignored.
+  const lastExternalChange = useNodeStore(s => s.lastExternalChange)
+  const diskTextRef = useRef<string | null>(null)
+  // Files whose text changed on disk while they had unsaved edits, with the new disk text. Shown as
+  // a banner above the page until the edits are saved, reloaded from disk or dismissed, so a
+  // missed toast doesn't hide the conflict. Keyed by file so it survives switching tabs.
+  const [diskConflicts, setDiskConflicts] = useState<Record<string, string>>({})
+  const clearDiskConflict = useCallback((key: string) => {
+    setDiskConflicts(prev => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    if (!isModified) diskTextRef.current = content
+  }, [content, isModified, loadedKey])
+  // Saving (or otherwise ending up with no unsaved edits) resolves the conflict
+  useEffect(() => {
+    if (!isModified && loadedKey) clearDiskConflict(loadedKey)
+  }, [isModified, loadedKey, clearDiskConflict])
+  useEffect(() => {
+    const key = loadedKey
+    if (!lastExternalChange || !key) return
+    const norm = key.replace(/\\/g, '/')
+    const root = (currentProjectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const rel = isElectron() && root && norm.startsWith(root + '/') ? norm.slice(root.length + 1) : norm
+    const { paths } = lastExternalChange
+    if (paths.length > 0 && !paths.includes(rel)) return
+    let cancelled = false
+    ;(async () => {
+      let latest: string | undefined
+      try {
+        if (isElectron() && window.electronAPI) {
+          latest = await window.electronAPI.readFile(key)
+        } else if (currentProject) {
+          latest = (await editorApi.getFile(currentProject.id, key))?.content
+        }
+      } catch {
+        return // deleted or unreadable: keep what is on screen
+      }
+      if (cancelled || latest === undefined || latest === diskTextRef.current) return
+      diskTextRef.current = latest
+      if (isModifiedRef.current) {
+        toast('This file changed on disk. Your unsaved edits are kept.', { id: `disk-change:${key}` })
+        setDiskConflicts(prev => ({ ...prev, [key]: latest as string }))
+        return
+      }
+      setContent(latest)
+      setIsModified(false)
+      if (!isElectron()) {
+        const file = useEditorStore.getState().currentFile
+        if (file) useEditorStore.getState().updateFileContent(file.id, latest)
+      }
+      setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+    })()
+    return () => { cancelled = true }
+    // Run only for new change batches, not when the file or content changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastExternalChange])
+
+  const diskConflictText = loadedKey ? diskConflicts[loadedKey] : undefined
+  // Banner action: drop the unsaved edits and show the version on disk
+  const reloadFromDisk = useCallback(() => {
+    if (!loadedKey || diskConflictText === undefined) return
+    setContent(diskConflictText)
+    setIsModified(false)
+    if (!isElectron()) {
+      const file = useEditorStore.getState().currentFile
+      if (file) useEditorStore.getState().updateFileContent(file.id, diskConflictText)
+    }
+    clearDiskConflict(loadedKey)
+    setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+  }, [loadedKey, diskConflictText, clearDiskConflict])
 
   // An Editor tab without a file must not keep showing the file from the tab you came from:
   // the same Editor stays mounted for /editor and /editor/<file> (#164)
@@ -1214,6 +1292,30 @@ function EditorView() {
           </button>
         </div>
       </div>
+
+      {diskConflictText !== undefined && loadedKey && (
+        <div
+          role="alert"
+          className="flex items-center gap-3 px-4 py-2 text-sm border-b bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950 dark:border-amber-800 dark:text-amber-100"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span className="flex-1">
+            This file changed on disk while you had unsaved edits. Saving will replace the version on disk.
+          </span>
+          <button
+            onClick={reloadFromDisk}
+            className="px-2 py-1 rounded border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900"
+          >
+            Reload from disk
+          </button>
+          <button
+            onClick={() => clearDiskConflict(loadedKey)}
+            className="px-2 py-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900"
+          >
+            Keep my edits
+          </button>
+        </div>
+      )}
 
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">

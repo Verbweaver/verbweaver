@@ -18,7 +18,6 @@ import {
 } from '@xyflow/react'
 import { useProjectStore } from '../store/projectStore'
 import { useNodeStore } from '../store/nodeStore'
-import { useWebSocket } from '../services/websocket'
 import { useTabStore } from '../store/tabStore'
 import { TemplateSelectionDialog } from '../components/TemplateSelectionDialog'
 import { FolderCreateDialog } from '../components/FolderCreateDialog'
@@ -436,10 +435,6 @@ function GraphView() {
     })
     return result
   }
-
-  // Connect WebSocket for real-time updates
-  const projectId = currentProject?.id?.toString()
-  useWebSocket(projectId)
 
   // Load nodes when component mounts or project changes
   useEffect(() => {

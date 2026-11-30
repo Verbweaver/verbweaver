@@ -13,6 +13,7 @@ import FileCreateDialog from './FileCreateDialog'
 import { PromptDialog } from '../PromptDialog'
 import toast from 'react-hot-toast'
 import { useTabStore } from '../../store/tabStore'
+import { useNodeStore } from '../../store/nodeStore'
 import { isElectron } from '@verbweaver/shared'
 import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
@@ -51,6 +52,13 @@ function EditorSidebar() {
     }
   }, [currentProject, currentProjectPath])
 
+  // Live refresh (#172): files added, removed or renamed outside the app show up in the list
+  const lastExternalChange = useNodeStore(s => s.lastExternalChange)
+  useEffect(() => {
+    if (lastExternalChange && currentProject) loadFileTree({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastExternalChange])
+
   // Keep a ref of latest tree for async preloading
   useEffect(() => {
     fileTreeRef.current = fileTree
@@ -65,10 +73,11 @@ function EditorSidebar() {
     return () => window.removeEventListener('refresh-file-tree', handleRefresh as EventListener)
   }, [])
 
-  const loadFileTree = async () => {
+  // `background` refreshes in place without the loading placeholder (used by live refresh)
+  const loadFileTree = async (opts?: { background?: boolean }) => {
     if (!currentProject) return
     
-    setIsLoading(true)
+    if (opts?.background !== true) setIsLoading(true)
     try {
       if (isElectron() && currentProjectPath && window.electronAPI && !findOpen) {
         // For Electron, read the actual project structure
@@ -691,7 +700,7 @@ Add any additional notes or references here.
             <FolderOpen className="w-4 h-4" />
           </button>
           <button
-            onClick={loadFileTree}
+            onClick={() => loadFileTree()}
             className="p-1 rounded hover:bg-accent"
             title="Refresh files"
           >

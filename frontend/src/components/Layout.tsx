@@ -9,6 +9,8 @@ import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { isElectron, STORAGE_KEYS } from '@verbweaver/shared'
 import { useProjectStore } from '../store/projectStore'
 import { useTabStore, Tab } from '../store/tabStore'
+import { useNodeStore } from '../store/nodeStore'
+import { useWebSocket } from '../services/websocket'
 
 // Check if we're in Electron
 
@@ -22,6 +24,15 @@ function Layout() {
   // briefly be the folder path while the backend starts), by project id on web
   const projectKey = isElectron() ? currentProjectPath : (currentProject?.id || null)
   const navigate = useNavigate()
+  // Live refresh when project files change outside the app (issue #172). Mounted here so every
+  // view gets it. Web: the project websocket. Desktop: the main-process folder watcher.
+  useWebSocket(isElectron() ? undefined : (currentProject?.id ? String(currentProject.id) : undefined))
+  useEffect(() => {
+    if (!projectKey) return
+    const { watchForChanges, stopWatching } = useNodeStore.getState()
+    watchForChanges()
+    return () => stopWatching()
+  }, [projectKey])
   // One-time donation prompt on 5th app open (idempotent per session)
   useEffect(() => {
     try {

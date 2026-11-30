@@ -15,7 +15,7 @@ The **Files** list shows your project's folders and pages. Click a page to open 
 - **Rename** the selected page or folder.
 - **Upload file(s)**, such as images or PDFs. They're stored in the project's `uploads` folder.
 - **Find in Files**: search the text of every page.
-- **Refresh files**: show changes made outside Verbweaver.
+- **Refresh files**: reload the list. You rarely need it: changes made outside Verbweaver, for example in another editor or by syncing, show up on their own within a moment.
 
 ## The toolbar
 
@@ -29,6 +29,8 @@ Above the page:
 - Make the text smaller or larger, **Duplicate file**, **Close file** (closes its tab), or **Delete node**.
 
 On a Mac, use **⌘** instead of **Ctrl**.
+
+If the open page changes outside Verbweaver, the Editor shows the new version. If you have unsaved changes on that page, Verbweaver keeps them and shows a bar above the page. Choose **Reload from disk** to drop your changes and see the new version, or **Keep my edits** to hide the bar. Saving keeps your version and replaces the one on disk.
 
 If you have unsaved changes, save them before you add or remove links or attachments, or switch the task on or off. Until you save, those buttons are greyed out.
 

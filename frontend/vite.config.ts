@@ -50,6 +50,11 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true
+      },
+      // Live refresh websocket (issue #172); nginx/nginx.conf proxies /ws the same way
+      '/ws': {
+        target: 'ws://localhost:8000',
+        ws: true
       }
     }
   }

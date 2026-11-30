@@ -59,12 +59,12 @@ Errors use FastAPI's default body: `{"detail": "..."}`.
 
 ## WebSocket
 
-`/ws/{project_id}?token=<access_token>` sends JSON messages for one project:
+`/ws/{project_id}?token=<access_token>` sends JSON messages for one project. The token must belong to the project's owner; otherwise the server closes the socket with code `4001`. The desktop app doesn't use this socket: its main process watches the project folder and sends the same batches to the renderer over the `file:changed` IPC event.
 
 | `type` | Direction | Meaning |
 |---|---|---|
-| `connection` | server to client | `status` is `connected` (with `project_id`, `user_id`) or `disconnected` |
-| `file_change` | server to client | a file in the project changed |
+| `connection` | server to client | sent once on connect: `status` is `connected`, with `project_id` and `user_id` |
+| `file_change` | server to client | files in the project changed outside the app. `paths` lists them, relative to the repo root with `/` separators. Events are batched over about 300 ms, so a `git pull` sends one message |
 | `ping` / `pong` | client sends `ping`, server answers `pong` | keep-alive |
 | `refresh` / `refresh_required` | client sends `refresh`, server broadcasts `refresh_required` | ask every client to reload |
 | `error` | server to client | the client sent invalid JSON |
