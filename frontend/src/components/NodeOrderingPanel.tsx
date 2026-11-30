@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { FileText, GripVertical, X, Check, ArrowUpDown, ArrowUp, ArrowDown, ArrowUpToLine, ArrowDownToLine, Shuffle, Calendar, Hash } from 'lucide-react'
+import { FileText, GripVertical, X, ArrowUpDown, ArrowUp, ArrowDown, ArrowUpToLine, ArrowDownToLine, Shuffle, Calendar, Hash } from 'lucide-react'
 import { useNodeStore } from '../store/nodeStore'
 import { useCompilerStore } from '../store/compilerStore'
-import { useThemeStore } from '../store/themeStore'
 import clsx from 'clsx'
 
 interface NodeOrderingPanelProps {
@@ -191,7 +190,6 @@ function toOrderedNode(path: string, node: { path: string; name: string; metadat
 
 function NodeOrderingPanel({ selectedNodes, onOrderChange, onRemoveNodes, orderedNodes: orderedNodesProp }: NodeOrderingPanelProps) {
   const { getNode, nodes: nodeMap } = useNodeStore()
-  const { theme } = useThemeStore()
   const { 
     selectedNodeIndices, 
     lastClickedIndex, 

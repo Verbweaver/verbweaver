@@ -10,15 +10,13 @@ import io
 import os
 import re
 import yaml
-from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.database import get_db
+from app.db.session import get_db
 from app.models.project import Project
 from app.models.user import User
 from app.core.security import get_current_user
-from app.services.git_service import GitService
 from app.services.template_service import TemplateService
 from app.services.font_service import front_matter_font, front_matter_mainfont, list_installed_fonts, variable_only_fonts
 
@@ -31,11 +29,6 @@ class CompileRequest(BaseModel):
     custom_variables: Optional[Dict[str, Any]] = None
     node_variables: Optional[Dict[str, Dict[str, Any]]] = None
     options: Dict[str, Any]
-
-class CompileResponse(BaseModel):
-    success: bool
-    message: str
-    filename: str
 
 def _coerce_to_type(value: Any, var_def: Any) -> Any:
     """Convert a text value to the type a schema variable declares (boolean or number)."""
@@ -137,7 +130,6 @@ class ContentAggregator:
             try:
                 # Parse simple CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H
                 parts = {kv.split(':')[0]: kv.split(':')[1] for kv in vector.split('/') if ':' in kv}
-                ver = vector.split('/')[0]
                 scope = parts.get('S', 'U')
                 AV = {'N':0.85,'A':0.62,'L':0.55,'P':0.2}.get(parts.get('AV','N'),0.85)
                 AC = {'L':0.77,'H':0.44}.get(parts.get('AC','L'),0.77)
@@ -789,77 +781,6 @@ class ContentAggregator:
             cleaned_lines.append(line)
         
         return '\n'.join(cleaned_lines).strip()
-    
-    def _add_embedded_files(self, content: str, node_path: str, include_metadata: bool = True) -> Optional[str]:
-        """Add embedded files section if task has uploaded files"""
-        try:
-            # Parse front matter to get task metadata
-            
-            # Extract YAML front matter
-            yaml_match = re.match(r'^---\s*\n(.*?)\n---\s*\n', content, re.DOTALL)
-            if not yaml_match:
-                return None
-            
-            yaml_content = yaml_match.group(1)
-            metadata = yaml.safe_load(yaml_content) if yaml_content else {}
-            
-            # Check for task metadata and files
-            task_metadata = metadata.get('task', {})
-            files = task_metadata.get('files', [])
-            
-            if not files:
-                return None
-            
-            # Filter out empty or invalid file entries
-            valid_files = []
-            for file_info in files:
-                if file_info and isinstance(file_info, dict):
-                    file_name = file_info.get('originalName') or file_info.get('name')
-                    if file_name and file_name.strip():  # Only include files with valid names
-                        valid_files.append(file_info)
-            
-            if not valid_files:
-                return None
-            
-            # Create embedded files section only if metadata should be included
-            if not include_metadata:
-                return None
-                
-            sections = []
-            sections.append("### Attachments\n\n")
-            
-            for file_info in valid_files:
-                file_name = file_info.get('originalName') or file_info.get('name', 'Unknown File')
-                file_size = file_info.get('size', 0)
-                uploaded_at = file_info.get('uploadedAt', '')
-                
-                # Format file size
-                size_str = self._format_file_size(file_size)
-                
-                # Create the attachment line
-                attachment_line = f"- **{file_name}** ({size_str})"
-                if uploaded_at:
-                    # Format the date nicely
-                    try:
-                        from datetime import datetime, timezone
-                        dt = datetime.fromisoformat(uploaded_at.replace('Z', '+00:00'))
-                        formatted_date = dt.strftime('%Y-%m-%d %H:%M')
-                        attachment_line += f" - Uploaded: {formatted_date}"
-                    except:
-                        attachment_line += f" - Uploaded: {uploaded_at}"
-                
-                sections.append(attachment_line)
-                sections.append("")  # Add empty line between list items
-            
-            # Remove the last empty line if we have attachments
-            if valid_files and sections[-1] == "":
-                sections.pop()
-            
-            return '\n'.join(sections)
-            
-        except Exception as e:
-            print(f"Error processing embedded files for {node_path}: {e}")
-            return None
     
     def _format_file_size(self, bytes: int) -> str:
         """Format file size in human readable format"""

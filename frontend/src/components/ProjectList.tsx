@@ -4,7 +4,6 @@ import { projectsApi, Project } from '../api/projects'
 import { useProjectStore } from '../store/projectStore'
 import NewProjectDialog from './NewProjectDialog'
 
-const isElectron = window.electronAPI !== undefined
 
 export default function ProjectList() {
   const [projects, setProjects] = useState<Project[]>([])

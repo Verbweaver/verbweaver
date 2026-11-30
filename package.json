@@ -4,7 +4,6 @@
   "description": "A writing and design platform that thinks in relationships (graphs)",
   "private": true,
   "workspaces": [
-    "backend",
     "frontend",
     "shared",
     "desktop"
@@ -19,17 +18,16 @@
     "build:frontend": "cd frontend && npm run build",
     "build:backend": "cd backend && echo 'Backend is Python, no build needed'",
     "build:desktop": "cd desktop && npm run build",
-    "test": "npm run test --workspaces",
-    "lint": "npm run lint --workspaces",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
     "docs:screenshots": "node scripts/help-screenshots/capture.mjs",
     "test:e2e": "playwright test -c tests/e2e/playwright.config.mjs",
     "test:compiler-stress": "node scripts/compiler-stress/stress.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@types/path-browserify": "^1.0.3",
     "concurrently": "^7.6.0",
-    "electron": "^45.3.4",
+    "electron": "45.3.4",
     "playwright-core": "^1.65.1"
   },
   "engines": {
@@ -51,7 +49,6 @@
   "license": "MIT",
   "dependencies": {
     "@types/js-yaml": "^4.0.9",
-    "gray-matter": "^4.0.3",
     "js-yaml": "^4.1.0"
   }
 }

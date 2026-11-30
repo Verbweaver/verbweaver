@@ -12,7 +12,7 @@ import yaml
 from pathlib import Path
 # import os # No longer directly needed here
 
-from app.database import get_db
+from app.db.session import get_db
 from app.models import Project
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse # GitConfigBase removed as initialize_project returns it
 from app.services.git_service import GitService

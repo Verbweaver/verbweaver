@@ -22,7 +22,7 @@ import { useWebSocket } from '../services/websocket'
 import { useTabStore } from '../store/tabStore'
 import { TemplateSelectionDialog } from '../components/TemplateSelectionDialog'
 import { FolderCreateDialog } from '../components/FolderCreateDialog'
-import { templatesApi, Template as ApiTemplate } from '../api/templates';
+import { templatesApi } from '../api/templates';
 import { apiClient } from '../api/client'
 import CustomNode from '../components/graph/CustomNode'
 import NodeContextMenu from '../components/graph/NodeContextMenu'
@@ -31,38 +31,26 @@ import SharedCreateLinkModal from '../components/common/CreateLinkModal'
 import { FileStorage, StoredFile } from '../utils/fileStorage'
 import { getLinkedNodes } from '../utils/nodeLinks'
 import { attachFilesToNode } from '../utils/nodeAttachments'
-import { Paperclip, ListTree, Loader2, LineChart, Network, Layers, HelpCircle, ImageDown } from 'lucide-react'
+import { ListTree, Loader2, LineChart, Network, Layers, HelpCircle, ImageDown } from 'lucide-react'
 import type { NodeFilterState } from '../components/NodeFiltersDialog'
 import FilterList from '../components/FilterList'
 import { filterEntries, matchesFilterSet, normalizeFilters } from '../utils/nodeFilters'
 // @ts-ignore: type stub provided in global.d.ts; package installed at runtime
 import * as htmlToImage from 'html-to-image'
 import clsx from 'clsx'
-import { HELP_DOCS, HELP_GRAPH_SECTIONS, STORAGE_KEYS } from '@verbweaver/shared'
+import { HELP_DOCS, HELP_GRAPH_SECTIONS, STORAGE_KEYS, isElectron, NODE_TYPES } from '@verbweaver/shared'
 import { useOpenHelp } from '../hooks/useOpenHelp'
 import LayoutControls from '../components/graph/LayoutControls'
 import { editorApi } from '../api/editorApi'
 import { projectsApi } from '../api/projects'
 import yaml from 'js-yaml'
 import ConfirmDialog from '../components/ConfirmDialog'
-import { NODE_TYPES } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { createNodeFromTemplateDesktop } from '../api/desktop-templates';
 import ProgressionPanel from '../components/progression/ProgressionPanel'
 import GroupView from '../views/GroupView'
 import GroupManagerPanel from '../components/GroupManagerPanel'
 import GroupOptionsTray from '../components/GroupOptionsTray'
-// DnD for Outline
-import {
-  DndContext,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  DragOverlay,
-  closestCenter,
-  useDraggable,
-  useDroppable,
-} from '@dnd-kit/core'
 import { getLayoutedElements, getExpandedLayout, LayoutDirection } from '../utils/graphLayout'
 
 // Define custom node types
@@ -71,7 +59,6 @@ const nodeTypes: NodeTypes = {
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 // Absolute path of a project's outline/positions file
 const outlineAbsPath = (projectPath: string) =>
   `${projectPath}/.verbweaver/outline.yaml`.replace(/\\/g, '/').replace(/\/\//g, '/')
@@ -84,7 +71,7 @@ function GraphView() {
   const reactFlow = useReactFlow()
   const focusAppliedRef = useRef<string | null>(null)
   const { currentProject, currentProjectPath } = useProjectStore()
-  const { nodes: verbweaverNodes, loadNodes, updateNode, createNode, deleteNode, createSoftLink, removeSoftLink } = useNodeStore()
+  const { nodes: verbweaverNodes, loadNodes, updateNode, deleteNode, createSoftLink, removeSoftLink } = useNodeStore()
   // The Graph tab this view is showing. Filters, sub-view and title are kept per Graph tab, and
   // the same Graph stays mounted when you switch between two Graph tabs.
   const activeGraphTabId = useTabStore(s => {
@@ -98,7 +85,6 @@ function GraphView() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string; edgeId?: string; isFolder?: boolean; hasTask?: boolean } | null>(null)
-  const [selectedNode, setSelectedNode] = useState<string | null>(null)
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false)
   // Template picked from the canvas menu's "From Template" list, preselected in the dialog
   const [initialTemplatePath, setInitialTemplatePath] = useState<string | undefined>()
@@ -139,10 +125,9 @@ function GraphView() {
     }
   })
   // Hide completed tasks (Mind Map)
-  const HIDE_COMPLETED_LOCAL_KEY = 'verbweaver_graph_hide_completed_tasks'
   const [hideCompletedTasks, setHideCompletedTasks] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(HIDE_COMPLETED_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_HIDE_COMPLETED_TASKS)
       return raw === 'true'
     } catch {
       return false
@@ -150,10 +135,9 @@ function GraphView() {
   })
 
   // Display one-way links (Mind Map)
-  const SHOW_ONE_WAY_LOCAL_KEY = 'verbweaver_graph_show_one_way_links'
   const [showOneWayLinks, setShowOneWayLinks] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(SHOW_ONE_WAY_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_SHOW_ONE_WAY_LINKS)
       if (raw === null) return true
       return raw === 'true'
     } catch {
@@ -162,10 +146,9 @@ function GraphView() {
   })
 
   // Collapsible Options tray (Mind Map)
-  const OPTIONS_OPEN_LOCAL_KEY = 'verbweaver_graph_options_open'
   const [optionsOpen, setOptionsOpen] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(OPTIONS_OPEN_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_OPTIONS_OPEN)
       if (raw === null) return true
       return raw === 'true'
     } catch {
@@ -237,7 +220,7 @@ function GraphView() {
   graphCollapsedRef.current = graphCollapsed
   // Where positions are stored for the open project (desktop: project folder; web: project id).
   // Saves are only allowed once the saved state for this key has been read (#111, #112).
-  const storageKey = isElectron ? (currentProjectPath || null) : (currentProject?.id ? String(currentProject.id) : null)
+  const storageKey = isElectron() ? (currentProjectPath || null) : (currentProject?.id ? String(currentProject.id) : null)
   const loadedForRef = useRef<string | null>(null)
   const lastSavedRef = useRef<string>('')
   const saveChainRef = useRef<Promise<void>>(Promise.resolve())
@@ -281,7 +264,7 @@ function GraphView() {
       // False when stored state exists but couldn't be read: show defaults, but don't save over it
       let canSave = true
       try {
-        if (!isElectron) {
+        if (!isElectron()) {
           const settings: any = await projectsApi.getProjectSettings(currentProject.id)
           if (settings && typeof settings.outlineMap === 'object') outline = settings.outlineMap
           if (settings && typeof settings.graphPositions === 'object') positions = settings.graphPositions
@@ -367,7 +350,7 @@ function GraphView() {
     if (!currentProject?.id) return
     const run = async () => {
       try {
-        if (!isElectron) {
+        if (!isElectron()) {
           // Web: store in project settings to avoid file API constraints
           const settings = await projectsApi.getProjectSettings(currentProject.id)
           await projectsApi.updateProjectSettings(currentProject.id, { ...(settings || {}), outlineMap: map })
@@ -393,7 +376,7 @@ function GraphView() {
   const persistGraphState = useCallback(async (folderPositions: Record<string, { x: number; y: number }>, collapsedMap: Record<string, boolean>) => {
     if (!currentProject?.id) return
     try {
-      if (!isElectron) {
+      if (!isElectron()) {
         const settings = await projectsApi.getProjectSettings(currentProject.id)
         const next = { ...(settings || {}), graphPositions: folderPositions, graphCollapsed: collapsedMap }
         await projectsApi.updateProjectSettings(currentProject.id, next)
@@ -598,41 +581,6 @@ function GraphView() {
     if (!currentProject || !positionsReady) return
     let cancelled = false
     if (currentProject && positionsReady) {
-      // Equality helpers to avoid unnecessary state updates → prevents render loops
-      const nodesEqual = (a: Node[], b: Node[]) => {
-        if (a === b) return true
-        if (!Array.isArray(a) || !Array.isArray(b)) return false
-        if (a.length !== b.length) return false
-        for (let i = 0; i < a.length; i++) {
-          const na = a[i] as any
-          const nb = b[i] as any
-          if (na.id !== nb.id) return false
-          if (na.type !== nb.type) return false
-          if (!na.position || !nb.position) return false
-          if (na.position.x !== nb.position.x || na.position.y !== nb.position.y) return false
-          // Common fields used by CustomNode rendering/logic
-          const da = na.data || {}
-          const db = nb.data || {}
-          if (!!da.locked !== !!db.locked) return false
-          if (da.type !== db.type) return false
-          if (!!da.isDirectory !== !!db.isDirectory) return false
-        }
-        return true
-      }
-      const edgesEqual = (a: Edge[], b: Edge[]) => {
-        if (a === b) return true
-        if (!Array.isArray(a) || !Array.isArray(b)) return false
-        if (a.length !== b.length) return false
-        for (let i = 0; i < a.length; i++) {
-          const ea = a[i] as any
-          const eb = b[i] as any
-          if (ea.id !== eb.id) return false
-          if (ea.source !== eb.source || ea.target !== eb.target) return false
-          if (ea.sourceHandle !== eb.sourceHandle || ea.targetHandle !== eb.targetHandle) return false
-          if (ea.type !== eb.type) return false
-        }
-        return true
-      }
       // Helper function to check if a node matches the filters (shared rules, #34)
       const filterSet = filterEntries(filters, verbweaverNodes.values())
       const usingFilters = filterSet.length > 0
@@ -804,7 +752,6 @@ function GraphView() {
       // Now create edges for all nodes that survived filtering
       const includedPaths = new Set(flowNodes.map(n => n.id))
       verbweaverNodes.forEach((node) => {
-        const normPath = node.path.replace(/\\/g, '/')
         if (!includedPaths.has(node.path)) return
         // Create hard link edges (parent-child)
         let parentPath = node.hardLinks.parent
@@ -1004,7 +951,6 @@ function GraphView() {
         isFolder: verbweaverNode?.isDirectory || false,
         hasTask: verbweaverNode?.hasTask || false,
       })
-      setSelectedNode(node.id)
     },
     [verbweaverNodes]
   )
@@ -1100,7 +1046,7 @@ function GraphView() {
       })
 
       const filename = `mindmap-${new Date().toISOString().replace(/[:.]/g,'-')}.png`
-      if (isElectron && window.electronAPI?.saveBinaryFile) {
+      if (isElectron() && window.electronAPI?.saveBinaryFile) {
         const bin = await (await fetch(dataUrl)).arrayBuffer()
         const result = await window.electronAPI.saveBinaryFile(new Uint8Array(bin), filename)
         if (!result?.canceled) toast.success('Map saved')
@@ -1132,7 +1078,7 @@ function GraphView() {
       } catch {}
       setContextMenu(null)
     }
-  }, [isElectron, nodes, reactFlow])
+  }, [nodes, reactFlow])
 
   // Global close for context menu on outside left-click
   useEffect(() => {
@@ -1211,13 +1157,13 @@ function GraphView() {
       if (!folderName) return
       const baseParent = parentPathForNewNode && parentPathForNewNode.length > 0 ? parentPathForNewNode : 'nodes'
       try {
-        if (isElectron && currentProjectPath && window.electronAPI) {
+        if (isElectron() && currentProjectPath && window.electronAPI) {
           const dummyFilePath = `${baseParent}/${folderName}/.gitkeep`.replace(/\\/g, '/').replace(/\/\//g, '/')
           const absolutePath = `${currentProjectPath}/${dummyFilePath}`.replace(/\\/g, '/').replace(/\/\//g, '/')
           await window.electronAPI.writeFile(absolutePath, '')
           await loadNodes()
           toast.success('Folder created')
-        } else if (!isElectron && currentProject?.id) {
+        } else if (!isElectron() && currentProject?.id) {
           const response = await apiClient.post(`/projects/${currentProject.id}/folders`, {
             parent_path: baseParent,
             folder_name: folderName
@@ -1323,7 +1269,7 @@ function GraphView() {
           // --- Context not available ---
           const errorMsg = 'Project context not available for creating node.';
           console.error(errorMsg, { 
-            isElectron: !!window.electronAPI, 
+            isElectron: isElectron(), 
             currentProjectPath, 
             currentProjectId: currentProject?.id 
           });
@@ -1389,12 +1335,6 @@ function GraphView() {
     setRemoveLinksNodePath(nodePath)
     setRemoveLinksOpen(true)
     setContextMenu(null)
-  }, [])
-
-  // Handle node click
-  const onNodeClick = useCallback((_: any, node: Node) => {
-    setSelectedNode(node.id)
-    // TODO: Open node in editor
   }, [])
 
   // Handle graph layout
@@ -1491,7 +1431,6 @@ function GraphView() {
     return () => window.removeEventListener('mouseup', end)
   }, [draggingId])
   const [previewSort, setPreviewSort] = useState<'none' | 'alphabetical' | 'reverse-alphabetical' | 'random' | 'relationship-group'>('none')
-  const previewActive = previewSort !== 'none'
 
   const getChildren = (parent: string): string[] => {
     // Merge real children with any virtual overrides in outlineOrder
@@ -1569,11 +1508,6 @@ function GraphView() {
         return children
     }
   }
-
-  // dnd-kit sensors
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } })
-  )
 
   const renderOutlineTree = (parent: string, depth: number): JSX.Element => {
     const children = getChildren(parent)
@@ -1812,7 +1746,6 @@ function GraphView() {
         }}
         onNodeClick={(event, node) => {
           // Let ReactFlow set selection; we'll adjust in onSelectionChange using modifiers
-          setSelectedNode(node.id)
         }}
         onSelectionChange={handleSelectionChange}
         onSelectionStart={handleSelectionStart}
@@ -1864,7 +1797,7 @@ function GraphView() {
           <div className="bg-background/80 border border-border rounded shadow w-64">
             <button
               className="w-full flex items-center justify-between px-2 py-1 text-sm"
-              onClick={() => setOptionsOpen(o => { const next = !o; try { localStorage.setItem(OPTIONS_OPEN_LOCAL_KEY, String(next)) } catch {}; return next })}
+              onClick={() => setOptionsOpen(o => { const next = !o; try { localStorage.setItem(STORAGE_KEYS.GRAPH_OPTIONS_OPEN, String(next)) } catch {}; return next })}
               aria-expanded={optionsOpen}
             >
               <span>Options</span>
@@ -1898,7 +1831,7 @@ function GraphView() {
                     onChange={(e) => {
                       const v = e.target.checked
                       setHideCompletedTasks(v)
-                      try { localStorage.setItem(HIDE_COMPLETED_LOCAL_KEY, String(v)) } catch {}
+                      try { localStorage.setItem(STORAGE_KEYS.GRAPH_HIDE_COMPLETED_TASKS, String(v)) } catch {}
                     }}
                   />
                   <span className="inline-flex items-center gap-1">
@@ -1917,7 +1850,7 @@ function GraphView() {
                     onChange={(e) => {
                       const v = e.target.checked
                       setShowOneWayLinks(v)
-                      try { localStorage.setItem('verbweaver_graph_show_one_way_links', String(v)) } catch {}
+                      try { localStorage.setItem(STORAGE_KEYS.GRAPH_SHOW_ONE_WAY_LINKS, String(v)) } catch {}
                     }}
                   />
                   Display one-way links
@@ -2353,7 +2286,7 @@ function GraphView() {
               if (sf) uploaded.push(sf)
             }
             const { currentProjectPath } = useProjectStore.getState()
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               for (const sf of uploaded) {
                 const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
                   ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)

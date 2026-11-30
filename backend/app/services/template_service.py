@@ -6,7 +6,6 @@ import os
 import re
 import yaml
 from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
 import subprocess
 import tempfile
 import logging
@@ -837,11 +836,6 @@ class TemplateService:
         This supports multi-pass evaluation for variables embedded in node content. It can optionally
         re-process $for(nodes)$ blocks based on options (defaults to True).
         """
-        try:
-            import re as _re
-        except Exception:
-            _re = re
-
         # Normalize newlines for consistent regex behavior
         processed_content = text.replace('\r\n', '\n').replace('\r', '\n')
 
@@ -969,7 +963,6 @@ class TemplateService:
                     depth -= 1
                     pos = m_end.end()
 
-            loop_block_start = m.start()
             loop_block_end = pos
             loop_content = template[m.end(): m_end.start()] if depth == 0 else template[m.end():pos]
 
@@ -1104,7 +1097,6 @@ class TemplateService:
                         logger.debug(f"Added resource path: {abs_project_path}")
                 except Exception as e:
                     logger.warning(f"Failed to add resource path: {e}")
-                    pass
 
                 # Enable table of contents when requested
                 if options and (options.get('includeTOC') or options.get('includeToc') or options.get('includeToc') is True or options.get('includeToc') == 'true'):
@@ -1257,21 +1249,3 @@ class TemplateService:
             logger.error(f"Pandoc conversion error: {str(e)}")
             return False, f"Pandoc conversion error: {str(e)}"
     
-    def create_default_templates(self) -> None:
-        """Deprecated: defaults now come from repository assets and global templates directory."""
-        try:
-            self.templates_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-    
-    def _get_simple_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")
-    
-    def _get_academic_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")
-
-    def _get_technical_report_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")

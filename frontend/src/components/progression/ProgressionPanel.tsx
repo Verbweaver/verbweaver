@@ -8,11 +8,10 @@ import { useNodeStore } from '../../store/nodeStore'
 import { useProjectStore } from '../../store/projectStore'
 import { useTabStore } from '../../store/tabStore'
 import { Network, ListTree, LineChart, Layers } from 'lucide-react'
-import { HELP_DOCS, HELP_GRAPH_SECTIONS } from '@verbweaver/shared'
+import { HELP_DOCS, HELP_GRAPH_SECTIONS, isElectron } from '@verbweaver/shared'
 import { useOpenHelp } from '../../hooks/useOpenHelp'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
 type SubView = 'mindmap' | 'group' | 'outline' | 'progression'
 
@@ -211,7 +210,7 @@ export default function ProgressionPanel(
 
   // Enforce limits
   const limitedPaths = useMemo(() => {
-    const cap = isElectron ? Number.MAX_SAFE_INTEGER : 50
+    const cap = isElectron() ? Number.MAX_SAFE_INTEGER : 50
     const limit = Math.min(config.maxNodes, cap)
     return scopePaths.slice(0, limit)
   }, [scopePaths, config.maxNodes])
@@ -349,21 +348,21 @@ export default function ProgressionPanel(
       }
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
       const pngBlob: Blob = await new Promise(res => canvas.toBlob(b => res(b as Blob), 'image/png'))
-      if (isElectron && (window as any).electronAPI?.saveBinaryFile) {
+      if (isElectron() && window.electronAPI?.saveBinaryFile) {
         const buf = new Uint8Array(await pngBlob.arrayBuffer())
-        await (window as any).electronAPI.saveBinaryFile(buf, 'progression.png')
-      } else if (isElectron) {
+        await window.electronAPI!.saveBinaryFile(buf, 'progression.png')
+      } else if (isElectron()) {
         // Fallbacks: try writeFileBinary to a temp path via dialog:saveFile text fallback
-        if ((window as any).electronAPI?.writeFileBinary) {
+        if (window.electronAPI?.writeFileBinary) {
           const buf = new Uint8Array(await pngBlob.arrayBuffer())
-          await (window as any).electronAPI.writeFileBinary('progression.png', buf)
-        } else if ((window as any).electronAPI?.saveFile) {
+          await window.electronAPI!.writeFileBinary('progression.png', buf)
+        } else if (window.electronAPI?.saveFile) {
           const b64 = await new Promise<string>(r => {
             const fr = new FileReader()
             fr.onload = () => r((fr.result as string).split(',')[1] || '')
             fr.readAsDataURL(pngBlob)
           })
-          await (window as any).electronAPI.saveFile(b64)
+          await window.electronAPI!.saveFile(b64)
         }
       } else {
         const a = document.createElement('a')
@@ -379,9 +378,9 @@ export default function ProgressionPanel(
 
   const saveConfigToFile = async () => {
     const json = JSON.stringify(config, null, 2)
-    if (isElectron) {
+    if (isElectron()) {
       // Prefer a binary-aware save channel with JSON filter if exposed
-      const api: any = (window as any).electronAPI
+      const api: any = window.electronAPI
       if (api?.saveJsonFile) {
         await api.saveJsonFile('progression-config.json', json)
       } else if (api?.saveBinaryFile) {
@@ -495,8 +494,8 @@ export default function ProgressionPanel(
         </div>
         <div className="pt-1 border-t border-border" />
         <label className="text-xs font-medium">Max nodes</label>
-        <input type="number" min={1} max={isElectron ? 9999 : 50} className="px-2 py-1 border rounded bg-background" value={config.maxNodes} onChange={e=> setConfig(c=>({ ...c, maxNodes: Math.max(1, Math.min((isElectron?9999:50), Number(e.target.value)||1)) }))} />
-        {!isElectron && config.maxNodes > 50 && (
+        <input type="number" min={1} max={isElectron() ? 9999 : 50} className="px-2 py-1 border rounded bg-background" value={config.maxNodes} onChange={e=> setConfig(c=>({ ...c, maxNodes: Math.max(1, Math.min((isElectron()?9999:50), Number(e.target.value)||1)) }))} />
+        {!isElectron() && config.maxNodes > 50 && (
           <div className="text-[10px] text-destructive">Web cap is 50; performance may degrade.</div>
         )}
         <div className="pt-1 border-t border-border" />

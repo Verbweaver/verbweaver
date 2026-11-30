@@ -1,11 +1,19 @@
+"""
+Templates API endpoints
+"""
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from typing import List, Dict, Any
 import os
 from pathlib import Path
+
 from app.core.config import settings
-from app.services.template_service import TemplateService
 from app.core.security import get_current_user
-from app.models import User
+from app.db.session import get_db
+from app.models import User, Project
+from app.services.node_service import NodeService
+from app.schemas.template import TemplateResponse, CreateTemplateData, CreateNodeFromTemplateData
 
 router = APIRouter()
 
@@ -82,7 +90,6 @@ Verbweaver organizes ideas and tasks as Markdown files under the `nodes/` folder
             print(f"Node template not found: {src_empty}")
     except Exception as e:
         print(f"Error seeding node templates: {e}")
-        pass
 
     # Compiler templates: copy from repository assets (Markdown for all formats)
     try:
@@ -116,7 +123,6 @@ Verbweaver organizes ideas and tasks as Markdown files under the `nodes/` folder
                 print(f"Source format directory not found: {src_fmt}")
     except Exception as e:
         print(f"Error seeding compiler templates: {e}")
-        pass
 
 
 def _require_admin(user: User):
@@ -172,35 +178,6 @@ async def delete_global_template(rel_path: str, current_user: User = Depends(get
         abs_path.unlink()
         return {'message': 'Deleted'}
     raise HTTPException(status_code=404, detail='Template not found')
-
-"""
-Templates API endpoints
-"""
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import List
-from pydantic import BaseModel
-
-from app.database import get_db
-from app.models import User, Project
-from app.core.security import get_current_user
-from app.services.node_service import NodeService
-from app.schemas.template import TemplateResponse, CreateTemplateData, CreateNodeFromTemplateData
-
-router = APIRouter()
-
-
-class TemplateCreate(BaseModel):
-    source_node_path: str
-    template_name: str
-
-
-class NodeFromTemplate(BaseModel):
-    template_path: str
-    node_name: str
-    parent_path: str = ""
-    initial_metadata: dict = {}
 
 
 @router.get("/{project_id}/templates", response_model=List[TemplateResponse])

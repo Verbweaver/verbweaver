@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { useProjectStore } from './projectStore'
+import { isElectron } from '@verbweaver/shared'
 
 export interface CompilerState {
   title?: string
@@ -93,9 +94,8 @@ export const editorTabPath = (filePath: string) => `/editor/${encodeURIComponent
  * tree uses absolute paths. Use the absolute form so one file never gets two tabs.
  */
 const normalizeEditorFilePath = (filePath: string) => {
-  const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
   const projectPath = useProjectStore.getState().currentProjectPath
-  if (!isElectron || !projectPath) return filePath
+  if (!isElectron() || !projectPath) return filePath
   const isAbsolute = filePath.startsWith('/') || filePath.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(filePath)
   return isAbsolute ? filePath : `${projectPath}/${filePath}`
 }

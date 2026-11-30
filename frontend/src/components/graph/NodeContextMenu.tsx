@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { desktopTemplatesApi } from '../../api/desktop-templates'
-import { templatesApi, Template } from '../../api/templates'
+import { Template } from '../../api/templates'
+import { listProjectTemplates } from '../../api/projectTemplates'
 import { useProjectStore } from '../../store/projectStore'
 import { Plus, Trash2, Edit, Link, Unlink, FolderPlus, CheckSquare, Paperclip, Loader2, CheckCircle, Lock, Unlock, ChevronDown, ChevronRight, ImageDown } from 'lucide-react'
 
@@ -93,29 +93,9 @@ function NodeContextMenu({ x, y, nodeId, edgeId, isFolder, hasTask, onCreateNode
     
     setIsLoading(true);
     try {
-      let templateList: Template[];
-      
-      if (window.electronAPI && currentProjectPath) {
-        // Desktop: use local filesystem API
-        console.log('Loading templates from desktop API:', currentProjectPath);
-        templateList = await desktopTemplatesApi.listTemplates(currentProjectPath);
-      } else if (!window.electronAPI && currentProject?.id) {
-        // Web: use REST API
-        console.log('Loading templates from REST API:', currentProject.id);
-        templateList = await templatesApi.listTemplates(currentProject.id);
-      } else {
-        console.error('No project selected or invalid project state:', { 
-          isElectron: !!window.electronAPI, 
-          currentProjectPath, 
-          currentProjectId: currentProject?.id 
-        });
-        // Do not throw an error here, let it be handled by showing "No templates available"
-        setTemplates([]); // Ensure templates is empty
-        setIsLoading(false);
-        return;
-      }
-      
-      setTemplates(templateList);
+      // No project: leave the list empty so the menu shows "No templates available"
+      const templateList = await listProjectTemplates(currentProjectPath, currentProject?.id);
+      setTemplates(templateList ?? []);
     } catch (error) {
       console.error('Failed to load templates:', error)
     } finally {

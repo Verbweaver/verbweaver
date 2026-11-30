@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { useAuthStore } from '../services/auth'; // Assuming auth service will have resetPassword
+import { useAuthStore } from '../services/auth';
 import toast from 'react-hot-toast';
 
 export default function ResetPassword() {
-  const { resetPassword } = useAuthStore(); // Placeholder, will be added to store
+  const { resetPassword } = useAuthStore();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const token = searchParams.get('token');
@@ -14,7 +14,6 @@ export default function ResetPassword() {
     confirmPassword: '',
   });
   const [isLoading, setIsLoading] = useState(false);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -40,26 +39,12 @@ export default function ResetPassword() {
     }
 
     setIsLoading(true);
-    setMessage('');
     setError('');
 
     try {
-      // This function needs to be added to useAuthStore
-      // It should call the backend API: /api/v1/auth/reset-password
-      // await resetPassword(token, formData.newPassword);
-
-      // Simulate API call for now
-      const authService = useAuthStore.getState();
-      if (authService.resetPassword) { // Check if function exists
-        await authService.resetPassword(token, formData.newPassword);
-        toast.success('Password reset successfully! You can now login with your new password.');
-        navigate('/login');
-      } else {
-        console.warn('resetPassword not yet implemented in useAuthStore');
-        setMessage('Password reset successfully (simulated).');
-        // navigate('/login'); // Don't navigate if simulated
-      }
-
+      await resetPassword(token, formData.newPassword);
+      toast.success('Password reset successfully! You can now login with your new password.');
+      navigate('/login');
     } catch (err: any) {
       setError(err.response?.data?.detail || err.message || 'Failed to reset password. The token might be invalid or expired.');
       toast.error(err.response?.data?.detail || 'Failed to reset password.');
@@ -99,11 +84,6 @@ export default function ResetPassword() {
           {error && (
             <div className="rounded-md bg-destructive/10 p-4">
               <p className="text-sm text-destructive">{error}</p>
-            </div>
-          )}
-          {message && (
-            <div className="rounded-md bg-positive/10 p-4">
-              <p className="text-sm text-positive">{message}</p>
             </div>
           )}
           

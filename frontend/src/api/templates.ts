@@ -42,14 +42,6 @@ const cleanProjectIdentifier = (identifier: string): string => {
   return identifier;
 };
 
-// Helper to extract template name from path
-const extractTemplateName = (templatePath: string): string => {
-  // Remove 'templates/' prefix and '.md' extension
-  return templatePath
-    .replace(/^templates\//, '')
-    .replace(/\.md$/, '');
-};
-
 export const templatesApi = {
   // List all templates in a project
   listTemplates: async (projectId: string): Promise<Template[]> => {

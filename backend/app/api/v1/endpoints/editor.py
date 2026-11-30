@@ -8,9 +8,8 @@ from sqlalchemy import select
 from typing import List, Optional, Dict, Any
 import os
 import re
-from pathlib import Path
 
-from app.database import get_db
+from app.db.session import get_db
 from app.models import User, Project
 from app.core.security import get_current_user
 from app.services.node_service import NodeService

@@ -13,8 +13,6 @@ interface WebSocketState {
   send: (event: any) => void;
 }
 
-const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8000/ws';
-
 export const useWebSocketStore = create<WebSocketState>((set, get) => ({
   socket: null,
   isConnected: false,
@@ -95,7 +93,7 @@ export const useWebSocketStore = create<WebSocketState>((set, get) => ({
 
 // Handle incoming WebSocket messages
 function handleWebSocketMessage(message: any) {
-  const { type, data, event, path, timestamp } = message;
+  const { type, data, event, path } = message;
 
   switch (type) {
     case 'connection':

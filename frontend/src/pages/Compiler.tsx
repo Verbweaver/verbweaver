@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
-import { FileDown, FileText, Book, Package, Globe, Code, Loader2, FileType, AlertTriangle } from 'lucide-react'
+import { FileDown, FileText, Book, Globe, Code, Loader2, AlertTriangle } from 'lucide-react'
 import { useProjectStore } from '../store/projectStore'
 import { useTabStore } from '../store/tabStore'
-import { EXPORT_FORMATS, HELP_DOCS } from '@verbweaver/shared'
+import { HELP_DOCS, isElectron, type DependencyStatus } from '@verbweaver/shared'
 import HelpButton from '../components/HelpButton'
 import { useOpenHelp } from '../hooks/useOpenHelp'
 import toast from 'react-hot-toast'
@@ -15,6 +15,7 @@ import NodeOrderingPanel from '../components/NodeOrderingPanel'
 import { editorApi } from '../api/editorApi'
 import Tooltip from '../components/ui/Tooltip'
 import TableEditorDialog from '../components/TableEditorDialog'
+import { getDependencyStatus, openInstallUrl } from '../utils/dependencies'
 
 interface ExportFormat {
   id: string
@@ -121,14 +122,7 @@ function CompilerView() {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   // Several filters (#167); older saves hold a single object, see normalizeFilters
   const [filters, setFilters] = useState<NodeFilterState[] | undefined>(undefined)
-  const [dependencies, setDependencies] = useState<Array<{
-    name: string;
-    available: boolean;
-    version?: string;
-    installUrl?: string;
-    installInstructions?: string;
-  }>>([])
-  const [checkingDependencies, setCheckingDependencies] = useState(false)
+  const [dependencies, setDependencies] = useState<DependencyStatus[]>([])
   const [orderedNodes, setOrderedNodes] = useState<string[]>([])
   const [selectedFormat, setSelectedFormat] = useState<string>('markdown')
   const [selectedTemplate, setSelectedTemplate] = useState<string>('')
@@ -172,7 +166,6 @@ function CompilerView() {
   // Flag to prevent saving state during restoration
   const [isRestoring, setIsRestoring] = useState(false)
   // Flag to track if we've attempted restoration
-  const [hasAttemptedRestoration, setHasAttemptedRestoration] = useState(false)
   // Flag to prevent initial save when component first mounts
   const [hasInitialized, setHasInitialized] = useState(false)
 
@@ -325,17 +318,10 @@ function CompilerView() {
   // Check dependencies on mount (desktop only)
   useEffect(() => {
     const checkDependencies = async () => {
-      const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
-      if (isElectron) {
-        try {
-          setCheckingDependencies(true);
-          const deps = await (window as any).electronAPI.checkDependencies();
-          setDependencies(deps);
-        } catch (error) {
-          console.error('Failed to check dependencies:', error);
-        } finally {
-          setCheckingDependencies(false);
-        }
+      try {
+        setDependencies(await getDependencyStatus());
+      } catch (error) {
+        console.error('Failed to check dependencies:', error);
       }
     };
     
@@ -944,12 +930,7 @@ function CompilerView() {
                         {dep.installUrl && (
                           <button
                             onClick={() => {
-                              const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
-                              if (isElectron) {
-                                (window as any).electronAPI.openInstallUrl(dep.installUrl!);
-                              } else {
-                                window.open(dep.installUrl, '_blank');
-                              }
+                              void openInstallUrl(dep.installUrl!);
                             }}
                             className="text-xs text-amber-700 dark:text-amber-300 hover:underline"
                           >
@@ -1128,7 +1109,7 @@ function CompilerView() {
                               value={docVars[key] || { columns: Array.isArray(def?.columnsDefault)? def.columnsDefault : ['Task'], rows: [] }}
                               onChange={(val)=>setDocVars(prev=>({ ...prev, [key]: val }))}
                               onClose={()=>setOpenTableVar(null)}
-                              isElectron={typeof window !== 'undefined' && (window as any).electronAPI !== undefined}
+                              isElectron={isElectron()}
                             />
                           </div>
                         ) : (
@@ -1439,7 +1420,6 @@ function CompilerView() {
                     try {
                       const text = await file.text()
                       const cfg = JSON.parse(text)
-                      const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
                       // Normalize template path separators
                       let normalizedTemplate = typeof cfg.selectedTemplate === 'string' ? String(cfg.selectedTemplate).replace(/\\/g, '/') : undefined
@@ -1473,7 +1453,7 @@ function CompilerView() {
                       let safeDocVars = (cfg.docVars && typeof cfg.docVars === 'object') ? { ...cfg.docVars } : undefined
                       try {
                         if (safeDocVars) {
-                          const isWebLimited = !isElectron
+                          const isWebLimited = !isElectron()
                           const MAX_WEB_COLUMNS = 256
                           const MAX_WEB_CELL_LEN = 2000
                           Object.keys(safeDocVars).forEach((k) => {

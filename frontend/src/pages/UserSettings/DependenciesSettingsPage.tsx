@@ -1,36 +1,29 @@
-import React, { useState, useEffect } from 'react';
-import { AlertTriangle, Download, ExternalLink, CheckCircle, RefreshCw } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { AlertTriangle, ExternalLink, CheckCircle, RefreshCw } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import InstalledFontsCard from '../../components/InstalledFontsCard';
+import { isElectron, type DependencyStatus } from '@verbweaver/shared'
+import { getDependencyStatus, openInstallUrl } from '../../utils/dependencies'
 
-interface Dependency {
-  name: string;
-  available: boolean;
-  version?: string;
-  installUrl?: string;
-  installInstructions?: string;
-  source?: 'bundled' | 'system';
-}
 
 export default function DependenciesSettingsPage() {
-  const [dependencies, setDependencies] = useState<Dependency[]>([]);
+  const [dependencies, setDependencies] = useState<DependencyStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
 
-  const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
 
   useEffect(() => {
-    if (isElectron) {
+    if (isElectron()) {
       checkDependencies();
     } else {
       setLoading(false);
     }
-  }, [isElectron]);
+  }, []);
 
   const checkDependencies = async () => {
     try {
       setChecking(true);
-      const deps = await (window as any).electronAPI.checkDependencies();
+      const deps = await getDependencyStatus();
       setDependencies(deps);
     } catch (error) {
       console.error('Failed to check dependencies:', error);
@@ -42,17 +35,13 @@ export default function DependenciesSettingsPage() {
 
   const handleOpenInstallUrl = async (url: string) => {
     try {
-      if (isElectron) {
-        await (window as any).electronAPI.openInstallUrl(url);
-      } else {
-        window.open(url, '_blank');
-      }
+      await openInstallUrl(url);
     } catch (error) {
       console.error('Failed to open install URL:', error);
     }
   };
 
-  if (!isElectron) {
+  if (!isElectron()) {
     return (
       <div className="space-y-6">
         <div>

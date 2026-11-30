@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { isElectron } from '@verbweaver/shared'
 import { useAuthStore } from '../../services/auth'; // Adjusted path
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
 type DataLocations = { databaseUrl: string; gitProjectsRoot: string };
 type DataLocationInfo = { defaults: DataLocations; active: DataLocations | null };
@@ -25,7 +25,7 @@ const ProfileSettingsPage: React.FC = () => {
 
   useEffect(() => {
     const load = async () => {
-      if (!isElectron) return
+      if (!isElectron()) return
       try {
         const prefs = await window.electronAPI!.getPreferences()
         const savedDb = prefs?.databaseUrl || ''
@@ -44,7 +44,7 @@ const ProfileSettingsPage: React.FC = () => {
   }, [])
 
   const handleSave = async () => {
-    if (!isElectron) return
+    if (!isElectron()) return
     setSaveStatus('saving')
     try {
       const prefs = await window.electronAPI!.getPreferences()
@@ -76,20 +76,20 @@ const ProfileSettingsPage: React.FC = () => {
       <div className="space-y-2">
         <div>
           <span className="text-muted-foreground">Name:</span>{' '}
-          <span className="font-medium text-foreground">{user?.name || (isElectron ? 'Desktop User' : 'N/A')}</span>
+          <span className="font-medium text-foreground">{user?.name || (isElectron() ? 'Desktop User' : 'N/A')}</span>
         </div>
         <div>
           <span className="text-muted-foreground">Email:</span>{' '}
           <span className="font-medium text-foreground">{user?.email}</span>
         </div>
-        {isElectron && (
+        {isElectron() && (
           <div>
             <span className="text-muted-foreground">Environment:</span>{' '}
             <span className="font-medium text-foreground">Desktop Application</span>
           </div>
         )}
       </div>
-      {isElectron && (
+      {isElectron() && (
         <div className="space-y-3 mt-6">
           <h3 className="text-md font-medium text-foreground">Data Locations (Desktop)</h3>
           <p className="text-sm text-muted-foreground">

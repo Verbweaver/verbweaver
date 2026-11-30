@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { templatesApi, Template } from '../api/templates'
-import { desktopTemplatesApi } from '../api/desktop-templates'
+import { Template } from '../api/templates'
+import { listProjectTemplates } from '../api/projectTemplates'
 import { useProjectStore } from '../store/projectStore'
 import { projectsApi } from '../api/projects'
 import toast from 'react-hot-toast'
 import { X, Loader2 } from 'lucide-react'
+import { isElectron } from '@verbweaver/shared'
 
-const isElectron = window.electronAPI !== undefined
 
 interface TemplateSelectionDialogProps {
   isOpen: boolean
@@ -51,22 +51,8 @@ export function TemplateSelectionDialog({
   const loadTemplates = async () => {
     setIsLoading(true)
     try {
-      let templateList: Template[]
-      
-      if (isElectron && currentProjectPath) {
-        // Desktop: use local filesystem API
-        console.log('Loading templates from desktop API:', currentProjectPath)
-        templateList = await desktopTemplatesApi.listTemplates(currentProjectPath)
-      } else if (!isElectron && currentProject?.id) {
-        // Web: use REST API
-        console.log('Loading templates from REST API:', currentProject.id)
-        templateList = await templatesApi.listTemplates(currentProject.id)
-      } else {
-        console.error('No project selected or invalid project state:', { 
-          isElectron, 
-          currentProjectPath, 
-          currentProjectId: currentProject?.id 
-        })
+      const templateList = await listProjectTemplates(currentProjectPath, currentProject?.id)
+      if (!templateList) {
         throw new Error('No project selected')
       }
       
@@ -87,7 +73,7 @@ export function TemplateSelectionDialog({
 
       // Load project default template (web path only)
       try {
-        if (!isElectron && currentProject?.id) {
+        if (!isElectron() && currentProject?.id) {
           const ts = await projectsApi.getTasksSettings(currentProject.id)
           if (typeof ts.defaultTemplatePath === 'string') {
             setDefaultTemplatePath(ts.defaultTemplatePath)

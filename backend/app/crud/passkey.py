@@ -1,12 +1,11 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import update, delete
-from typing import List, Optional, Dict, Any
+from sqlalchemy import delete
+from typing import List, Optional
 from datetime import datetime, timezone
 import base64 # For handling credential_id encoding/decoding if needed for lookup
 
-from app.models.user import UserPasskey as UserPasskeyModel, User as UserModel
-from app.schemas.passkey import PasskeyDevice # For type hinting, if needed for response assembly
+from app.models.user import UserPasskey as UserPasskeyModel
 
 # Helper to convert bytes to base64url string (common for WebAuthn IDs)
 def bytes_to_base64url(b: bytes) -> str:
@@ -66,17 +65,6 @@ async def update_passkey_sign_count(db: AsyncSession, passkey_id: str, new_sign_
         await db.refresh(passkey)
     return passkey
 
-async def update_passkey_last_used(db: AsyncSession, passkey_id: str) -> Optional[UserPasskeyModel]:
-    result = await db.execute(
-        select(UserPasskeyModel).filter(UserPasskeyModel.id == passkey_id)
-    )
-    passkey = result.scalar_one_or_none()
-    if passkey:
-        passkey.last_used_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(passkey)
-    return passkey
-
 async def delete_passkey(db: AsyncSession, passkey_id: str, user_id: str) -> bool:
     """Deletes a passkey by its ID, ensuring it belongs to the specified user."""
     result = await db.execute(
@@ -87,11 +75,3 @@ async def delete_passkey(db: AsyncSession, passkey_id: str, user_id: str) -> boo
     await db.commit()
     return result.rowcount > 0
 
-async def get_user_by_passkey_credential_id(db: AsyncSession, credential_id: bytes) -> Optional[UserModel]:
-    """Finds a user based on one of their passkey credential IDs."""
-    result = await db.execute(
-        select(UserModel)
-        .join(UserPasskeyModel, UserModel.id == UserPasskeyModel.user_id)
-        .filter(UserPasskeyModel.credential_id == credential_id)
-    )
-    return result.scalar_one_or_none() 

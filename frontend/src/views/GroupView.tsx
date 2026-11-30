@@ -19,6 +19,7 @@ import * as htmlToImage from 'html-to-image'
 import toast from 'react-hot-toast'
 import GroupBoxNode from '../components/graph/GroupBoxNode'
 import CustomNode from '../components/graph/CustomNode'
+import { isElectron } from '@verbweaver/shared'
 
 const groupNodeTypes: NodeTypes = { groupBox: GroupBoxNode, custom: CustomNode }
 
@@ -59,7 +60,6 @@ function GroupViewInner() {
   const { fitView, getViewport, setViewport } = useReactFlow()
 
   // Check if we're in Electron
-  const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
   useEffect(() => {
     if (currentProject?.id && graphTabId) {
@@ -782,9 +782,9 @@ function GroupViewInner() {
 
       const dataUrl = canvas.toDataURL('image/png')
       const filename = `groups-${new Date().toISOString().replace(/[:.]/g,'-')}.png`
-      if (isElectron && (window as any).electronAPI?.saveBinaryFile) {
+      if (isElectron() && window.electronAPI?.saveBinaryFile) {
         const bin = await (await fetch(dataUrl)).arrayBuffer()
-        const result = await (window as any).electronAPI.saveBinaryFile(new Uint8Array(bin), filename)
+        const result = await window.electronAPI!.saveBinaryFile(new Uint8Array(bin), filename)
         if (!result?.canceled) toast.success('Map saved')
       } else {
         const link = document.createElement('a')
@@ -835,7 +835,7 @@ function GroupViewInner() {
       } catch {}
       setContextMenu(null)
     }
-  }, [isElectron, flowNodes.length, fitView, getViewport, setViewport])
+  }, [flowNodes.length, fitView, getViewport, setViewport])
 
   // Offer this export to the Options tray's Save Image button while the Group view is open (#148)
   useEffect(() => {

@@ -2,8 +2,6 @@
 
 The web version of Verbweaver is in development. Passkeys let people sign in to a Verbweaver server with a fingerprint, face or device PIN instead of a password. The desktop app has no login and doesn't need this.
 
-Known issue: the frontend calls `/api/v1/passkey/...`, but the backend serves passkey routes at `/api/v1/passkey/passkey/...` and `/api/v1/auth/passkey/...`, so passkey sign-in currently fails with "not found" (see issue #118).
-
 ## Requirements
 
 - A running server (see [Install the Verbweaver Server](install-server.md)).

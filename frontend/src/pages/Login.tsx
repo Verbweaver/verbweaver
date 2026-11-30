@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
+import { getApiUrl } from '@verbweaver/shared';
 import { useAuthStore } from '../services/auth';
 import { base64urlToBuffer, bufferToBase64url } from '../utils/webauthnHelpers';
 
@@ -98,11 +99,11 @@ export default function Login() {
   };
 
   const handleGoogleLogin = () => {
-    window.location.href = `${import.meta.env.VITE_API_URL}/api/v1/auth/google/login`;
+    window.location.href = `${getApiUrl()}/auth/google/login`;
   };
 
   const handleGitHubLogin = () => {
-    window.location.href = `${import.meta.env.VITE_API_URL}/api/v1/auth/github/login`;
+    window.location.href = `${getApiUrl()}/auth/github/login`;
   };
 
   const handlePasskeyLogin = async () => {

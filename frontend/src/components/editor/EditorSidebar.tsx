@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronRight, ChevronDown, FileText, Folder, Plus, FolderPlus, GripVertical, RefreshCcw, Upload, FolderOpen, Search, X as CloseIcon, Pencil } from 'lucide-react'
 import { useProjectStore } from '../../store/projectStore'
@@ -13,18 +13,12 @@ import FileCreateDialog from './FileCreateDialog'
 import { PromptDialog } from '../PromptDialog'
 import toast from 'react-hot-toast'
 import { useTabStore } from '../../store/tabStore'
+import { isElectron } from '@verbweaver/shared'
+import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
-interface FileNode {
-  id: string
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  children?: FileNode[]
-  loaded?: boolean // Track if directory contents have been loaded
-}
+type FileNode = TreeNode
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 function EditorSidebar() {
   const navigate = useNavigate()
@@ -76,7 +70,7 @@ function EditorSidebar() {
     
     setIsLoading(true)
     try {
-      if (isElectron && currentProjectPath && window.electronAPI && !findOpen) {
+      if (isElectron() && currentProjectPath && window.electronAPI && !findOpen) {
         // For Electron, read the actual project structure
         const rootItems = await window.electronAPI.readDirectory(currentProjectPath)
         
@@ -138,17 +132,7 @@ function EditorSidebar() {
       } else {
         // For web version, use the API
         const apiTree = await editorApi.getFileTree(currentProject.id)
-        // Transform API response to match local FileNode interface
-        const transformNode = (node: any): FileNode => ({
-          id: node.path,
-          name: node.name,
-          path: node.path,
-          type: node.type,
-          children: node.children ? node.children.map(transformNode) : undefined,
-          loaded: true // API returns fully loaded tree
-        })
-        const tree = apiTree.map(transformNode)
-        setFileTree(tree)
+        setFileTree(fromApiTree(apiTree))
       }
     } catch (error) {
       console.error('Failed to load file tree:', error)
@@ -163,11 +147,11 @@ function EditorSidebar() {
   useEffect(() => {
     if (findOpen && currentProject) {
       // Ensure we have a full tree available (web/API already loads full tree)
-      if (isElectron) {
+      if (isElectron()) {
         loadFileTree()
       }
     }
-  }, [findOpen, currentProject, isElectron])
+  }, [findOpen, currentProject])
 
   // Debounced search in backend (web) or simple read in Electron using backend as well for consistency
   useEffect(() => {
@@ -258,7 +242,7 @@ function EditorSidebar() {
   }, [findOpen])
 
   const loadDirectoryContents = async (node: FileNode) => {
-    if (!isElectron || !window.electronAPI || node.loaded || !currentProjectPath) return
+    if (!isElectron() || !window.electronAPI || node.loaded || !currentProjectPath) return
     
     try {
       // Don't concatenate if node.path is already absolute
@@ -322,15 +306,7 @@ function EditorSidebar() {
       await loadDirectoryContents(node)
     }
     
-    setExpandedDirs(prev => {
-      const next = new Set(prev)
-      if (next.has(node.path)) {
-        next.delete(node.path)
-      } else {
-        next.add(node.path)
-      }
-      return next
-    })
+    setExpandedDirs(prev => toggleInSet(prev, node.path))
   }
 
   // After a desktop move/rename: retarget open editor tabs, refresh Graph/Tasks data, and describe what changed.
@@ -372,7 +348,7 @@ function EditorSidebar() {
     if (!currentProject) return
     
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // For Electron, create the file in the nodes directory
         const filePath = `${currentProjectPath}/nodes/${fileName}`
         const initialContent = `# ${fileName.replace('.md', '').replace(/[-_]/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
@@ -437,7 +413,7 @@ Add any additional notes or references here.
     if (!folderName || !currentProject) return
     
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // In Electron mode, create a folder by creating a hidden file inside it
         const dummyFilePath = `${currentProjectPath}/${selectedFolder}/${folderName}/.gitkeep`
         await window.electronAPI.writeFile(dummyFilePath, '')
@@ -445,7 +421,7 @@ Add any additional notes or references here.
         // Reload the file tree
         await loadFileTree()
         toast.success('Folder created')
-      } else if (!isElectron && currentProject.id) {
+      } else if (!isElectron() && currentProject.id) {
         // Web mode - use API
         await apiClient.post(`/projects/${currentProject.id}/folders`, {
           parent_path: selectedFolder,
@@ -469,7 +445,6 @@ Add any additional notes or references here.
     const metadataForNewNode: Record<string, any> = {}
     
     try {
-      let response
       if (templatePath === '__EMPTY__') {
         // Create a raw empty file
         const fileRel = `${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`.replace(/\\/g,'/').replace(/\/\//g,'/')
@@ -481,7 +456,7 @@ Add any additional notes or references here.
         }
       } else if (window.electronAPI && currentProjectPath) {
         // Desktop path: use IPC helper
-        response = await createNodeFromTemplateDesktop(
+        await createNodeFromTemplateDesktop(
           templatePath,
           nodeName,
           targetParentPath,
@@ -492,7 +467,7 @@ Add any additional notes or references here.
         const templateName = templatePath
           .replace(/^templates\//, '')
           .replace(/\.md$/, '')
-        response = await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
+        await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
           template_name: templateName,
           node_name: nodeName,
           parent_path: targetParentPath,
@@ -543,7 +518,7 @@ Add any additional notes or references here.
     }
 
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Calculate new path
         const oldPath = draggedNode.path
         const newPath = `${targetNode.path}/${draggedNode.name}`
@@ -554,7 +529,7 @@ Add any additional notes or references here.
         
         await loadFileTree()
         toast.success(`Moved ${draggedNode.name} to ${targetNode.name}${suffix}`)
-      } else if (!isElectron && currentProject) {
+      } else if (!isElectron() && currentProject) {
         // For web version, use API to move the file
         const oldPath = draggedNode.path
         const newPath = `${targetNode.path}/${draggedNode.name}`
@@ -573,7 +548,7 @@ Add any additional notes or references here.
     } finally {
       setDraggedNode(null)
     }
-  }, [draggedNode, currentProject, currentProjectPath, isElectron, loadFileTree, afterDesktopMove])
+  }, [draggedNode, currentProject, currentProjectPath, loadFileTree, afterDesktopMove])
 
   const highlightName = (name: string): JSX.Element => {
     const q = findQuery
@@ -702,7 +677,7 @@ Add any additional notes or references here.
           </button>
           <button
             onClick={async () => {
-              if (!isElectron || !window.electronAPI || !currentProjectPath) return
+              if (!isElectron() || !window.electronAPI || !currentProjectPath) return
               const api: any = window.electronAPI
               try { if (api?.openPath) { await api.openPath(currentProjectPath); return } } catch {}
               try { if (api?.openExternal) { const url = `file://${currentProjectPath.replace(/\\/g,'/')}`; await api.openExternal(url); return } } catch {}
@@ -757,7 +732,7 @@ Add any additional notes or references here.
                     if (sf) uploaded.push(sf)
                   }
                   // For each uploaded file, create a metadata .md with tracked=false
-                  if (isElectron && window.electronAPI && currentProjectPath) {
+                  if (isElectron() && window.electronAPI && currentProjectPath) {
                     for (const sf of uploaded) {
                       const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
                         ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)
@@ -891,7 +866,7 @@ Add any additional notes or references here.
           if (!renameTarget) { setRenameOpen(false); return }
           let renameSuffix = ''
           try {
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               const oldPath = renameTarget.path
               const parent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : ''
               const newPath = parent ? `${parent}/${newName}` : newName
@@ -904,7 +879,7 @@ Add any additional notes or references here.
               if (selectedNode?.path === oldPath) {
                 setSelectedNode({ ...renameTarget, name: newName, path: newPath })
               }
-            } else if (!isElectron && currentProject) {
+            } else if (!isElectron() && currentProject) {
               const oldPath = renameTarget.path
               const parent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : ''
               const newPath = parent ? `${parent}/${newName}` : newName

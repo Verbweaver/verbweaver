@@ -10,7 +10,7 @@ import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabS
 import EditorSidebar from '../components/editor/EditorSidebar'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
-import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS } from '@verbweaver/shared'
+import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useNodeStore } from '../store/nodeStore'
 import { getLinkedNodes } from '../utils/nodeLinks'
@@ -23,7 +23,6 @@ import SharedCreateLinkModal from '../components/common/CreateLinkModal'
 import RemoveLinksModal from '../components/common/RemoveLinksModal'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 // Tooltip for node-only actions when the open file is not a node (#86)
 const NOT_A_NODE_TITLE = 'This file is not a node.'
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
@@ -32,7 +31,7 @@ const SAVE_FIRST_TITLE = 'Save your changes first'
 const DESKTOP_ONLY_TITLE = 'Available in the desktop app'
 
 function EditorView() {
-  const { nodeId, filePath } = useParams()
+  const { filePath } = useParams()
   const navigate = useNavigate()
   const openHelp = useOpenHelp()
   const { currentProject, currentProjectPath } = useProjectStore()
@@ -62,7 +61,6 @@ function EditorView() {
   const [removeLinkOpen, setRemoveLinkOpen] = useState(false)
   const [removeLinkTarget, setRemoveLinkTarget] = useState<string | null>(null)
   const [removeLinksOpen, setRemoveLinksOpen] = useState(false)
-  const [removeLinksSelected, setRemoveLinksSelected] = useState<Set<string>>(new Set())
   const editorRef = useRef<any>(null)
   // Cursor, selection and scroll per file, kept in the file's tab so switching away and back (or
   // restarting) puts you where you were (#169). loadedKey names the file whose content is in `content`.
@@ -82,14 +80,6 @@ function EditorView() {
   const pendingAnchorRef = useRef<string | null>(null)
   // Defer assignments to avoid temporal dead zone; effects below are defined after variables
   const navigateToRelRef = useRef<(p: string) => void>()
-  const scheduleDecorationRefresh = useCallback(() => {
-    // Immediate attempt
-    try { updateLinkDecorationsRef.current?.() } catch {}
-    // Re-attempt on next tick
-    setTimeout(() => {
-      try { updateLinkDecorationsRef.current?.() } catch {}
-    }, 50)
-  }, [])
   const [linksExpanded, setLinksExpanded] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED)
@@ -120,7 +110,7 @@ function EditorView() {
 
   // Resolve current node path (project-relative in Electron; API path in web)
   const resolvedNodePath = useMemo(() => {
-    if (isElectron) {
+    if (isElectron()) {
       const abs = localFilePath || (filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null)
       if (!abs) return null
       if (currentProjectPath && abs.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')) {
@@ -132,7 +122,7 @@ function EditorView() {
       return (currentFile as any).path || currentFile.id
     }
     return null
-  }, [isElectron, localFilePath, filePath, currentProjectPath, currentFile])
+  }, [localFilePath, filePath, currentProjectPath, currentFile])
 
   // Get live tracked state from store
   const trackedState = useNodeStore((s) => {
@@ -176,7 +166,7 @@ function EditorView() {
   }, [loadNodes])
 
   const openEditorForPath = useCallback((projectRelativePath: string) => {
-    const target = isElectron && currentProjectPath
+    const target = isElectron() && currentProjectPath
       ? `${currentProjectPath.replace(/\\/g,'/')}/${projectRelativePath.replace(/\\/g,'/')}`
       : projectRelativePath
     navigate(useTabStore.getState().openFileInTab(target))
@@ -265,14 +255,14 @@ function EditorView() {
   // Refresh the current editor content from source-of-truth (after metadata changes like links)
   const refreshCurrentEditorContent = useCallback(async () => {
     try {
-      if (isElectron && (localFilePath || filePath) && window.electronAPI) {
+      if (isElectron() && (localFilePath || filePath) && window.electronAPI) {
         const abs = localFilePath || (filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null)
         if (abs) {
           const latest = await window.electronAPI.readFile(abs)
           setContent(latest)
           setIsModified(false)
         }
-      } else if (!isElectron && currentProject && resolvedNodePath) {
+      } else if (!isElectron() && currentProject && resolvedNodePath) {
         try {
           const file = await editorApi.getFile(currentProject.id, resolvedNodePath)
           if (file?.content !== undefined) {
@@ -282,7 +272,7 @@ function EditorView() {
         } catch {}
       }
     } catch {}
-  }, [isElectron, localFilePath, filePath, currentProject, resolvedNodePath])
+  }, [localFilePath, filePath, currentProject, resolvedNodePath])
 
   const openAttachedFile = useCallback(async (file: StoredFile) => {
     const api = window.electronAPI
@@ -345,7 +335,7 @@ function EditorView() {
   // Load file when filePath changes (web) or in Electron
   useEffect(() => {
     const loadContent = async () => {
-      if (isElectron && filePath && window.electronAPI) {
+      if (isElectron() && filePath && window.electronAPI) {
         // For Electron, load file directly from filesystem
         try {
           const decodedPath = decodeURIComponent(filePath)
@@ -379,7 +369,7 @@ function EditorView() {
           toast.error('Failed to load file')
           navigate('/editor')
         }
-      } else if (!isElectron && filePath && currentProject) {
+      } else if (!isElectron() && filePath && currentProject) {
         // For web version, use the API with path from route
         const decoded = decodeURIComponent(filePath)
         
@@ -423,7 +413,7 @@ function EditorView() {
     setLocalFileName(null)
     setContent('')
     setIsModified(false)
-    if (!isElectron && useEditorStore.getState().currentFile) useEditorStore.setState({ currentFile: null })
+    if (!isElectron() && useEditorStore.getState().currentFile) useEditorStore.setState({ currentFile: null })
   }, [filePath])
 
   // Default open: with no file, open README.md from the project root in this tab (an empty
@@ -447,13 +437,13 @@ function EditorView() {
       const noTarget = !filePath && !currentFile && !localFilePath
       if (!noTarget) return
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           const items = await window.electronAPI.readDirectory(currentProjectPath)
           const readme = (items || []).find((it: any) => it.type === 'file' && it.name?.toLowerCase() === 'readme.md')
           if (readme && !cancelled) {
             openReadme(`${currentProjectPath}/${readme.name}`.replace(/\\/g, '/'), readme.name)
           }
-        } else if (!isElectron && currentProject) {
+        } else if (!isElectron() && currentProject) {
           // Fetch root listing via editor API
           const tree = await editorApi.getFileTree(currentProject.id)
           const readme = (Array.isArray(tree) ? tree : []).find((n: any) => n?.name?.toLowerCase?.() === 'readme.md')
@@ -568,7 +558,7 @@ function EditorView() {
       setContent(value)
       setIsModified(true)
       if (isPreview) setPreviewHtml('')
-      if (!isElectron && currentFile) {
+      if (!isElectron() && currentFile) {
         updateFileContent(currentFile.id, value)
       }
     }
@@ -616,7 +606,7 @@ function EditorView() {
   const handleSave = useCallback(async () => {
     if (isModified) {
       try {
-        if (isElectron && localFilePath && window.electronAPI) {
+        if (isElectron() && localFilePath && window.electronAPI) {
           // For Electron, save directly to filesystem
           await window.electronAPI.writeFile(localFilePath, content)
           setIsModified(false)
@@ -660,14 +650,14 @@ function EditorView() {
       // Resolve project-relative node path and absolute path
       let projectRel: string | null = null
       let absPath: string | null = null
-      if (isElectron && (filePath || localFilePath) && currentProjectPath) {
+      if (isElectron() && (filePath || localFilePath) && currentProjectPath) {
         const abs = (localFilePath || (filePath ? decodeURIComponent(filePath) : null)) as string | null
         if (!abs) return
         absPath = abs
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
         const normFile = abs.replace(/\\/g, '/')
         projectRel = normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : normFile
-      } else if (!isElectron && currentFile && currentProject) {
+      } else if (!isElectron() && currentFile && currentProject) {
         projectRel = (currentFile as any).path || currentFile.id
       }
       if (!projectRel) {
@@ -704,9 +694,9 @@ function EditorView() {
       // Read original content from disk/API
       let originalContent = content
       try {
-        if (isElectron && absPath && window.electronAPI) {
+        if (isElectron() && absPath && window.electronAPI) {
           originalContent = await window.electronAPI.readFile(absPath)
-        } else if (!isElectron && currentProject) {
+        } else if (!isElectron() && currentProject) {
           const file = await editorApi.getFile(currentProject.id, projectRel)
           originalContent = file.content
         }
@@ -732,12 +722,12 @@ function EditorView() {
       })()
 
       // Write new file
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         const newAbs = `${currentProjectPath.replace(/\\/g,'/')}/${newProjectRel}`
         const parentDir = newAbs.split('/').slice(0, -1).join('/')
         try { await window.electronAPI.createDirectory(parentDir) } catch {}
         await window.electronAPI.writeFile(newAbs, updatedContent)
-      } else if (!isElectron && currentProject) {
+      } else if (!isElectron() && currentProject) {
         await editorApi.createFile(currentProject.id, newProjectRel, updatedContent)
       }
 
@@ -817,11 +807,11 @@ function EditorView() {
          const source = hideMetadata ? (content || '').replace(FRONTMATTER_RE, '') : content
          // Compute project-relative file path for resource resolution
          let projectRel: string | undefined
-         if (isElectron && localFilePath && currentProjectPath) {
+         if (isElectron() && localFilePath && currentProjectPath) {
            const normProject = currentProjectPath.replace(/\\/g,'/').replace(/\/$/, '')
            const normFile = localFilePath.replace(/\\/g,'/')
            projectRel = normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : undefined
-         } else if (!isElectron && currentFile) {
+         } else if (!isElectron() && currentFile) {
            projectRel = (currentFile as any).path || currentFile.id
          }
          const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel)
@@ -888,7 +878,7 @@ function EditorView() {
     )
   }
 
-  if (!filePath && !(isElectron ? localFilePath : currentFile)) {
+  if (!filePath && !(isElectron() ? localFilePath : currentFile)) {
     return (
       <div className="h-full flex">
         <EditorSidebar />
@@ -928,7 +918,7 @@ function EditorView() {
     }
   }
 
-  const displayFileName = isElectron ? localFileName : currentFile?.name
+  const displayFileName = isElectron() ? localFileName : currentFile?.name
 
   const handleRequestDelete = () => {
     setConfirmState({ open: true })
@@ -936,7 +926,7 @@ function EditorView() {
 
   const resolveDeletePath = (): string | null => {
     // Electron: use route filePath if present; compute relative to project if possible
-    if (isElectron && filePath) {
+    if (isElectron() && filePath) {
       const decoded = (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })()
       if (currentProjectPath) {
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
@@ -948,7 +938,7 @@ function EditorView() {
       return decoded
     }
     // Electron: fallback to localFilePath if set
-    if (isElectron && localFilePath) {
+    if (isElectron() && localFilePath) {
       if (currentProjectPath) {
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
         const normFile = localFilePath.replace(/\\/g, '/')
@@ -959,17 +949,17 @@ function EditorView() {
       return localFilePath
     }
     // Web: prefer API-provided path, else route param, else id
-    if (!isElectron && currentFile && (currentFile as any).path) {
+    if (!isElectron() && currentFile && (currentFile as any).path) {
       return (currentFile as any).path as string
     }
-    if (!isElectron && filePath) {
+    if (!isElectron() && filePath) {
       try {
         return decodeURIComponent(filePath)
       } catch {
         return filePath
       }
     }
-    if (!isElectron && currentFile) {
+    if (!isElectron() && currentFile) {
       return (currentFile.id || '').toString()
     }
     return null
@@ -978,7 +968,7 @@ function EditorView() {
   const handleConfirmDelete = async () => {
     const path = resolveDeletePath()
     console.log('[Editor] Delete requested. Resolved path =', path, {
-      isElectron,
+      isElectron: isElectron(),
       routeFilePath: filePath,
       editorCurrentFile: currentFile,
       localFilePath,
@@ -1096,7 +1086,7 @@ function EditorView() {
               try {
                 // Resolve project-relative node path
                 let nodePath: string | null = null
-                if (isElectron) {
+                if (isElectron()) {
                   const abs = localFilePath || (filePath ? decodeURIComponent(filePath) : null)
                   if (!abs) return
                   if (currentProjectPath && abs.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')) {
@@ -1125,7 +1115,7 @@ function EditorView() {
                 toast.success(nextTracked ? 'Tracking as Task' : 'Stopped tracking as Task')
 
                 // If content shown is this file in Electron, refresh editor to reflect frontmatter change
-                if (isElectron && window.electronAPI) {
+                if (isElectron() && window.electronAPI) {
                   const abs = localFilePath || (filePath ? decodeURIComponent(filePath) : null)
                   if (abs) {
                     try {
@@ -1518,8 +1508,8 @@ function EditorView() {
             {attachedFiles.map((file) => {
               const label = file.originalName || file.name
               const details = [FileStorage.formatFileSize(file.size), FileStorage.formatUploadDate(file.uploadedAt)].filter(Boolean).join(' • ')
-              const diskTitle = (title: string) => (!isElectron ? DESKTOP_ONLY_TITLE : !file.path ? 'File cannot be found (old format)' : title)
-              const diskDisabled = !isElectron || !file.path
+              const diskTitle = (title: string) => (!isElectron() ? DESKTOP_ONLY_TITLE : !file.path ? 'File cannot be found (old format)' : title)
+              const diskDisabled = !isElectron() || !file.path
               return (
                 <li key={file.id || file.path} className="flex items-center justify-between border border-border rounded px-2 py-1 bg-background">
                   <div className="flex-1 flex items-center gap-2 min-w-0" title={file.path || undefined}>
@@ -1638,7 +1628,7 @@ function EditorView() {
       <RemoveLinksModal
         isOpen={removeLinksOpen}
         linkedNodes={linkedNodes.map(ln => ({ path: ln.path, title: ln.title }))}
-        onClose={() => { setRemoveLinksOpen(false); setRemoveLinksSelected(new Set()) }}
+        onClose={() => setRemoveLinksOpen(false)}
         onRemoveSelected={async (paths) => {
           try {
             const store = useNodeStore.getState()
@@ -1652,7 +1642,6 @@ function EditorView() {
             await refreshCurrentEditorContent()
           } finally {
             setRemoveLinksOpen(false)
-            setRemoveLinksSelected(new Set())
           }
         }}
       />
@@ -1724,7 +1713,7 @@ function EditorView() {
           try {
             // Determine the node path in project-relative form
             let nodePath: string | null = null
-            if (isElectron && filePath) {
+            if (isElectron() && filePath) {
               const decoded = (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })()
               if (currentProjectPath) {
                 const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
@@ -1737,7 +1726,7 @@ function EditorView() {
               } else {
                 nodePath = decoded
               }
-            } else if (!isElectron && currentFile) {
+            } else if (!isElectron() && currentFile) {
               nodePath = (currentFile as any).path || currentFile.id
             }
             if (!nodePath) return
@@ -1758,7 +1747,7 @@ function EditorView() {
             toast.success('Files attached')
 
             // Refresh Editor content so updated frontmatter is visible immediately
-            if (isElectron && window.electronAPI) {
+            if (isElectron() && window.electronAPI) {
               try {
                 // Prefer the already-known absolute localFilePath if available
                 let absolute: string | null = localFilePath

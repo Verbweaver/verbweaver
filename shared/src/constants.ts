@@ -3,29 +3,10 @@
  * All constant values should be defined here to ensure consistency across platforms
  */
 
-// Application metadata
-export const APP_NAME = 'Verbweaver';
-export const APP_VERSION = '1.0.0';
-export const APP_DESCRIPTION = 'A writing and design platform that thinks in relationships';
-
 // Project links
 export const RELEASES_URL = 'https://github.com/Verbweaver/verbweaver/releases';
 
-// API configuration
-export const API_BASE_URL = 'http://localhost:8000';
-export const API_VERSION = 'v1';
-export const API_TIMEOUT = 30000; // 30 seconds
-
-// Git configuration
-export const GIT_DEFAULT_BRANCH = 'main';
-export const GIT_CHECK_INTERVAL = 1000; // 1 second
-export const GIT_AUTHOR_NAME = 'Verbweaver User';
-export const GIT_AUTHOR_EMAIL = 'user@verbweaver.app';
-
-// File system configuration
-export const PROJECT_CONFIG_FILE = '.verbweaver/config.json';
-export const METADATA_FILE_SUFFIX = '.metadata.md';
-export const TEMPLATES_FOLDER = 'templates';
+// Folder that holds the in-app Help guides
 export const DOCS_FOLDER = 'docs';
 
 // In-app Help guides (file names inside DOCS_FOLDER), one per view
@@ -53,16 +34,6 @@ export const SIDEBAR_WIDTH_DEFAULT = 240;
 export const SIDEBAR_WIDTH_MIN = 180;
 export const SIDEBAR_WIDTH_MAX = 400;
 export const TAB_HEIGHT = 36;
-export const DEFAULT_VIEW = 'graph';
-
-// Views
-export const VIEWS = {
-  GRAPH: 'graph',
-  TASKS: 'tasks',
-  EDITOR: 'editor',
-  VERSION_CONTROL: 'version-control',
-  COMPILER: 'compiler',
-} as const;
 
 // Task states
 export const TASK_STATES = {
@@ -87,28 +58,8 @@ export const NODE_TYPES = {
   CUSTOM: 'custom',
 } as const;
 
-// Link types
-export const LINK_TYPES = {
-  HARD: 'hard',
-  SOFT: 'soft',
-  REFERENCE: 'reference',
-  DEPENDENCY: 'dependency',
-} as const;
-
 // Editor configuration
 export const EDITOR_DEFAULT_FONT_SIZE = 14;
-export const EDITOR_MIN_FONT_SIZE = 10;
-export const EDITOR_MAX_FONT_SIZE = 24;
-export const EDITOR_TAB_SIZE = 2;
-export const EDITOR_WORD_WRAP = true;
-
-// Graph configuration
-export const GRAPH_NODE_SIZE = 50;
-export const GRAPH_EDGE_WIDTH = 2;
-export const GRAPH_ANIMATION_DURATION = 300;
-export const GRAPH_ZOOM_MIN = 0.1;
-export const GRAPH_ZOOM_MAX = 4;
-export const GRAPH_ZOOM_STEP = 0.1;
 
 // Compiler formats
 export const EXPORT_FORMATS = {
@@ -128,51 +79,22 @@ export const THEMES = {
   COLORBLIND: 'colorblind',
 } as const;
 
-// Authentication providers (web only)
-export const AUTH_PROVIDERS = {
-  EMAIL: 'email',
-  GOOGLE: 'google',
-  GITHUB: 'github',
-} as const;
-
 // Storage keys
 export const STORAGE_KEYS = {
-  USER_PREFERENCES: 'verbweaver_preferences',
-  RECENT_PROJECTS: 'verbweaver_recent_projects',
   ACTIVE_PROJECT: 'verbweaver_active_project',
+  ACTIVE_PROJECT_PATH: 'verbweaver_active_project_path',
   THEME: 'verbweaver_theme',
-  SIDEBAR_WIDTH: 'verbweaver_sidebar_width',
   COMPILER_SELECTION: 'verbweaver_compiler_selection',
   EDITOR_HIDE_METADATA: 'verbweaver_editor_hide_metadata',
   EDITOR_LINKS_EXPANDED: 'verbweaver_editor_links_expanded',
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
-  TASKS_VIEW_PREFERENCES: 'verbweaver_tasks_view_preferences',
   GRAPH_HIDE_UPLOADS: 'verbweaver_graph_hide_uploads',
   GRAPH_RIGID_MODE: 'verbweaver_graph_rigid_mode',
+  GRAPH_HIDE_COMPLETED_TASKS: 'verbweaver_graph_hide_completed_tasks',
+  GRAPH_SHOW_ONE_WAY_LINKS: 'verbweaver_graph_show_one_way_links',
+  GRAPH_OPTIONS_OPEN: 'verbweaver_graph_options_open',
+  OPEN_COUNT: 'verbweaver_open_count',
+  DONATION_PROMPT_SHOWN: 'verbweaver_donation_prompt_shown',
+  // sessionStorage: guards the open count against double counting within one session
+  SESSION_INCREMENTED: 'verbweaver_session_incremented',
 } as const;
-
-// Regex patterns
-export const PATTERNS = {
-  MARKDOWN_LINK: /\[([^\]]+)\]\(([^)]+)\)/g,
-  WIKI_LINK: /\[\[([^\]]+)\]\]/g,
-  FRONTMATTER: /^---\n([\s\S]*?)\n---/,
-  NODE_ID: /^[a-zA-Z0-9-_]+$/,
-} as const;
-
-// Error messages
-export const ERROR_MESSAGES = {
-  NETWORK_ERROR: 'Network error. Please check your connection.',
-  GIT_ERROR: 'Git operation failed. Please check your repository.',
-  FILE_NOT_FOUND: 'File not found.',
-  INVALID_PROJECT: 'Invalid project configuration.',
-  AUTHENTICATION_REQUIRED: 'Authentication required.',
-  PERMISSION_DENIED: 'Permission denied.',
-} as const;
-
-// Success messages
-export const SUCCESS_MESSAGES = {
-  PROJECT_CREATED: 'Project created successfully.',
-  FILE_SAVED: 'File saved successfully.',
-  CHANGES_COMMITTED: 'Changes committed successfully.',
-  EXPORT_COMPLETE: 'Export completed successfully.',
-} as const; 

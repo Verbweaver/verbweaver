@@ -6,11 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
-from typing import Optional
 import os
 import subprocess
 
-from app.database import get_db
+from app.db.session import get_db
 from app.models import Project, User
 from app.core.security import get_current_user
 

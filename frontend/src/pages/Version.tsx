@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { GitBranch, GitCommit, Plus, RefreshCw, Upload, Download, Eye, X } from 'lucide-react';
-import { HELP_DOCS } from '@verbweaver/shared';
+import { HELP_DOCS, isElectron } from '@verbweaver/shared';
 import HelpButton from '../components/HelpButton';
 import { api } from '../services/auth';
 import { useProjectStore } from '../store/projectStore';
@@ -10,7 +10,6 @@ import { useThemeStore } from '../store/themeStore';
 import ConfirmDialog from '../components/ConfirmDialog';
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
 interface Commit {
   sha: string;
@@ -43,7 +42,6 @@ export default function VersionControlView() {
   const [isLoading, setIsLoading] = useState(false);
   const [showNewBranchDialog, setShowNewBranchDialog] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
-  const [selectedCommit, setSelectedCommit] = useState<string | null>(null);
   const [diffContent, setDiffContent] = useState<string>('');
   const [showDiff, setShowDiff] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -57,7 +55,7 @@ export default function VersionControlView() {
   }, [currentProject, currentProjectPath]);
 
   const loadGitStatus = async () => {
-    if (isElectron && currentProjectPath && window.electronAPI) {
+    if (isElectron() && currentProjectPath && window.electronAPI) {
       // For Electron, use actual Git commands
       setIsLoading(true);
       try {
@@ -93,7 +91,7 @@ export default function VersionControlView() {
       return;
     }
 
-    if (!isElectron && currentProject) {
+    if (!isElectron() && currentProject) {
       setIsLoading(true);
       try {
         // Load branches
@@ -121,7 +119,7 @@ export default function VersionControlView() {
     if (!commitMessage.trim() || selectedFiles.size === 0) return;
 
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitCommit(
           currentProjectPath, 
           commitMessage, 
@@ -179,7 +177,7 @@ export default function VersionControlView() {
 
   const handlePush = async () => {
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitPush(currentProjectPath);
         toast.success('Successfully pushed to remote');
       } else if (currentProject) {
@@ -194,7 +192,7 @@ export default function VersionControlView() {
 
   const handlePull = async () => {
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitPull(currentProjectPath);
         await loadGitStatus();
         toast.success('Successfully pulled from remote');
@@ -213,7 +211,7 @@ export default function VersionControlView() {
     if (!newBranchName.trim()) return;
 
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitCreateBranch(currentProjectPath, newBranchName);
         setNewBranchName('');
         setShowNewBranchDialog(false);
@@ -236,7 +234,7 @@ export default function VersionControlView() {
     if (branchName === currentBranch) return;
 
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitSwitchBranch(currentProjectPath, branchName);
         await loadGitStatus();
         toast.success(`Switched to branch "${branchName}"`);
@@ -253,7 +251,7 @@ export default function VersionControlView() {
 
   const handleViewDiff = async (filePath?: string) => {
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         const diff = await window.electronAPI.gitGetDiff(currentProjectPath, filePath);
         setDiffContent(diff || 'No changes');
         setSelectedFile(filePath || null);
@@ -309,7 +307,7 @@ export default function VersionControlView() {
   }
 
   // Show Git initialization prompt if not initialized
-  if (isElectron && !isGitInitialized) {
+  if (isElectron() && !isGitInitialized) {
     return (
       <div className="h-full flex items-center justify-center bg-background">
         <div className="text-center max-w-md">
@@ -368,7 +366,7 @@ export default function VersionControlView() {
                 }`}>
                   {change.status}
                 </span>
-                {isElectron && (
+                {isElectron() && (
                   <button
                     onClick={() => handleViewDiff(change.path)}
                     className="p-1 hover:bg-muted rounded"
@@ -413,7 +411,7 @@ export default function VersionControlView() {
             <Download className="h-4 w-4" />
             Pull
           </button>
-          {isElectron ? (
+          {isElectron() ? (
             <button
               onClick={() => setResetConfirmOpen(true)}
               className="flex-1 py-2 flex items-center justify-center gap-2 bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90"
@@ -508,7 +506,7 @@ export default function VersionControlView() {
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-muted-foreground">{formatDate(commit.date)}</span>
-                      {isElectron ? (
+                      {isElectron() ? (
                         <button
                           onClick={async () => {
                             if (!currentProjectPath || !window.electronAPI) return;
@@ -635,7 +633,7 @@ export default function VersionControlView() {
           onConfirm={async () => {
             setResetConfirmOpen(false);
             try {
-              if (isElectron && currentProjectPath && window.electronAPI) {
+              if (isElectron() && currentProjectPath && window.electronAPI) {
                 await window.electronAPI.gitResetHard(currentProjectPath);
               } else if (currentProject) {
                 await api.post(`/git/projects/${currentProject.id}/reset/hard`);

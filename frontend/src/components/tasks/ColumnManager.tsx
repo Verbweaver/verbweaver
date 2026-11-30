@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Plus, Edit2, Trash2, GripVertical, X, Save, AlertCircle } from 'lucide-react';
 import { Button } from '../ui/Button';
 import clsx from 'clsx';

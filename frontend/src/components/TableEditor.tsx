@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import { useMemo } from 'react'
 import toast from 'react-hot-toast'
 
 type ColumnType = 'string' | 'number' | 'boolean' | 'enum'

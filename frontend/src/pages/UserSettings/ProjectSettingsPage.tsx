@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useProjectStore } from '../../store/projectStore';
 import { projectsApi } from '../../api/projects';
 import { Button } from '../../components/ui/Button';
 import { Save, AlertCircle, RefreshCcw } from 'lucide-react';
 import ColumnManager, { KanbanColumn } from '../../components/tasks/ColumnManager';
-import { templatesApi, Template } from '../../api/templates';
-import { desktopTemplatesApi } from '../../api/desktop-templates';
+import { Template } from '../../api/templates';
+import { listProjectTemplates } from '../../api/projectTemplates';
+import { isElectron } from '@verbweaver/shared'
 
 interface CompilerSettings {
   defaultTemplates?: {
@@ -34,7 +35,6 @@ export default function ProjectSettingsPage() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [defaultTemplatePath, setDefaultTemplatePath] = useState<string | ''>('');
   const [autoCommitOnTaskUpdate, setAutoCommitOnTaskUpdate] = useState<boolean>(false);
-  const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
 
   const supportedFormats = [
     { id: 'pdf', name: 'PDF' },
@@ -133,12 +133,12 @@ export default function ProjectSettingsPage() {
     if (!currentProject) return
     setReseeding(true)
     try {
-      if (isElectron && (window as any).electronAPI && (useProjectStore.getState().currentProjectPath)) {
+      if (isElectron() && window.electronAPI && (useProjectStore.getState().currentProjectPath)) {
         const projectPath = (useProjectStore.getState().currentProjectPath)!
         // Desktop: reseed via IPC so local files get overwritten
-        await (window as any).electronAPI.createDirectory(projectPath) // ensure exists
-        await (window as any).electronAPI.readDirectory(projectPath) // ensure permissions
-        await (window as any).electronAPI.reseedTemplates(projectPath)
+        await window.electronAPI!.createDirectory(projectPath) // ensure exists
+        await window.electronAPI!.readDirectory(projectPath) // ensure permissions
+        await window.electronAPI!.reseedTemplates(projectPath)
       } else {
         await projectsApi.reseedTemplates(currentProject.id)
       }
@@ -153,13 +153,8 @@ export default function ProjectSettingsPage() {
   const loadTemplatesList = async () => {
     try {
       if (!currentProject) return;
-      if (isElectron && (window as any).electronAPI) {
-        const list = await desktopTemplatesApi.listTemplates((useProjectStore.getState().currentProjectPath)!)
-        setTemplates(list)
-      } else {
-        const list = await templatesApi.listTemplates(currentProject.id)
-        setTemplates(list)
-      }
+      const list = await listProjectTemplates(useProjectStore.getState().currentProjectPath, currentProject.id)
+      setTemplates(list ?? [])
     } catch (e) {
       console.warn('Failed to load templates', e)
       setTemplates([])

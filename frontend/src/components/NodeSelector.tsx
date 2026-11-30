@@ -1,22 +1,16 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { ChevronRight, ChevronDown, FileText, Folder, Check, CheckSquare } from 'lucide-react'
+import { ChevronRight, ChevronDown, FileText, Folder, Check } from 'lucide-react'
 import { useProjectStore } from '../store/projectStore'
 import { editorApi } from '../api/editorApi'
 import clsx from 'clsx'
 import { useNodeStore } from '../store/nodeStore'
-import toast from 'react-hot-toast'
 import type { NodeFilterState } from './NodeFiltersDialog'
 import FilterList from './FilterList'
 import { normalizeFilters, filterEntries, needsMetadataAny, matchesFilterSet } from '../utils/nodeFilters'
+import { isElectron } from '@verbweaver/shared'
+import { TreeNode, fromApiTree, onlyNodesFolder, toggleInSet } from '../utils/fileTree'
 
-interface FileNode {
-  id: string
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  children?: FileNode[]
-  loaded?: boolean
-}
+type FileNode = TreeNode
 
 interface NodeSelectorProps {
   selectedNodes: string[]
@@ -30,7 +24,6 @@ interface NodeSelectorProps {
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 export type { NodeFilterState }
 
@@ -55,10 +48,6 @@ function NodeSelector({
   const selectedNodesRef = useRef(selectedNodes)
   selectedNodesRef.current = selectedNodes
   const filters = useMemo(() => normalizeFilters(externalFilters), [externalFilters])
-  const startFromRef = useRef<HTMLInputElement | null>(null)
-  const startToRef = useRef<HTMLInputElement | null>(null)
-  const dueFromRef = useRef<HTMLInputElement | null>(null)
-  const dueToRef = useRef<HTMLInputElement | null>(null)
   
   // Use external expandedDirs if provided, otherwise use internal state
   const expandedDirs = externalExpandedDirs !== undefined ? externalExpandedDirs : internalExpandedDirs
@@ -150,7 +139,7 @@ function NodeSelector({
 
     setIsLoading(true)
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Use Electron API for file system access
         let files = await window.electronAPI.readDirectory(currentProjectPath)
         // Normalize to project-relative paths for consistent filtering/rendering
@@ -176,27 +165,8 @@ function NodeSelector({
       } else {
         // For web version, use the API
         const apiTree = await editorApi.getFileTree(currentProject!.id)
-        // Transform API response to match local FileNode interface
-        const transformNode = (node: any): FileNode => ({
-          id: node.path,
-          name: node.name,
-          path: node.path,
-          type: node.type,
-          children: node.children ? node.children.map(transformNode) : undefined,
-          loaded: true // API returns fully loaded tree
-        })
-        let tree = apiTree.map(transformNode)
-        
-        // Filter to only show nodes directory if showNodesOnly is true
-        if (showNodesOnly) {
-          tree = tree.filter(node => {
-            // Include the nodes directory itself
-            if (node.path === 'nodes') return true
-            // Include all files and subdirectories within nodes
-            if (node.path.startsWith('nodes/')) return true
-            return false
-          })
-        }
+        let tree = fromApiTree(apiTree)
+        if (showNodesOnly) tree = onlyNodesFolder(tree)
         
         setFileTree(tree)
       }
@@ -247,7 +217,7 @@ function NodeSelector({
     if (!currentProjectPath) return
 
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Ensure we pass an absolute path to the Electron bridge
         const abs = node.path.match(/^([a-zA-Z]:\\|\/+)/) ? node.path : `${String(currentProjectPath).replace(/\\/g,'/')}/${node.path}`
         let files = await window.electronAPI.readDirectory(abs)
@@ -282,26 +252,8 @@ function NodeSelector({
         // For web API, we need to load the directory contents from the API
         try {
           const apiTree = await editorApi.getFileTree(currentProject!.id, node.path)
-          const transformNode = (apiNode: any): FileNode => ({
-            id: apiNode.path,
-            name: apiNode.name,
-            path: apiNode.path,
-            type: apiNode.type,
-            children: apiNode.children ? apiNode.children.map(transformNode) : undefined,
-            loaded: true
-          })
-          
-          // Filter to only show nodes directory if showNodesOnly is true
-          let tree = apiTree.map(transformNode)
-          if (showNodesOnly) {
-            tree = tree.filter(apiNode => {
-              // Include the nodes directory itself
-              if (apiNode.path === 'nodes') return true
-              // Include all files and subdirectories within nodes
-              if (apiNode.path.startsWith('nodes/')) return true
-              return false
-            })
-          }
+          let tree = fromApiTree(apiTree)
+          if (showNodesOnly) tree = onlyNodesFolder(tree)
           
           node.children = tree
           node.loaded = true
@@ -325,15 +277,7 @@ function NodeSelector({
       await loadDirectoryContents(node)
     }
     
-    setExpandedDirs(prev => {
-      const next = new Set(prev)
-      if (next.has(node.path)) {
-        next.delete(node.path)
-      } else {
-        next.add(node.path)
-      }
-      return next
-    })
+    setExpandedDirs(prev => toggleInSet(prev, node.path))
   }
 
   const ensureAllDescendantsLoaded = async (node: FileNode) => {

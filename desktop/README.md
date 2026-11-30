@@ -3,7 +3,7 @@
 The Electron app that wraps the shared React frontend (`../frontend`) and runs the Python backend (`../backend`) in the background.
 
 - `src/main.ts`: the main process. Starts the backend, builds the menus, and handles the IPC channels the frontend uses for files, projects, the graph, Git, templates, Help docs and dependency checks.
-- `src/preload.ts`: exposes those channels to the frontend as `window.electronAPI`. Types are in `src/global.d.ts` and `../frontend/src/global.d.ts`.
+- `src/preload.ts`: exposes those channels to the frontend as `window.electronAPI`. Its type, `ElectronAPI`, lives in `../shared/src/electron.ts`; `preload.ts` implements it and `../frontend/src/global.d.ts` uses it for `window.electronAPI`, so adding a channel means updating that interface.
 - `resources/`: icons, macOS entitlements and the bundled Pandoc and Tectonic binaries (see [resources/README.md](resources/README.md)).
 
 ## Run in development

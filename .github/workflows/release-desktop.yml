@@ -245,8 +245,6 @@ jobs:
           name: ${{ matrix.os == 'ubuntu-latest' && 'desktop-linux-latest' || (matrix.os == 'macos-latest' && format('desktop-macos-latest-{0}', matrix.mac_arch) || format('desktop-{0}', matrix.os)) }}
           path: |
             desktop/dist-app/**
-            !desktop/dist-app/**/*.msix
-            !desktop/dist-app/**/*.appx
             !desktop/dist-app/mac/**
             !desktop/dist-app/mac-*/**
             !desktop/dist-app/*-unpacked/**

@@ -1,8 +1,8 @@
 // File storage utility for handling uploads within Git repository
 import { useProjectStore } from '../store/projectStore'
+import { isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 export interface StoredFile {
   id: string
@@ -17,7 +17,7 @@ export interface StoredFile {
 
 export class FileStorage {
   private static getProjectPath(): string | null {
-    if (!isElectron || !window.electronAPI) return null
+    if (!isElectron() || !window.electronAPI) return null
     
     const { currentProjectPath } = useProjectStore.getState()
     return currentProjectPath || null
@@ -32,7 +32,7 @@ export class FileStorage {
 
   private static async ensureUploadsDirectory(): Promise<string | null> {
     const uploadsPath = this.getUploadsPath()
-    if (!uploadsPath || !isElectron || !window.electronAPI) return null
+    if (!uploadsPath || !isElectron() || !window.electronAPI) return null
 
     try {
       // Check if uploads directory exists
@@ -74,7 +74,7 @@ export class FileStorage {
    * so it can be attached where it is instead of being copied again as "name (1)". Otherwise null.
    */
   static findInUploads(file: File, taskId: string): StoredFile | null {
-    if (!isElectron || !window.electronAPI) return null
+    if (!isElectron() || !window.electronAPI) return null
     const uploadsPath = this.getUploadsPath()
     if (!uploadsPath) return null
     const rel = this.relativePathInside(window.electronAPI.getPathForFile?.(file) || '', uploadsPath)
@@ -93,7 +93,7 @@ export class FileStorage {
   }
 
   static async uploadFile(file: File, taskId: string): Promise<StoredFile | null> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File upload only supported in Electron mode')
       return null
     }
@@ -160,7 +160,7 @@ export class FileStorage {
   }
 
   static async downloadFile(storedFile: StoredFile): Promise<void> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File download only supported in Electron mode')
       return
     }
@@ -210,7 +210,7 @@ export class FileStorage {
   }
 
   static async deleteFile(storedFile: StoredFile): Promise<boolean> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File deletion only supported in Electron mode')
       return false
     }
@@ -232,7 +232,7 @@ export class FileStorage {
   }
 
   static getFileUrl(storedFile: StoredFile): string | null {
-    if (!isElectron || !window.electronAPI) return null
+    if (!isElectron() || !window.electronAPI) return null
     
     // Return a file:// URL for Electron
     return `file://${storedFile.path}`

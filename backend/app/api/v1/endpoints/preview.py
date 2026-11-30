@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Body, Response
+from fastapi import APIRouter, HTTPException, status, Response
 from typing import Dict, Any, Optional, List
-from app.services.template_service import TemplateService, HIDDEN_PREVIEW_FILTER, _write_temp_file
+from app.services.template_service import HIDDEN_PREVIEW_FILTER, _write_temp_file
 from pydantic import BaseModel
 import yaml
 

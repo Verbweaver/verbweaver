@@ -1,38 +1,7 @@
 import axios from 'axios';
-import { create, StateCreator, StoreApi, UseBoundStore } from 'zustand';
-import { persist, PersistOptions, PersistStorage } from 'zustand/middleware';
-import { getApiUrl, configManager } from '@verbweaver/shared';
-
-// Check if we're in Electron - with fallback check
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
-
-// Helper to get initial auth state for Electron
-const getInitialAuthState = () => {
-  // Check both at initialization and with a fallback
-  const electronDetected = (typeof window !== 'undefined' && window.electronAPI !== undefined) || 
-                          (typeof window !== 'undefined' && window.location.protocol === 'file:');
-  
-  if (electronDetected) {
-    return {
-      user: { 
-        id: "desktop-user-id", 
-        email: 'desktop@verbweaver.local', 
-        name: 'Desktop User',
-        is_active: true 
-      },
-      accessToken: 'desktop-token',
-      refreshToken: 'desktop-refresh-token',
-      isAuthenticated: true
-    };
-  }
-  
-  return {
-    user: null,
-    accessToken: null,
-    refreshToken: null,
-    isAuthenticated: false
-  };
-};
+import { create, StateCreator } from 'zustand';
+import { persist, PersistOptions } from 'zustand/middleware';
+import { getApiUrl, configManager, isElectron } from '@verbweaver/shared';
 
 interface User {
   id: string;
@@ -114,7 +83,7 @@ export const api = axios.create({
 });
 
 // Update base URLs for Electron
-if (typeof window !== 'undefined' && isElectron && window.electronAPI) {
+if (typeof window !== 'undefined' && isElectron() && window.electronAPI) {
   // Initialize ConfigManager and update base URLs
   configManager.initializeForElectron().then(() => {
     const electronApiUrl = configManager.getApiBaseUrl();
@@ -123,12 +92,6 @@ if (typeof window !== 'undefined' && isElectron && window.electronAPI) {
       authApi.defaults.baseURL = electronApiUrl;
       api.defaults.baseURL = electronApiUrl;
     }
-  }).catch(error => {
-    console.error('[Auth Service] Failed to initialize Electron backend URL:', error);
-    // Fallback to default URL
-    const fallbackUrl = 'http://127.0.0.1:8000/api/v1';
-    authApi.defaults.baseURL = fallbackUrl;
-    api.defaults.baseURL = fallbackUrl;
   });
 }
 
@@ -170,9 +133,9 @@ api.interceptors.response.use(
 
 // Store creator function with explicit types
 const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
-  ...(isElectron ? initialElectronState : initialWebState),
+  ...(isElectron() ? initialElectronState : initialWebState),
   login: async (username, password) => {
-    if (isElectron) return console.log('Desktop user: login N/A');
+    if (isElectron()) return console.log('Desktop user: login N/A');
     set({ isLoading: true, error: null });
     try {
       const formData = new FormData();
@@ -187,7 +150,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     }
   },
   register: async (email, username, password, full_name) => {
-    if (isElectron) return console.log('Desktop user: register N/A');
+    if (isElectron()) return console.log('Desktop user: register N/A');
     set({ isLoading: true, error: null });
     try {
       const response = await authApi.post('/auth/register', { email, username, password, full_name });
@@ -199,7 +162,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     }
   },
   logout: async () => {
-    if (isElectron) return console.log('Desktop user: logout N/A');
+    if (isElectron()) return console.log('Desktop user: logout N/A');
     const token = get().accessToken; // Get current access token to allow backend to blacklist it
     if (token) { // Only call API if token exists
         try { 
@@ -213,7 +176,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     set({ ...initialWebState, isHydrated: get().isHydrated }); // Reset, keep hydration status
   },
   refreshAccessToken: async () => {
-    if (isElectron) return console.log('Desktop user: refresh N/A');
+    if (isElectron()) return console.log('Desktop user: refresh N/A');
     const refreshTokenVal = get().refreshToken;
     if (!refreshTokenVal) {
         set({ ...initialWebState, isAuthenticated: false, isHydrated: get().isHydrated }); // Ensure logout state if no refresh token
@@ -245,7 +208,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     set({ isHydrated: true });
   },
   requestPasswordReset: async (email: string) => {
-    if (isElectron) return console.log('Desktop user: requestPasswordReset N/A');
+    if (isElectron()) return console.log('Desktop user: requestPasswordReset N/A');
     set({ isLoading: true, error: null });
     try {
       await authApi.post('/auth/password-reset-request', { email });
@@ -256,7 +219,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     }
   },
   resetPassword: async (token: string, newPassword: string) => {
-    if (isElectron) return console.log('Desktop user: resetPassword N/A');
+    if (isElectron()) return console.log('Desktop user: resetPassword N/A');
     set({ isLoading: true, error: null });
     try {
       await authApi.post('/auth/reset-password', { token, new_password: newPassword });
@@ -271,16 +234,16 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
   getPasskeyRegistrationOptions: async (email: string, displayName?: string) => {
     set({ isLoading: true, error: null });
     try {
-      // If user is already logged in, the backend /passkey/register-options
+      // If user is already logged in, the backend /auth/passkey/register-options
       // will use the authenticated user context.
       // If not logged in, it will use the provided email (for new user or linking to existing by email).
       // So, we can use `api` if authenticated to ensure the token is sent if available,
       // or `authApi` if not, though the backend logic handles both cases based on token presence.
       // For simplicity and to ensure token is sent if available:
       const currentToken = get().accessToken;
-      const client = currentToken && !isElectron ? api : authApi;
+      const client = currentToken && !isElectron() ? api : authApi;
 
-      const response = await client.post('/passkey/register-options', { email, display_name: displayName });
+      const response = await client.post('/auth/passkey/register-options', { email, display_name: displayName });
       set({ isLoading: false });
       return response.data.options; // The backend returns { options: { ... } }
     } catch (err: any) {
@@ -293,7 +256,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     try {
       // Verification is typically part of an initial registration flow or adding a new key,
       // and the backend links it to a user based on the challenge, so `authApi` is appropriate.
-      const response = await authApi.post('/passkey/register-verify', credential);
+      const response = await authApi.post('/auth/passkey/register-verify', credential);
       const user = response.data as User; // Backend returns the full UserResponse
       
       // If this was a new user registration via passkey, they might not be "logged in" yet
@@ -314,10 +277,10 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     }
   },
   listPasskeyDevices: async () => {
-    if (isElectron) return []; // Passkey device management N/A for desktop user
+    if (isElectron()) return []; // Passkey device management N/A for desktop user
     set({ isLoading: true, error: null });
     try {
-      const response = await api.get<PasskeyDevice[]>('/passkey/devices'); // Requires auth
+      const response = await api.get<PasskeyDevice[]>('/auth/passkey/devices'); // Requires auth
       set({ isLoading: false });
       return response.data;
     } catch (err: any) {
@@ -326,10 +289,10 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     }
   },
   deletePasskeyDevice: async (passkeyId: string) => {
-    if (isElectron) return; // Passkey device management N/A for desktop user
+    if (isElectron()) return; // Passkey device management N/A for desktop user
     set({ isLoading: true, error: null });
     try {
-      await api.delete(`/passkey/devices/${passkeyId}`); // Requires auth
+      await api.delete(`/auth/passkey/devices/${passkeyId}`); // Requires auth
       set({ isLoading: false });
       // After deletion, the component displaying the list should re-fetch.
     } catch (err: any) {
@@ -343,7 +306,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
     set({ isLoading: true, error: null });
     try {
       // This endpoint does not strictly require auth, as it can be used for initial login.
-      const response = await authApi.post('/passkey/login-options', { email });
+      const response = await authApi.post('/auth/passkey/login-options', { email });
       set({ isLoading: false });
       return response.data.options; // Backend returns { options: { ... } }
     } catch (err: any) {
@@ -354,7 +317,7 @@ const storeCreator: StateCreator<AuthState, [], []> = (set, get) => ({
   verifyPasskeyLogin: async (credential: PublicKeyCredentialJSON) => {
     set({ isLoading: true, error: null });
     try {
-      const response = await authApi.post('/passkey/login-verify', credential);
+      const response = await authApi.post('/auth/passkey/login-verify', credential);
       const { user, access_token, refresh_token } = response.data; // Backend returns Token model
       set({
         user,
@@ -391,13 +354,13 @@ const persistOptions: PersistOptions<AuthState, PersistedAuthState> = {
 };
 
 // Create the store: Use a type assertion for the persisted store if complex
-export const useAuthStore = isElectron
+export const useAuthStore = isElectron()
   ? create<AuthState>(storeCreator)
   : create<AuthState>()(persist(storeCreator, persistOptions));
 
 // For web version, ensure isHydrated is set to true after a short delay if not already set
 // This handles the case where there's no persisted data
-if (!isElectron && typeof window !== 'undefined') {
+if (!isElectron() && typeof window !== 'undefined') {
   setTimeout(() => {
     const state = useAuthStore.getState();
     if (!state.isHydrated) {
@@ -406,46 +369,6 @@ if (!isElectron && typeof window !== 'undefined') {
     }
   }, 100);
 }
-
-// Modify getInitialAuthState to include isHydrated
-const getInitialAuthStateCorrected = () => {
-  const electronDetected = (typeof window !== 'undefined' && window.electronAPI !== undefined) || 
-                          (typeof window !== 'undefined' && window.location.protocol === 'file:');
-  
-  if (electronDetected) {
-    return {
-      user: { 
-        id: "desktop-user-id", 
-        email: 'desktop@verbweaver.local', 
-        name: 'Desktop User',
-        is_active: true 
-      },
-      accessToken: 'desktop-token',
-      refreshToken: 'desktop-refresh-token',
-      isAuthenticated: true,
-      isHydrated: true,
-    };
-  }
-  
-  return {
-    user: null,
-    accessToken: null,
-    refreshToken: null,
-    isAuthenticated: false,
-    isHydrated: false,
-  };
-};
-
-// IMPORTANT: Replace the old getInitialAuthState with the corrected one in createInnerAuthStore
-// and the Electron store setup if it's called directly there.
-// The edit will be complex, so this is a conceptual guide for the change in createInnerAuthStore:
-// (set, get) => ({
-//   ...getInitialAuthStateCorrected(), // USE THE CORRECTED FUNCTION HERE
-//   isLoading: false,
-//   error: null,
-//   // isHydrated is now part of getInitialAuthStateCorrected
-// ... rest of the store
-// }); 
 
 // --- Passkey Specific Types ---
 interface PublicKeyCredentialJSON {

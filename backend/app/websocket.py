@@ -13,7 +13,7 @@ from watchdog.events import FileSystemEventHandler, FileModifiedEvent, FileCreat
 import threading
 
 from app.core.security import decode_token
-from app.database import get_db
+from app.db.session import get_db
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)

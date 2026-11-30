@@ -1,12 +1,12 @@
 import { create } from 'zustand'
-import { ProjectConfig } from '@verbweaver/shared'
+import { ProjectConfig, isElectron, STORAGE_KEYS } from '@verbweaver/shared'
 import { projectApi } from '../api/projectApi'
 import { projectsApi, GitConfig, ProjectCreate, Project } from '../api/projects'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../services/auth'
+import { usersApi } from '../api/users'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 // The backend lists projects in its own shape (git_config, created_at); older code paths and the
 // web app use ProjectConfig (gitRepository, created). These read either one.
@@ -94,9 +94,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       // with git_config, so match on that. Without the folder path, views that read project files
       // (e.g. the Graph) wait forever, so on desktop never pick a project without one. The main
       // process also announces the open project on launch (project:opened), but not after a reload.
-      if (isElectron) {
+      if (isElectron()) {
         if (currentState.currentProjectPath) return
-        const storedPath = localStorage.getItem('verbweaver_active_project_path')
+        const storedPath = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH)
         const projectWithPath = storedPath
           ? (projects as AnyProject[]).find(p => localPathOf(p) === storedPath)
           : undefined
@@ -130,7 +130,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     const project = get().projects.find(p => p.id === projectId)
     if (project) {
       set({ currentProject: project })
-      localStorage.setItem('verbweaver_active_project', projectId)
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, projectId)
       get().stopCollaborationSchedulers()
       get().startCollaborationSchedulers()
     }
@@ -227,8 +227,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         existingProject = projectConfig
       }
       
-      localStorage.setItem('verbweaver_active_project', existingProject.id)
-      localStorage.setItem('verbweaver_active_project_path', path)
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
       toast.success(`Opened project: ${projectName}`)
     } catch (error) {
       console.error('Failed to register project with backend:', error)
@@ -252,7 +252,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         currentProjectPath: path 
       })
       
-      localStorage.setItem('verbweaver_active_project_path', path)
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
       toast.error(`Opened project locally: ${projectName} (offline mode)`)
     }
   },
@@ -260,7 +260,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   createProject: async (projectData: Omit<ProjectConfig, 'id' | 'created' | 'modified'>) => {
     set({ isLoading: true, error: null })
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // For Electron, project creation involves native dialogs and main process operations
         const { name: preferredName } = projectData;
 
@@ -310,7 +310,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         currentProject: newProject,
         isLoading: false
       }))
-      localStorage.setItem('verbweaver_active_project', newProject.id);
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, newProject.id);
       toast.success('Project created successfully')
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -357,10 +357,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (!currentProject && !currentProjectPath) return
     try {
       let collab: any = {}
-      if (isElectron && (window as any).electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Electron: read per-user preferences only
         try {
-          const prefs = await (window as any).electronAPI.getPreferences()
+          const prefs = await window.electronAPI!.getPreferences()
           collab = prefs?.collaboration || {}
         } catch {}
       } else {
@@ -368,14 +368,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const settings = currentProject ? await projectsApi.getProjectSettings((currentProject as any)?.id || '') : {}
         collab = (settings?.collaboration || {}) as any
         try {
-          const token = (await import('../services/auth')).useAuthStore.getState().accessToken
-          if (token) {
-            const res = await fetch(`${location.origin}/api/v1/users/me/preferences`, { headers: { 'Authorization': `Bearer ${token}` } })
-            if (res.ok) {
-              const data = await res.json()
-              if (data?.preferences?.collaboration) {
-                collab = { ...collab, ...data.preferences.collaboration }
-              }
+          if (useAuthStore.getState().accessToken) {
+            const prefs = await usersApi.getPreferences()
+            if (prefs.collaboration) {
+              collab = { ...collab, ...prefs.collaboration }
             }
           }
         } catch {}
@@ -391,9 +387,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const ms = unitToMs(Math.max(1, Number(cfg.interval||1)), cfg.unit||'minutes')
         const timer = setInterval(async () => {
           try {
-            if (isElectron && (window as any).electronAPI && currentProjectPath) {
-              if (kind==='pull') await (window as any).electronAPI.gitPull(currentProjectPath)
-              else await (window as any).electronAPI.gitPush(currentProjectPath)
+            if (isElectron() && window.electronAPI && currentProjectPath) {
+              if (kind==='pull') await window.electronAPI!.gitPull(currentProjectPath)
+              else await window.electronAPI!.gitPush(currentProjectPath)
             } else if (currentProject) {
               const api = (await import('../api/gitApi')).gitApi
               if (kind==='pull') await api.pull(currentProject.id)
@@ -422,18 +418,15 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 }))
 
 // Listen for project opened events from main process in Electron
-if (isElectron && window.electronAPI && window.electronAPI.onProjectOpened) {
+if (isElectron() && window.electronAPI && window.electronAPI.onProjectOpened) {
   const projectStore = useProjectStore.getState();
-  const unsubscribe = window.electronAPI.onProjectOpened((_event, path) => {
+  window.electronAPI.onProjectOpened((_event, path) => {
     console.log('[ProjectStore] Received project:opened event from main with path:', path);
     // No need to pass name, setCurrentProjectPath will extract it from the path
     projectStore.setCurrentProjectPath(path);
   });
-  
-  // It's good practice to handle unsubscription, though for a global store like Zustand,
-  // it might effectively live for the app's lifetime. 
-  // If this store were part of a component, unsubscription on unmount would be critical.
-  // For now, we'll log that it's set up. If issues arise, proper cleanup might be needed.
+
+  // Module-level subscription: the store lives for the app's lifetime, so it is never removed.
   console.log('[ProjectStore] Subscribed to project:opened events from main process.');
 
   // To make sure this is only called once, you might use a flag in the store itself

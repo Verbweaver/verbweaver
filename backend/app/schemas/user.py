@@ -64,11 +64,6 @@ User = UserResponse
 UserWithPreferences = UserResponse 
 
 
-class PasswordChange(BaseModel):
-    """Schema for password change by an authenticated user."""
-    current_password: str
-    new_password: str
-
 class PasswordResetRequest(BaseModel): # As expected by __init__.py
     """Schema for initiating a password reset request."""
     email: EmailStr
@@ -79,9 +74,3 @@ class PasswordReset(BaseModel): # Renamed from ResetPasswordPayload
     new_password: str = Field(..., min_length=settings.PASSWORD_MIN_LENGTH if hasattr(settings, 'PASSWORD_MIN_LENGTH') else 8)
 
 
-class VerificationTokenPayload(BaseModel): # Used for email verification token content
-    user_id: str
-
-class EmailVerification(BaseModel):
-    """Schema for submitting an email verification token."""
-    token: str 

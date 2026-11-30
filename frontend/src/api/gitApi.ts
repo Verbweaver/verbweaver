@@ -1,5 +1,21 @@
-import { GitStatus, GitCommit } from '../store/gitStore'
 import { apiClient } from './client'
+
+export interface GitStatus {
+  branch: string
+  modified: string[]
+  untracked: string[]
+  deleted: string[]
+  ahead: number
+  behind: number
+}
+
+export interface GitCommit {
+  hash: string
+  author: string
+  email: string
+  date: string
+  message: string
+}
 
 export const gitApi = {
   async getStatus(projectId: string): Promise<GitStatus> {

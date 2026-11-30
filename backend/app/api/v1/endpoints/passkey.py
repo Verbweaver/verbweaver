@@ -1,6 +1,5 @@
 import secrets
-import json # For storing dicts in Redis
-from fastapi import APIRouter, Request, HTTPException, Depends, Body # Removed Body as challenge comes from clientDataJSON
+from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 import webauthn as wna # py_webauthn library
 from webauthn.helpers.structs import (

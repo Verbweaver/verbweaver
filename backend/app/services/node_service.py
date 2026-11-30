@@ -9,8 +9,6 @@ import aiofiles
 from typing import List, Dict, Optional, Any, Tuple
 from datetime import datetime
 import uuid
-from pathlib import Path
-import json
 import shutil
 
 from app.models import Project
@@ -495,58 +493,6 @@ class NodeService:
             pass
 
         return nodes
-    
-    async def search_nodes(self, query: str, node_type: Optional[str] = None, 
-                          has_task: Optional[bool] = None) -> List[Dict[str, Any]]:
-        """Search for nodes based on various criteria."""
-        all_nodes = await self.list_nodes()
-        results = []
-        
-        query_lower = query.lower() if query else ''
-        
-        for node in all_nodes:
-            # Filter by type
-            if node_type and node['metadata'].get('type') != node_type:
-                continue
-            
-            # Filter by task presence
-            if has_task is not None and node['hasTask'] != has_task:
-                continue
-            
-            # Search in title and content
-            if query:
-                title_match = query_lower in node['metadata'].get('title', '').lower()
-                content_match = node.get('content') and query_lower in node['content'].lower()
-                if not (title_match or content_match):
-                    continue
-            
-            results.append(node)
-        
-        return results
-    
-    async def create_empty_template(self) -> None:
-        """Create the default Empty template for a project."""
-        templates_dir = os.path.join(self.project_path, 'templates')
-        os.makedirs(templates_dir, exist_ok=True)
-        
-        # Source template file
-        source_template = os.path.join(os.path.dirname(__file__), '..', '..', 'templates', 'Empty.md')
-        
-        # Destination template file
-        dest_template = os.path.join(templates_dir, 'Empty.md')
-        
-        # Do not auto-create Empty.md. Only copy if an Empty.md template actually exists in defaults.
-        if not os.path.exists(dest_template) and os.path.exists(source_template):
-            shutil.copy2(source_template, dest_template)
-            # Update timestamps in the copied file
-            async with aiofiles.open(dest_template, 'r', encoding='utf-8') as f:
-                content = await f.read()
-            now = datetime.now().isoformat()
-            content = content.replace("created: '2024-01-01T00:00:00'", f"created: '{now}'")
-            content = content.replace("modified: '2024-01-01T00:00:00'", f"modified: '{now}'")
-            async with aiofiles.open(dest_template, 'w', encoding='utf-8') as f:
-                await f.write(content)
-            await self.git_service.add_and_commit(['templates/Empty.md'], 'Copied Empty template from defaults')
     
     async def list_templates(self) -> List[Dict[str, Any]]:
         """List all templates in the project."""
