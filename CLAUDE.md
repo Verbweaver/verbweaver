@@ -22,7 +22,7 @@ npm run lint                   # eslint across workspaces
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python run_dev.py              # uvicorn app.main:app --reload on :8000, uses dev_verbweaver.db; docs at /api/v1/docs
-pytest                         # config in backend/pytest.ini (testpaths: tests and .)
+pytest                         # config in backend/pytest.ini (testpaths: tests; pythonpath: .)
 pytest tests/test_compiler_multipass.py::test_unresolved_markers_option   # single test
 
 # Frontend (web mode), from frontend/
