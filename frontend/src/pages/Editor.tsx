@@ -404,6 +404,53 @@ function EditorView() {
     loadContent()
   }, [filePath, currentProject, loadFile, navigate, findEditorTab])
 
+  // Live refresh (#172): when the open file changes outside the app, reload it if it has no
+  // unsaved edits; otherwise keep the edits and say so. diskTextRef is the file's text as last
+  // loaded or saved, so the app's own saves (which the watcher also reports) are ignored.
+  const lastExternalChange = useNodeStore(s => s.lastExternalChange)
+  const diskTextRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!isModified) diskTextRef.current = content
+  }, [content, isModified, loadedKey])
+  useEffect(() => {
+    const key = loadedKey
+    if (!lastExternalChange || !key) return
+    const norm = key.replace(/\\/g, '/')
+    const root = (currentProjectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const rel = isElectron() && root && norm.startsWith(root + '/') ? norm.slice(root.length + 1) : norm
+    const { paths } = lastExternalChange
+    if (paths.length > 0 && !paths.includes(rel)) return
+    let cancelled = false
+    ;(async () => {
+      let latest: string | undefined
+      try {
+        if (isElectron() && window.electronAPI) {
+          latest = await window.electronAPI.readFile(key)
+        } else if (currentProject) {
+          latest = (await editorApi.getFile(currentProject.id, key))?.content
+        }
+      } catch {
+        return // deleted or unreadable: keep what is on screen
+      }
+      if (cancelled || latest === undefined || latest === diskTextRef.current) return
+      diskTextRef.current = latest
+      if (isModifiedRef.current) {
+        toast('This file changed on disk. Your unsaved edits are kept.', { id: `disk-change:${key}` })
+        return
+      }
+      setContent(latest)
+      setIsModified(false)
+      if (!isElectron()) {
+        const file = useEditorStore.getState().currentFile
+        if (file) useEditorStore.getState().updateFileContent(file.id, latest)
+      }
+      setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+    })()
+    return () => { cancelled = true }
+    // Run only for new change batches, not when the file or content changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastExternalChange])
+
   // An Editor tab without a file must not keep showing the file from the tab you came from:
   // the same Editor stays mounted for /editor and /editor/<file> (#164)
   useEffect(() => {

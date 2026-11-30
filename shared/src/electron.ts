@@ -27,6 +27,15 @@ export interface DependencyStatus {
   source?: 'bundled' | 'system';
 }
 
+/**
+ * A batch of files that changed in the open project (IPC 'file:changed', issue #172).
+ * Paths are relative to the project root with '/' separators. An empty list means
+ * "something changed" without names, so refresh everything.
+ */
+export interface FileChangeEvent {
+  paths: string[];
+}
+
 export interface ElectronAPI {
   // File operations
   openDirectory: () => Promise<{ canceled: boolean; filePaths: string[] }>;
@@ -91,7 +100,6 @@ export interface ElectronAPI {
   setStoreValue: (key: string, value: any) => Promise<void>;
   
   // Events
-  onFileChanged: (callback: (event: unknown, path: string) => void) => () => void;
   onProjectOpened: (callback: (event: unknown, path: string) => void) => () => void;
   onBackendLog: (callback: (event: unknown, log: string) => void) => () => void;
   
@@ -110,9 +118,9 @@ export interface ElectronAPI {
   checkDependencies: () => Promise<DependencyStatus[]>;
   openInstallUrl: (url: string) => Promise<void>;
   
-  // File watching (not wired up yet, see issue #172)
-  watchProject: (callback: (event: any) => void) => void;
-  unwatchProject: () => void;
+  // File watching: the main process watches the open project and sends batches of
+  // changed paths. Returns a function that removes this subscription.
+  watchProject: (callback: (change: FileChangeEvent) => void) => () => void;
   
   // Graph operations (new)
   updateNodeMetadata: (filePath: string, metadataChanges: Record<string, any>) => Promise<void>;
