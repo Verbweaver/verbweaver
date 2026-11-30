@@ -15,6 +15,8 @@ The web version of Verbweaver is in development, and the Docker Compose stack do
 
 The backend depends on `postgres` and `redis`, so both always start.
 
+The backend image includes Pandoc and Tectonic, the PDF engine, so every export format works. Tectonic downloads the TeX packages it needs the first time they're used, so the backend needs internet access for some first PDF exports.
+
 ## Run it
 
 Requirements: Docker 24+ with the Compose plugin.
@@ -55,5 +57,4 @@ Either mount real certificates into `nginx/ssl/` (for example from Let's Encrypt
 These are tracked in issue #117:
 
 - The backend image doesn't include `asyncpg`, which the `postgresql+asyncpg://` database URL needs, so the backend fails to start against PostgreSQL. Until it's fixed, add `asyncpg` to `backend/requirements.txt` before building.
-- The backend image installs Pandoc but no PDF engine, so PDF export fails. Add Tectonic or `texlive-xetex` to `backend/Dockerfile` if you need PDFs.
 - The `migrate` service runs `alembic upgrade head`, but the repository has no Alembic configuration. Don't run it; the backend creates its tables on startup.

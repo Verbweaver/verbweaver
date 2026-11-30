@@ -129,6 +129,16 @@ async function shot(win, name) {
   log(`Saved ${path.relative(REPO, file)}`);
 }
 
+// Data Locations shows the throwaway profile's folder; show a typical user's folder instead
+async function showExampleDataPaths(win, profileDir) {
+  await win.evaluate(([dir, example]) => {
+    const swap = (t) => t.split(dir.replace(/\\/g, '/')).join(example).split(dir).join(example);
+    document.querySelectorAll('input').forEach((el) => {
+      if (el.placeholder.includes(dir) || el.placeholder.includes(dir.replace(/\\/g, '/'))) el.placeholder = swap(el.placeholder);
+    });
+  }, [profileDir, 'C:/Users/You/AppData/Roaming/Verbweaver']);
+}
+
 async function openSidebar(win, label) {
   await win.getByRole('link', { name: label, exact: true }).first().click();
   await settle(win);
@@ -286,6 +296,7 @@ async function captureAll(win, tmp) {
   ]) {
     await openSidebar(win, label);
     await settle(win, 1200);
+    if (name === 'settings-profile') await showExampleDataPaths(win, path.join(tmp, 'profile'));
     await shot(win, name);
   }
 
