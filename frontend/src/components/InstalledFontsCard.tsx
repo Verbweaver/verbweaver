@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { RefreshCw, Type } from 'lucide-react'
-import { HELP_DOCS } from '@verbweaver/shared'
+import { HELP_DOCS, isElectron } from '@verbweaver/shared'
 import { Button } from './ui/Button'
 import { compilerApi, type InstalledFonts } from '../api/compilerApi'
 import { useOpenHelp } from '../hooks/useOpenHelp'
@@ -43,7 +43,7 @@ export default function InstalledFontsCard() {
             Fonts{fonts ? ` (${fonts.length})` : ''}
           </h3>
           <p className="text-sm text-muted-foreground mt-1">
-            Fonts installed on this computer. You can use them in exported documents.{' '}
+            {isElectron() ? 'Fonts installed on this computer.' : 'Fonts installed on the server.'} You can use them in exported documents.{' '}
             <button type="button" className="underline hover:text-foreground" onClick={() => openHelp(HELP_DOCS.FONTS)}>
               How to install more fonts
             </button>

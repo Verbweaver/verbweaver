@@ -42,12 +42,14 @@ When you attach a file that's already in the project's `uploads` folder, Verbwea
 
 For each attached file you can:
 
+<!-- only: desktop -->
 - **Open File** in its usual app.
 - **Show in Folder** to find it on your computer.
+<!-- /only -->
 - **Unattach** it from this page. The file stays in the `uploads` folder.
+<!-- only: desktop -->
 - **Delete File** to remove it from your computer. If other pages have the same file attached, Verbweaver tells you which ones and removes it from them too.
-
-Opening, showing and deleting files only work in the desktop app.
+<!-- /only -->
 
 ## Formatting your writing
 
@@ -121,11 +123,15 @@ The easiest way to connect pages is **Create link**. You can also write a link i
 
 ## Images
 
-Put the image in your project, for example with **Upload file(s)**, then link to it with an exclamation mark in front:
+Put the image in your project, for example with **Upload file(s)**, which copies it into the project's `uploads` folder. Then link to it with an exclamation mark in front:
 
 ```markdown
 ![A map of the village](/uploads/village-map.png)
 ```
+
+The image shows in the preview and in exported documents. Paths work the same way as for links: a path starting with `/` starts from the project's main folder.
+
+Attaching a file (see above) only lists it with the page. To show an image in the text, link to it as above. In the Compiler, **Embed uploaded files** adds a page's attached images at the end of that page.
 
 ## Maths
 
@@ -144,7 +150,7 @@ Formulas inside code (between backticks) aren't formatted. Exporting to PDF work
 
 ## The details block
 
-Every page can start with a block of details between two `---` lines. Verbweaver uses it to store the page's title, links, tags and task information, and you can add your own details, such as a chapter number. The [Graph](graph-view.md) uses them for groups and charts.
+Every page can start with a block of details between two `---` lines. Verbweaver uses it to store the page's title, links, tags and task information, and you can add your own details, such as a chapter number.
 
 ```yaml
 ---
@@ -165,3 +171,12 @@ task:
 - `task.tracked`: whether the page appears in Tasks. **Task On / Task Off** changes it.
 
 Keep the `id` line as it is; Verbweaver uses it to keep links working when pages move.
+
+### Your own details
+
+Any line you add, such as `chapter: 1` or `tension: 7`, becomes a value other parts of Verbweaver can use:
+
+- The [Graph](graph-view.md) can group pages by it, and the [Progression](graph-view.md#progression) chart can plot it across your pages.
+- [Compiler templates](compiler-template-system.md#making-node-data-available-to-templates) can print it in an exported document, for example `$nodes.metadata.chapter$`.
+
+Write one detail per line as `name: value`. Use the same name on every page, so `chapter` isn't `Chapter` on some.

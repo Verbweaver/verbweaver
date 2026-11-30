@@ -28,7 +28,6 @@ const NOT_A_NODE_TITLE = 'This file is not a node.'
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
 const SAVE_FIRST_TITLE = 'Save your changes first'
-const DESKTOP_ONLY_TITLE = 'Available in the desktop app'
 
 function EditorView() {
   const { filePath } = useParams()
@@ -1610,8 +1609,10 @@ function EditorView() {
             {attachedFiles.map((file) => {
               const label = file.originalName || file.name
               const details = [FileStorage.formatFileSize(file.size), FileStorage.formatUploadDate(file.uploadedAt)].filter(Boolean).join(' • ')
-              const diskTitle = (title: string) => (!isElectron() ? DESKTOP_ONLY_TITLE : !file.path ? 'File cannot be found (old format)' : title)
-              const diskDisabled = !isElectron() || !file.path
+              // Disk actions exist only in the desktop app, so the web version doesn't show them (#137)
+              const onDisk = isElectron()
+              const diskTitle = (title: string) => (!file.path ? 'File cannot be found (old format)' : title)
+              const diskDisabled = !file.path
               return (
                 <li key={file.id || file.path} className="flex items-center justify-between border border-border rounded px-2 py-1 bg-background">
                   <div className="flex-1 flex items-center gap-2 min-w-0" title={file.path || undefined}>
@@ -1620,6 +1621,7 @@ function EditorView() {
                     {details && <span className="text-[10px] text-muted-foreground whitespace-nowrap">{details}</span>}
                   </div>
                   <div className="ml-2 flex items-center gap-1">
+                    {onDisk && <>
                     <button
                       className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
                       onClick={() => openAttachedFile(file)}
@@ -1632,13 +1634,14 @@ function EditorView() {
                       title={diskTitle('Show in Folder')}
                       disabled={diskDisabled}
                     >Show in Folder</button>
+                    </>}
                     <button
                       className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
                       onClick={() => setUnattachTarget(file)}
                       title={metadataActionTitle('Unattach (keeps the file)')}
                       disabled={metadataActionDisabled}
                     >Unattach</button>
-                    <button
+                    {onDisk && <button
                       className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-destructive disabled:opacity-50 disabled:cursor-not-allowed"
                       onClick={() => {
                         const others = findNodesReferencingFile(file.path, useNodeStore.getState().nodes.values(), resolvedNodePath || undefined)
@@ -1646,7 +1649,7 @@ function EditorView() {
                       }}
                       title={isModified || !isNode ? metadataActionTitle('') : diskTitle('Delete File from disk')}
                       disabled={metadataActionDisabled || diskDisabled}
-                    >Delete File</button>
+                    >Delete File</button>}
                   </div>
                 </li>
               )

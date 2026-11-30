@@ -543,18 +543,18 @@ function NodeOrderingPanel({ selectedNodes, onOrderChange, onRemoveNodes, ordere
       <div className="p-3 border-b border-border">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-medium">Sort:</span>
-          {sortOptions.map((option) => {
-            const unavailable = option.needsFileStats && !canReadFileStats()
+          {/* File-date and file-size sorts need disk access, which only the desktop app has (#137) */}
+          {sortOptions.filter(option => !option.needsFileStats || canReadFileStats()).map((option) => {
             return (
             <button
               key={option.id}
               onClick={() => sortSelectedNodes(option.id)}
-              disabled={unavailable || sorting}
+              disabled={sorting}
               className={clsx(
                 "text-xs px-2 py-1 border rounded hover:bg-accent flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
                 hasSelection && "bg-primary text-primary-foreground border-primary shadow-sm"
               )}
-              title={unavailable ? `${option.description} (available in the desktop app)` : option.description}
+              title={option.description}
             >
               <option.icon className="w-3 h-3" />
               {hasSelection ? `${option.name} (${selectedCount})` : option.name}

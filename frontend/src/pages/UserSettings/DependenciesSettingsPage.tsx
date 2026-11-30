@@ -46,9 +46,6 @@ export default function DependenciesSettingsPage() {
       <div className="space-y-6">
         <div>
           <h2 className="text-lg font-semibold text-foreground">Dependencies</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Dependency checking is only available in the desktop application.
-          </p>
         </div>
         <InstalledFontsCard />
       </div>

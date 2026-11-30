@@ -17,7 +17,7 @@ In **Select Files** on the left, tick the pages to include. Ticking a folder inc
 **File Order** in the middle lists your chosen pages in the order they'll appear in the document.
 
 - Drag a page up or down to move it.
-- Use the **Sort** buttons to reorder quickly, for example alphabetically. **By Date Modified** puts the least recently changed page first, and **By File Size** puts the smallest first. These two work in the desktop app only.
+- Use the **Sort** buttons to reorder quickly, for example alphabetically. **By Date Modified** puts the least recently changed page first, and **By File Size** puts the smallest first. (These two appear only in the desktop app, which can read your files' dates and sizes.)
 - To sort just some pages, tick them first. They're sorted among the places they already hold.
 - To move several pages at once, tick them and click **Move to Top** or **Move to Bottom**. Or type a position in the **#** box and click **Move to #**. They keep their order and stay ticked, so you can move them again.
 - Click **X** on a page to leave it out.
@@ -30,14 +30,20 @@ On the right:
 - **Export Format:** pick Markdown, HTML, PDF, Word Document, OpenDocument, or EPUB.
 - **Template** (optional): pick a ready-made layout if your project has one for that format. Some templates ask you to fill in extra details, such as a subtitle or a version number.
 - **Options:** choose whether to include a table of contents, page details, and attached files such as images.
-- **Font** (PDF, HTML, EPUB, Word and OpenDocument): the main font for the whole document. The list shows the fonts installed on your computer. If the template names a font, it's chosen for you. **Template default** keeps the template's font. When **Include metadata** is ticked, you can also pick a **Metadata font** for each page's Metadata section. See [Fonts](fonts.md).
+- **Font** (PDF, HTML, EPUB, Word and OpenDocument): the main font for the whole document. The list shows the fonts Verbweaver can use (see [Fonts](fonts.md#which-fonts-you-have)). If the template names a font, it's chosen for you. **Template default** keeps the template's font. When **Include metadata** is ticked, you can also pick a **Metadata font** for each page's Metadata section. See [Fonts](fonts.md).
 - **Layout** (PDF and HTML): choose the page size (PDF only), font size, margins, and line spacing. **Template default** keeps whatever the template sets. Any other choice replaces the template's setting.
 
 Notes you've put between `::: hidden` and `:::` are always left out. See [Hidden notes](editor.md#hidden-notes).
 
 ## 4. Export
 
-Click **Compile and Download**. When it finishes, the desktop app asks where to save the document. In the web version, it goes wherever your browser saves downloads.
+Click **Compile and Download**.
+<!-- only: desktop -->
+When it finishes, Verbweaver asks where to save the document.
+<!-- /only -->
+<!-- only: web -->
+When it finishes, the document goes wherever your browser saves downloads.
+<!-- /only -->
 
 ## Saving your setup
 
@@ -45,7 +51,14 @@ Click **Compile and Download**. When it finishes, the desktop app asks where to 
 
 ## If something is missing
 
-Exporting uses Pandoc and, for PDF, a PDF engine. Both come with the desktop app. If the Compiler shows a **Missing Dependencies** warning, see [Export Tools](dependency-checker.md).
+Exporting uses Pandoc and, for PDF, a PDF engine.
+<!-- only: desktop -->
+Both come with Verbweaver.
+<!-- /only -->
+<!-- only: web -->
+Both run on the server, so ask whoever runs it if one is missing.
+<!-- /only -->
+If the Compiler shows a **Missing Dependencies** warning, see [Export Tools](dependency-checker.md).
 
 ## Learn more
 

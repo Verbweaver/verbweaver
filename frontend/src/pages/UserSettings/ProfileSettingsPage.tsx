@@ -91,7 +91,7 @@ const ProfileSettingsPage: React.FC = () => {
       </div>
       {isElectron() && (
         <div className="space-y-3 mt-6">
-          <h3 className="text-md font-medium text-foreground">Data Locations (Desktop)</h3>
+          <h3 className="text-md font-medium text-foreground">Data Locations</h3>
           <p className="text-sm text-muted-foreground">
             Override default per-user storage locations. Leave a field empty to use the default.
             Changes take effect after Verbweaver restarts.

@@ -1,6 +1,12 @@
 # Fonts
 
-You can choose the fonts used in the documents you export from the [Compiler](compiler.md). Verbweaver can use any font installed on your computer.
+You can choose the fonts used in the documents you export from the [Compiler](compiler.md).
+<!-- only: desktop -->
+Verbweaver can use any font installed on your computer.
+<!-- /only -->
+<!-- only: web -->
+Verbweaver can use any font installed on the server that makes your documents.
+<!-- /only -->
 
 ## Where you can choose a font
 
@@ -15,7 +21,9 @@ Fonts work in PDF, HTML, EPUB, Word and OpenDocument exports. Markdown exports k
 
 Open **Settings → Dependencies**. The **Fonts** list shows every font you can use, each one written in its own style. Type in the search box to find one.
 
-In the web version, the list shows the fonts on the server that makes your documents, not the fonts on your own computer.
+<!-- only: web -->
+The list shows the fonts on the server that makes your documents, not the fonts on your own computer.
+<!-- /only -->
 
 ## Installing a new font
 
@@ -27,7 +35,9 @@ Download the font, usually a `.ttf` or `.otf` file. Many free fonts are availabl
 
 Then go back to **Settings → Dependencies** and click **Refresh** under **Fonts**. If the new font still doesn't appear, restart Verbweaver.
 
-**Web version on your own server:** the font has to be installed on the server. For Docker, add the font files to the server's image or copy them into its `/usr/share/fonts` folder, then restart it.
+<!-- only: web -->
+**On your own server:** the font has to be installed on the server. For Docker, add the font files to the server's image or copy them into its `/usr/share/fonts` folder, then restart it.
+<!-- /only -->
 
 ## Things to know
 

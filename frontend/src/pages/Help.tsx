@@ -48,6 +48,29 @@ const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4') =>
   };
 const headingComponents = { h1: heading('h1'), h2: heading('h2'), h3: heading('h3'), h4: heading('h4') };
 
+// Gives every heading a unique id, like GitHub: a repeated "RACI Matrix" becomes "raci-matrix-1" (#137).
+// Runs on the whole page at once, so ids don't depend on render order.
+type HastNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HastNode[] };
+const hastText = (node: HastNode): string =>
+  node.type === 'text' ? node.value || '' : (node.children || []).map(hastText).join('');
+function rehypeUniqueHeadingIds() {
+  return (tree: HastNode) => {
+    const seen = new Map<string, number>();
+    const walk = (node: HastNode) => {
+      if (node.type === 'element' && /^h[1-6]$/.test(node.tagName || '')) {
+        const base = slugify(hastText(node));
+        const count = seen.get(base) ?? 0;
+        seen.set(base, count + 1);
+        node.properties = { ...node.properties, id: count ? `${base}-${count}` : base };
+      }
+      node.children?.forEach(walk);
+    };
+    walk(tree);
+  };
+}
+
+type DocSection = { id: string; title: string };
+
 // Docs reference screenshots as `images/<name>`; returns <name>, or null for any other src
 const docImageName = (src?: string): string | null => {
   const match = /^(?:\.\/)?images\/([^/\\]+)$/.exec(src || '');
@@ -284,6 +307,23 @@ export default function Help() {
     };
   }, [requestedSection, isLoading, docContent, selectedDocPath, loadedDocPath]);
 
+  // Sections of the open page (its ## headings), listed under it in the sidebar (#137).
+  // Read from the rendered page so they match the heading ids exactly.
+  const [sections, setSections] = useState<DocSection[]>([]);
+  useEffect(() => {
+    if (isLoading || !docContent || loadedDocPath !== selectedDocPath) { setSections([]); return; }
+    const found = Array.from(document.querySelectorAll<HTMLHeadingElement>('#help-doc-container .prose h2'))
+      .filter((h) => h.id)
+      .map((h) => ({ id: h.id, title: h.textContent?.trim() || h.id }));
+    setSections(found.length >= 2 ? found : []);
+  }, [isLoading, docContent, loadedDocPath, selectedDocPath]);
+
+  const openSection = (docPath: string, id: string) => {
+    // Clicking the section already in the URL doesn't change it, so scroll directly
+    if (requestedSection === id) scrollToSection(id);
+    else openDoc(docPath, id);
+  };
+
   // Basic Ctrl+F handling within this view (client-side search in rendered text)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -371,8 +411,8 @@ export default function Help() {
         )}
         <div className="space-y-1">
           {docFiles.map((doc) => (
+            <React.Fragment key={doc.path}>
             <button
-              key={doc.path}
               onClick={() => openDoc(doc.path)}
               className={`flex items-center gap-2 py-1.5 px-2.5 hover:bg-accent rounded-md w-full text-left transition-colors duration-100 ease-in-out ${
                 selectedDocPath === doc.path ? 'bg-primary/15 text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
@@ -382,6 +422,23 @@ export default function Help() {
               <FileText className="w-4 h-4 flex-shrink-0" />
               <span className="text-sm truncate">{doc.title || doc.name}</span>
             </button>
+            {selectedDocPath === doc.path && sections.length > 0 && (
+              <nav aria-label={`Sections of ${doc.title || doc.name}`} className="ml-6 border-l border-border pl-2 space-y-0.5">
+                {sections.map((section) => (
+                  <button
+                    key={section.id}
+                    onClick={() => openSection(doc.path, section.id)}
+                    className={`block w-full text-left text-xs py-1 px-2 rounded hover:bg-accent truncate ${
+                      requestedSection === section.id ? 'text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                    title={section.title}
+                  >
+                    {section.title}
+                  </button>
+                ))}
+              </nav>
+            )}
+            </React.Fragment>
           ))}
         </div>
       </div>
@@ -428,7 +485,7 @@ export default function Help() {
           <div className="prose prose-slate dark:prose-invert max-w-none prose-sm md:prose-base">
             <ReactMarkdown
               remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-              rehypePlugins={[rehypeHighlight]}
+              rehypePlugins={[rehypeUniqueHeadingIds, rehypeHighlight]}
               components={{ 
                 ...headingComponents,
                 img: ({ src, alt, title }) => <DocImage src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />,

@@ -8,7 +8,12 @@ This guide is more technical than the others. You only need it to write your own
 
 ## Requirements
 
-The desktop app comes with Pandoc and Tectonic, the PDF engine, so exporting needs no extra software. If either is missing, see [Export Tools](dependency-checker.md).
+<!-- only: desktop -->
+Verbweaver comes with Pandoc and Tectonic, the PDF engine, so exporting needs no extra software. If either is missing, see [Export Tools](dependency-checker.md).
+<!-- /only -->
+<!-- only: web -->
+Exporting uses Pandoc and a PDF engine (Tectonic or xelatex) on the server. See [Export Tools](dependency-checker.md).
+<!-- /only -->
 
 ## Architecture
 
@@ -50,6 +55,8 @@ Write your content here. You can add headings, lists, and images.
 Frontmatter is where templates read “variables” for each node. Field names are simple (letters, numbers, dash/underscore). Values can be strings, numbers, booleans, arrays, or objects.
 
 ### Making Node Data Available to Templates
+
+Writers add these values in each page's details block in the Editor (see [The details block](editor.md#the-details-block)).
 
 Templates can read two buckets of per‑node values:
 - `metadata` (your frontmatter)
@@ -521,7 +528,7 @@ Any problem found here is an error: the Compiler reports it and won't export wit
   $endfor$
   ```
 
-## Compiler UI Behavior (Desktop/Web)
+## Compiler UI Behavior
 
 - Document variables:
   - Rendered per `variables` schema; supports number min/max, boolean, enum selects.

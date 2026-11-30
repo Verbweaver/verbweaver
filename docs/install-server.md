@@ -12,6 +12,7 @@ The server is a FastAPI backend plus the React frontend as static files, usually
 
 - Linux (Ubuntu 22.04+, Debian 12+ or RHEL 9+), or Windows/macOS for development
 - Python 3.11+, Node.js 22.13+, Git, Pandoc
+- For PDF export, a PDF engine on the `PATH`: [Tectonic](https://tectonic-typesetting.github.io/) (recommended), or a TeX distribution that provides `xelatex` or `pdflatex` (e.g. `texlive-xetex`). Without one, the other export formats still work.
 - Optional: PostgreSQL 15, Redis 7 (only needed for passkeys), Nginx or Caddy
 
 ## Backend

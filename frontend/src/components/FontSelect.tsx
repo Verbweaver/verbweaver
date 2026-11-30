@@ -1,3 +1,4 @@
+import { isElectron } from '@verbweaver/shared'
 import type { InstalledFonts } from '../api/compilerApi'
 
 interface FontSelectProps {
@@ -44,7 +45,7 @@ export default function FontSelect({ label, ariaLabel, value, onChange, fonts, e
       {(notInstalled || risky) && (
         <p className="text-xs text-amber-600 dark:text-amber-400" role="alert">
           {notInstalled
-            ? `"${value}" isn't installed on this computer, so the export may fail or use another font.`
+            ? `"${value}" isn't installed on ${isElectron() ? 'this computer' : 'the server'}, so the export may fail or use another font.`
             : `"${value}" is only installed as a "variable" font, which PDF export can't always use.`}{' '}
           <button type="button" className="underline" onClick={onOpenHelp}>
             {notInstalled ? 'How to install fonts' : 'More about fonts'}

@@ -70,7 +70,7 @@ Key backend pieces:
 
 ### Templates and bundled assets
 
-Default node and compiler templates live in `assets/templates/` (`nodes/`, `compiler/<format>/`). electron-builder copies them into the app as `templates-defaults`, along with `docs/` (served in the in-app Help view; `docs/help-docs.json` hides guides per platform, and developer notes live in `dev-docs/`, which is not bundled), `frontend/dist` (as `renderer`), and `desktop/resources/tools/<os>/<arch>` (bundled external tools such as Pandoc/Tectonic; the release workflow prunes other platforms). Projects on disk follow the structure described in `docs/repository-paths.md` (`nodes/`, `templates/`, `.verbweaver/`).
+Default node and compiler templates live in `assets/templates/` (`nodes/`, `compiler/<format>/`). electron-builder copies them into the app as `templates-defaults`, along with `docs/` (served in the in-app Help view; `docs/help-docs.json` hides guides per platform, and lines between `<!-- only: desktop -->` (or `web`) and `<!-- /only -->` show in that variant only, stripped by `docs:read` in `desktop/src/main.ts` and by `backend/app/api/v1/endpoints/docs.py`; UI text and guides describe only the variant in use. Developer notes live in `dev-docs/`, which is not bundled), `frontend/dist` (as `renderer`), and `desktop/resources/tools/<os>/<arch>` (bundled external tools such as Pandoc/Tectonic; the release workflow prunes other platforms). Projects on disk follow the structure described in `docs/repository-paths.md` (`nodes/`, `templates/`, `.verbweaver/`).
 
 ### Releases
 

@@ -152,6 +152,13 @@ async function rewriteInboundLinks(nodesDir: string, oldRel: string, newRel: str
   return updatedFiles;
 }
 
+// Download page for a PDF engine that matches the instructions shown for this OS (#137)
+function pdfEngineInstallUrl(): string {
+  if (process.platform === 'darwin') return 'https://www.tug.org/mactex/';
+  if (process.platform === 'linux') return 'https://www.tug.org/texlive/';
+  return 'https://miktex.org/download/';
+}
+
 // Define DocFile interface
 interface DocFile {
   name: string;
@@ -185,6 +192,35 @@ function extractDocTitle(content: string, fallback: string): string {
     if (h1 && h1[1].trim()) return h1[1].trim();
   }
   return fallback;
+}
+
+// Variant blocks in a guide (#137): lines between "<!-- only: desktop -->" (or "web") and
+// "<!-- /only -->" show only in that variant. Markers inside code fences are left alone, an
+// unclosed block runs to the end. Mirrors _filter_doc_for_variant in backend docs.py.
+const ONLY_OPEN_RE = /^\s{0,3}<!--\s*only:\s*(desktop|web)\s*-->\s*$/i;
+const ONLY_CLOSE_RE = /^\s{0,3}<!--\s*\/only\s*-->\s*$/i;
+function filterDocForVariant(content: string, variant: 'desktop' | 'web'): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  let block: string | null = null;
+  for (const line of content.split(/(?<=\n)/)) {
+    const bare = line.replace(/\r?\n$/, '');
+    if (fence === null && block === null) {
+      const m = bare.match(ONLY_OPEN_RE);
+      if (m) { block = m[1].toLowerCase(); continue; }
+    } else if (fence === null && block !== null && ONLY_CLOSE_RE.test(bare)) {
+      block = null;
+      continue;
+    }
+    const fenceMatch = bare.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    }
+    if (block === null || block === variant) out.push(line);
+  }
+  return out.join('');
 }
 
 // Help list order: README first (default page), the rest by title, case-insensitive.
@@ -961,6 +997,17 @@ function setupAutoUpdater() {
     if (response === 0) autoUpdater.quitAndInstall();
   });
   autoUpdater.on('error', (e) => console.error('Auto-updater error:', e));
+
+  // Check once at startup in installed builds (#137). A new version downloads in the
+  // background and the prompt above appears when it's ready. Failures (e.g. offline)
+  // are only logged; Help → Check for Updates… reports them.
+  if (app.isPackaged) {
+    setTimeout(() => {
+      checkForUpdatesShared()
+        .then((r) => { if (r.status === 'error') console.warn('Startup update check failed:', r.detail); })
+        .catch((e) => console.warn('Startup update check failed:', e));
+    }, 10_000);
+  }
 }
 
 // IPC Handlers with error handling
@@ -3155,7 +3202,7 @@ function setupIpcHandlers() {
       const docsRoot = resolveDocsPath('.');
       const hidden = await loadDocsHiddenOnDesktop(docsRoot);
       if (hidden.has(path.relative(docsRoot, filePath).replace(/\\/g, '/').toLowerCase())) {
-        throw new Error('This document is not available in the desktop app.');
+        throw new Error("This document isn't available.");
       }
       console.log(`[main] Reading doc file: ${filePath}`);
       
@@ -3166,7 +3213,7 @@ function setupIpcHandlers() {
       }
       
       const content = await fs.readFile(filePath, 'utf-8');
-      return content;
+      return filterDocForVariant(content, 'desktop');
     } catch (error) {
       console.error('Failed to read doc file:', error);
       throw error;
@@ -3501,7 +3548,7 @@ async function checkDependencies(): Promise<DependencyStatus[]> {
       available: pdf.success,
       version: pdf.version,
       source: pdf.source,
-      installUrl: 'https://miktex.org/download/',
+      installUrl: pdfEngineInstallUrl(),
       installInstructions: process.platform === 'linux'
         ? 'Install TeX Live (e.g., sudo apt-get install texlive texlive-xetex)'
         : (process.platform === 'darwin'
@@ -3512,7 +3559,7 @@ async function checkDependencies(): Promise<DependencyStatus[]> {
     dependencies.push({
       name: 'LaTeX (xelatex/pdflatex)',
       available: false,
-      installUrl: 'https://miktex.org/download/',
+      installUrl: pdfEngineInstallUrl(),
       installInstructions: process.platform === 'linux'
         ? 'Install TeX Live (e.g., sudo apt-get install texlive texlive-xetex)'
         : (process.platform === 'darwin'
