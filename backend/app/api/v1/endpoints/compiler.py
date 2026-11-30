@@ -856,24 +856,28 @@ class ContentAggregator:
         def fix_image_paths(match):
             img_path = match.group(2)
             alt_text = match.group(1)
-            title = match.group(3) if match.group(3) else ""
-            
-            # If it's already an absolute path or URL, leave it as is
-            if img_path.startswith(('http://', 'https://', '/')):
+            title = f' "{match.group(3)}"' if match.group(3) else ""
+
+            # Leave URLs (incl. protocol-relative //host) as they are
+            if img_path.startswith(('http://', 'https://', '//', 'data:')):
                 return match.group(0)
-            
-            # Make path relative to project root
-            full_img_path = os.path.normpath(os.path.join(node_dir, img_path))
+
+            # A leading "/" means the project root, as in the Editor preview (#137);
+            # anything else is relative to the page's folder
+            if img_path.startswith('/'):
+                full_img_path = os.path.normpath(os.path.join(self.project_path, img_path.lstrip('/')))
+            else:
+                full_img_path = os.path.normpath(os.path.join(node_dir, img_path))
             if os.path.exists(full_img_path):
                 # Convert to relative path from project root
-                rel_path = os.path.relpath(full_img_path, self.project_path)
+                rel_path = os.path.relpath(full_img_path, self.project_path).replace('\\', '/')
                 return f"![{alt_text}]({rel_path}{title})"
             
             return match.group(0)
         
         # Fix existing image references
         import re
-        content = re.sub(r'!\[([^\]]*)\]\(([^)]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
+        content = re.sub(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
         
         # Add image references for image attachments
         image_attachments = [att for att in attachments if att.get('mimeType', '').startswith('image/')]

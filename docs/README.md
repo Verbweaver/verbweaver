@@ -1,6 +1,6 @@
 # Verbweaver Help
 
-Verbweaver is a place to write and plan in pieces. Each page you write is at once:
+Verbweaver is a tool to write and design that thinks in relationshps between ideas and information. Each page you write is at once:
 
 - a **document** you edit in the Editor;
 - a **card** on the Graph, linked to related pages;

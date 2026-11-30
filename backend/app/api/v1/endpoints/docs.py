@@ -65,6 +65,41 @@ def _extract_doc_title(content: str, fallback: str) -> str:
     return fallback
 
 
+# Variant blocks in a guide (#137): lines between "<!-- only: desktop -->" (or "web") and
+# "<!-- /only -->" are shown only in that variant. HTML comments stay invisible on GitHub.
+_ONLY_OPEN_RE = re.compile(r"^\s{0,3}<!--\s*only:\s*(desktop|web)\s*-->\s*$", re.IGNORECASE)
+_ONLY_CLOSE_RE = re.compile(r"^\s{0,3}<!--\s*/only\s*-->\s*$", re.IGNORECASE)
+
+
+def _filter_doc_for_variant(content: str, variant: str) -> str:
+    """Drop blocks marked for the other variant and remove the marker lines.
+
+    Markers inside code fences are left alone. An unclosed block runs to the end of the doc.
+    """
+    out: List[str] = []
+    fence: Optional[str] = None
+    block: Optional[str] = None  # variant of the open block, if any
+    for line in content.splitlines(keepends=True):
+        if fence is None and block is None:
+            m = _ONLY_OPEN_RE.match(line)
+            if m:
+                block = m.group(1).lower()
+                continue
+        elif fence is None and block is not None and _ONLY_CLOSE_RE.match(line):
+            block = None
+            continue
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence is None:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = None
+        if block is None or block == variant:
+            out.append(line)
+    return "".join(out)
+
+
 def _help_sort_key(doc: "DocFileSchema") -> Tuple[int, str]:
     """README first (the default page), then case-insensitive by title."""
     return (0 if doc.name.lower() == "readme.md" else 1, doc.title.casefold())
@@ -158,7 +193,7 @@ async def get_documentation_file(filename: str):
     try:
         async with aiofiles.open(file_path, mode='r', encoding='utf-8') as f:
             content = await f.read()
-        return content
+        return _filter_doc_for_variant(content, "web")
     except FileNotFoundError:
         logger.warning(f"Documentation file not found: {filename} at {file_path}")
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail=f"Documentation file '{filename}' not found.")

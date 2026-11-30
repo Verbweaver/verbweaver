@@ -116,7 +116,7 @@ export default function TemplatesSettingsPage() {
       }
     } catch (e) {
       console.error(`[TemplatesSettingsPage] Error in loadList:`, e)
-      toast.error('Failed to load templates (admin only)')
+      toast.error(isElectron() ? 'Failed to load templates' : 'Failed to load templates. Only admins can manage them.')
     }
   }
 
@@ -168,7 +168,7 @@ export default function TemplatesSettingsPage() {
   return (
     <div>
       <h2 className="text-xl font-semibold mb-2">Templates</h2>
-      <p className="text-sm text-muted-foreground mb-2">Global templates used when creating new projects. In the web app, only admins can edit.</p>
+      <p className="text-sm text-muted-foreground mb-2">Global templates used when creating new projects.{isElectron() ? '' : ' Only admins can edit them.'}</p>
       {isElectron() && (
         <div className="text-xs bg-accent/40 border border-border rounded p-2 mb-3 flex items-center gap-2">
           <span className="font-medium">Folder:</span>
@@ -235,7 +235,7 @@ export default function TemplatesSettingsPage() {
             <span className="text-sm font-medium">Files</span>
             <div className="flex items-center gap-2">
               {isElectron() && (
-                <button className="text-xs px-2 py-1 border rounded" title="Choose a folder on your computer where Verbweaver will store and read global templates for desktop. These templates are used to seed new projects." onClick={async () => {
+                <button className="text-xs px-2 py-1 border rounded" title="Choose a folder on your computer where Verbweaver will store and read global templates. These templates are used to seed new projects." onClick={async () => {
                   const sel = await window.electronAPI!.openDirectory()
                   if (sel && sel.filePaths && sel.filePaths[0]) {
                     const base = sel.filePaths[0]

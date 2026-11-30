@@ -496,7 +496,7 @@ export default function ProgressionPanel(
         <label className="text-xs font-medium">Max nodes</label>
         <input type="number" min={1} max={isElectron() ? 9999 : 50} className="px-2 py-1 border rounded bg-background" value={config.maxNodes} onChange={e=> setConfig(c=>({ ...c, maxNodes: Math.max(1, Math.min((isElectron()?9999:50), Number(e.target.value)||1)) }))} />
         {!isElectron() && config.maxNodes > 50 && (
-          <div className="text-[10px] text-destructive">Web cap is 50; performance may degrade.</div>
+          <div className="text-[10px] text-destructive">The limit is 50; more may be slow.</div>
         )}
         <div className="pt-1 border-t border-border" />
         <button className="px-2 py-1 text-sm border rounded" onClick={()=> setAdvancedOpen(v=>!v)}>{advancedOpen? 'Hide':'Show'} Advanced</button>

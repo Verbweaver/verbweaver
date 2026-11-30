@@ -31,6 +31,8 @@ My Project/
 
 You can edit pages in another text editor, or add Markdown files to `nodes/` yourself. To see the changes, click **Refresh files** at the top of the Editor's file list, or reopen the project. Save a version afterwards in [Version Control](version-control.md) so the changes are kept in the project's history.
 
-## Web version
+<!-- only: web -->
+## Where the web version keeps projects
 
-The web version is still in development. There, projects are stored on the server rather than on your computer, and you don't choose a folder.
+The web version is still in development. Projects are stored on the server rather than on your computer, and you don't choose a folder.
+<!-- /only -->

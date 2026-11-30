@@ -69,9 +69,13 @@ At the bottom of the sidebar:
 
 [Keyboard Shortcuts](shortcuts.md) lists the keys for moving around quickly.
 
+<!-- only: desktop -->
 ## Get updates
 
-Verbweaver doesn't update on its own. To check for a new version, choose **Help → Check for Updates…**, or click **Check for Updates** on the **Support** page. If there is one, it downloads in the background, and you'll be asked to restart when it's ready.
+Verbweaver checks for a new version each time it starts. If there is one, it downloads in the background, and you'll be asked to restart when it's ready. If you choose **Later**, the update is installed when you quit Verbweaver.
+
+To check now, choose **Help → Check for Updates…**, or click **Check for Updates** on the **Support** page.
+<!-- /only -->
 
 ## If something goes wrong
 

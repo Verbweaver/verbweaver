@@ -37,7 +37,7 @@ export default function TableEditor({ varName, value, onChange, isElectron }: Ta
 
   const addColumn = () => {
     if (isWebLimited && columns.length >= MAX_WEB_COLUMNS) {
-      toast.error(`Web limit: maximum ${MAX_WEB_COLUMNS} columns`)
+      toast.error(`Limit: maximum ${MAX_WEB_COLUMNS} columns`)
       return
     }
     const base = 'Column'
@@ -126,7 +126,7 @@ export default function TableEditor({ varName, value, onChange, isElectron }: Ta
       // string
       if (typeof val !== 'string') val = String(val ?? '')
       if (isWebLimited && val.length > MAX_WEB_CELL_LEN) {
-        toast.error(`Web limit: cell text must be ≤ ${MAX_WEB_CELL_LEN} characters`)
+        toast.error(`Limit: cell text must be ≤ ${MAX_WEB_CELL_LEN} characters`)
         return
       }
     }
@@ -181,7 +181,7 @@ export default function TableEditor({ varName, value, onChange, isElectron }: Ta
     }
     const headerCols = parseLine(lines[0]).map(s => s.trim()).filter(Boolean)
     if (isWebLimited && headerCols.length > MAX_WEB_COLUMNS) {
-      toast.error(`Web limit: CSV has ${headerCols.length} columns; maximum is ${MAX_WEB_COLUMNS}`)
+      toast.error(`Limit: CSV has ${headerCols.length} columns; maximum is ${MAX_WEB_COLUMNS}`)
       return
     }
     const newRows: Array<Record<string, any>> = []
@@ -209,7 +209,7 @@ export default function TableEditor({ varName, value, onChange, isElectron }: Ta
           Import CSV
           <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e)=>{ const f=e.target.files?.[0]; if (f) importCsv(f) }} />
         </label>
-        {isWebLimited && <span className="text-muted-foreground">Web limits: ≤ {MAX_WEB_COLUMNS} columns, ≤ {MAX_WEB_CELL_LEN} chars/cell</span>}
+        {isWebLimited && <span className="text-muted-foreground">Limits: ≤ {MAX_WEB_COLUMNS} columns, ≤ {MAX_WEB_CELL_LEN} chars/cell</span>}
       </div>
 
       <div className="overflow-auto border rounded">

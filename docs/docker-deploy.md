@@ -15,6 +15,8 @@ The web version of Verbweaver is in development, and the Docker Compose stack do
 
 The backend depends on `postgres` and `redis`, so both always start.
 
+The backend image includes Pandoc and Tectonic, the PDF engine, so every export format works. Tectonic downloads the TeX packages it needs the first time they're used, so the backend needs internet access for some first PDF exports.
+
 ## Run it
 
 Requirements: Docker 24+ with the Compose plugin.

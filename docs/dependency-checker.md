@@ -3,9 +3,14 @@
 The [Compiler](compiler.md) uses two free programs to turn your pages into finished documents:
 
 - **Pandoc** converts your pages to every format, and also draws the Editor's preview.
-- A **PDF engine** (Tectonic, which comes with Verbweaver, or a LaTeX program such as xelatex) is used when exporting to PDF.
+- A **PDF engine** is used when exporting to PDF. Verbweaver uses Tectonic, or a LaTeX program such as xelatex if Tectonic isn't there.
 
-Both come with the desktop app, so you normally don't need to install anything.
+<!-- only: web -->
+Both run on the server that makes your documents, not on your own computer. If exporting says a tool is missing, ask whoever runs your Verbweaver server to install it.
+
+<!-- /only -->
+<!-- only: desktop -->
+Both come with Verbweaver, so you normally don't need to install anything. You'd only install one yourself if Verbweaver can't use its own copy.
 
 ## Checking that they work
 
@@ -18,7 +23,7 @@ If a tool is missing, Verbweaver also shows a red **Missing Dependencies** butto
 ## If a tool is missing
 
 1. Click its **Install** button, such as **Install Pandoc**. This opens the tool's download page.
-2. Install it and follow the installer's steps.
+2. Download it and install it.
 3. Back in Verbweaver, click **Check Again**. If it still isn't found, restart Verbweaver.
 
 You can also install them from a terminal:
@@ -31,3 +36,4 @@ You can also install them from a terminal:
 | Fedora | `sudo dnf install pandoc` | `sudo dnf install texlive-xetex` |
 
 With MiKTeX on Windows, open **MiKTeX Console → Settings → General** and set **Install missing packages on-the-fly** to **Always**. Otherwise some PDF exports stop with a "file not found" error.
+<!-- /only -->

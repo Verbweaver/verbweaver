@@ -8,7 +8,9 @@ Shows who you're signed in as.
 
 ![Settings, Profile: your details and, in the desktop app, Data Locations](images/settings-profile.png)
 
-In the desktop app, **Data Locations** lets you choose where Verbweaver keeps its information and your project folders. Leave a box empty to use the default shown in it. After you click **Save**, a message asks you to restart Verbweaver. Click **Restart now** to use the new locations straight away. Most people never need to change these.
+<!-- only: desktop -->
+**Data Locations** lets you choose where Verbweaver keeps its information and your project folders. Leave a box empty to use the default shown in it. After you click **Save**, a message asks you to restart Verbweaver. Click **Restart now** to use the new locations straight away. Most people never need to change these.
+<!-- /only -->
 
 ## Appearance
 
@@ -22,12 +24,14 @@ To make your own colour scheme:
 2. Click **Save as Custom**.
 3. Use **Export Theme** to save the current theme's colours to a file, and **Import Theme** to load one, for example a theme shared by a colleague. Export works for any theme, so you can also start from Dark or Light and share your changes.
 
+<!-- only: web -->
 ## Security
 
-Web version only. Set up **passkeys**, which let you sign in with your fingerprint, face, or device PIN instead of a password.
+Set up **passkeys**, which let you sign in with your fingerprint, face, or device PIN instead of a password.
 
 - Click **Add New Passkey** and follow your device's prompts.
 - To remove a passkey you no longer use, click its bin icon.
+<!-- /only -->
 
 ## Project
 
@@ -59,20 +63,31 @@ Templates are the starting layouts given to every **new** project. Existing proj
 ![Settings, Templates: the templates folder and the list of template files](images/settings-templates.png)
 
 - Click a file in the **Files** list to open it, make your changes, then click **Save**.
-- Desktop app only: the **Folder** bar shows where templates are kept. **Open** shows the folder, and **Choose Folder** picks a different one.
-- Web version: only administrators can change templates.
+<!-- only: desktop -->
+- The **Folder** bar shows where templates are kept. **Open** shows the folder, and **Choose Folder** picks a different one.
+<!-- /only -->
+<!-- only: web -->
+- Only administrators can change templates.
+<!-- /only -->
 
 Advanced: [Compiler Template System](compiler-template-system.md) explains how export templates work.
 
 ## Dependencies
 
-In the desktop app, this shows whether the extra software needed to export documents is installed:
+<!-- only: desktop -->
+This checks that the programs Verbweaver uses to export documents are working. Both come with Verbweaver:
 
 - **Pandoc**, used for all export formats and previews;
 - a **PDF engine**, used for exporting to PDF.
 
 ![Settings, Dependencies: Pandoc and the PDF engine, both installed](images/settings-dependencies.png)
 
-If something is missing, click its **Install** button and follow the installer. Then click **Check Again**. See the [Compiler](compiler.md) guide for more about exporting.
+If something is missing, click its **Install** button to open its download page, and install it. Then click **Check Again**. See [Export Tools](dependency-checker.md).
 
-Below that, **Fonts** lists the fonts you can use in exported documents, each shown in its own style. In the web version, this page shows only the Fonts list, and it lists the fonts on the server. Type in the search box to find one. After you install a new font, click **Refresh**. See [Fonts](fonts.md).
+Below that, **Fonts** lists the fonts you can use in exported documents, each shown in its own style.
+<!-- /only -->
+<!-- only: web -->
+**Fonts** lists the fonts on the server that you can use in exported documents, each shown in its own style.
+<!-- /only -->
+
+Type in the search box to find one. After you install a new font, click **Refresh**. See [Fonts](fonts.md).
