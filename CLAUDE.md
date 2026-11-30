@@ -40,7 +40,7 @@ npm run dist:linux             # electron-builder package (also dist:win / dist:
 ```
 
 Notes:
-- There is no frontend or desktop test script; the only real tests are backend pytest (`backend/tests/`, `backend/test_backend.py`). CI (`.github/workflows/build.yml`) builds shared + frontend and runs `pytest -q`.
+- There is no frontend or desktop test script; the only real tests are backend pytest (`backend/tests/`). CI (`.github/workflows/build.yml`) builds shared + frontend and runs `pytest -q`.
 - Backend style per CONTRIBUTING: PEP 8, type hints, `black`, 100-char lines. TS: strict mode, functional components + hooks.
 - `docker-compose up -d` runs the web stack (backend, frontend, Postgres, Redis) — WIP.
 
@@ -50,12 +50,12 @@ Notes:
 
 The frontend (`frontend/src`) detects Electron via `window.electronAPI` (exposed by `desktop/src/preload.ts` through `contextBridge`) and branches throughout — in Zustand stores (`frontend/src/store/*Store.ts`), `api/client.ts`, and many components. When changing a feature, check **both** paths:
 
-1. **Desktop/IPC path**: `desktop/src/main.ts` (~3k lines) implements file system, project create/open/reseed, graph load/update/create/delete, git ops, templates seeding, docs, dependency checks, etc. directly via `ipcMain.handle(...)` channels (`fs:*`, `project:*`, `graph:*`, `git:*`, …). `preload.ts` maps these to `electronAPI` methods; `desktop/src/global.d.ts` and `frontend/src/global.d.ts` type them. Adding an IPC feature means touching main.ts, preload.ts, and the frontend type declarations.
+1. **Desktop/IPC path**: `desktop/src/main.ts` (~3k lines) implements file system, project create/open/reseed, graph load/update/create/delete, git ops, templates seeding, docs, dependency checks, etc. directly via `ipcMain.handle(...)` channels (`fs:*`, `project:*`, `graph:*`, `git:*`, …). `preload.ts` maps these to `electronAPI` methods and implements the `ElectronAPI` interface in `shared/src/electron.ts`, which `frontend/src/global.d.ts` uses to type `window.electronAPI`. Adding an IPC feature means touching main.ts, preload.ts, and that interface. Use `isElectron()` from `@verbweaver/shared` to branch.
 2. **HTTP path**: FastAPI backend under `/api/v1`. The desktop app *also* spawns the backend (dev: Python+uvicorn from `../backend` and its `.venv`; packaged: the PyInstaller binary `resources/backend/<platform>/verbweaver-backend` built from `backend/entry.py`) and `api/client.ts` rewrites its `baseURL` to the port the backend reports. Features like the Compiler go through HTTP even on desktop.
 
 ### Backend layout gotcha
 
-`backend/app/main.py` mounts **`app/api/v1/api.py`** with routers from **`app/api/v1/endpoints/`** — that is the live API. `app/api/api.py` and `app/api/endpoints/` are an older parallel set; only `app/api/endpoints/graph.py` is still imported (as `graph_full`) by the v1 router. Edit the v1 endpoints unless you are working on graph.
+`backend/app/main.py` mounts **`app/api/v1/api.py`** with routers from **`app/api/v1/endpoints/`** under `/api/v1`. It also mounts the OAuth and passkey routers under `/api/v1/auth`. Database sessions come from `app/db/session.py` (`get_db`); `app/db/base.py` only holds the declarative `Base`.
 
 Key backend pieces:
 - `app/api/v1/endpoints/compiler.py` — compiler pipeline (multi-pass includes/variable resolution, `PandocExporter`).
@@ -66,7 +66,7 @@ Key backend pieces:
 
 ### Shared package
 
-`shared/src` holds TS types (`GraphNode`, `GraphEdge`, …), constants, and `config.ts` (`getApiUrl`, `configManager`). Per DESIGN.md, constants belong in one place — put shared values here rather than duplicating them.
+`shared/src` holds TS types (`GraphNode`, `MarkdownMetadata`, …), constants (`STORAGE_KEYS` for every localStorage key), `electron.ts` (the `ElectronAPI` interface), and `config.ts` (`isElectron`, `getApiUrl`, `configManager`). Per DESIGN.md, constants belong in one place — put shared values here rather than duplicating them.
 
 ### Templates and bundled assets
 

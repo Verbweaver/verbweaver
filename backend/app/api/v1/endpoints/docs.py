@@ -5,13 +5,12 @@ import json
 import os
 import re
 import aiofiles # For async file operations
-from fastapi import APIRouter, HTTPException, Security
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
 from starlette.status import HTTP_404_NOT_FOUND
 from typing import List, Optional, Set, Tuple
 import logging
 
-from app.core.config import settings
 # Assuming a DocFile schema similar to what's needed by the frontend
 from pydantic import BaseModel
 

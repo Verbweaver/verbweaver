@@ -8,12 +8,12 @@ The backend sends the provider these callback URLs. Register them exactly:
 
 | Provider | Callback URL |
 |---|---|
-| Google | `https://<your-domain>/api/v1/oauth/google/callback` |
-| GitHub | `https://<your-domain>/api/v1/oauth/github/callback` |
+| Google | `https://<your-domain>/api/v1/auth/google/callback` |
+| GitHub | `https://<your-domain>/api/v1/auth/github/callback` |
 
 - The backend builds the URL from the host the request arrived on, so `<your-domain>` is the public host behind Nginx, or `localhost:8000` when testing locally.
-- When `DEBUG=False`, the backend rewrites `http://` to `https://` in these URLs, including for `localhost`. To test over plain `http://localhost:8000`, set `DEBUG=True` and register `http://localhost:8000/api/v1/oauth/google/callback` (and the GitHub equivalent).
-- The same routes also answer under `/api/v1/auth/...`, but the backend always sends the `/api/v1/oauth/...` form (see issue #118).
+- When `DEBUG=False`, the backend rewrites `http://` to `https://` in these URLs, including for `localhost`. To test over plain `http://localhost:8000`, set `DEBUG=True` and register `http://localhost:8000/api/v1/auth/google/callback` (and the GitHub equivalent).
+- If you set up a server before version 0.9.1, update the callback URLs you registered: they used to start with `/api/v1/oauth/`.
 
 After a successful login the backend redirects to `FRONTEND_URL/login` with the tokens, so `FRONTEND_URL` must be the frontend's public URL.
 

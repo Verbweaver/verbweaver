@@ -8,7 +8,6 @@ Packaging resources for the Electron app (`build.directories.buildResources` in 
 | `icon.ico` | Windows icon. |
 | `icon.icns` | macOS icon. |
 | `icon.svg` | Vector version of the logo. |
-| `generate-icon.ps1` | Old script that draws a placeholder icon; not needed for the current icons. |
 | `entitlements.mac.plist` | macOS hardened-runtime entitlements used when signing. |
 | `tools/<os>/<arch>/` | Pandoc and Tectonic binaries bundled into the app (stored with Git LFS). |
 

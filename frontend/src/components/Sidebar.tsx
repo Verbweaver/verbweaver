@@ -18,9 +18,9 @@ import { useProjectStore } from '../store/projectStore'
 import { useAuthStore } from '../services/auth'
 import { useTabStore } from '../store/tabStore'
 import { useEffect, useState } from 'react'
+import { isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 interface SidebarProps {
   isCollapsed: boolean
@@ -36,7 +36,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
 
   // Get the favicon path dynamically
   useEffect(() => {
-    if (isElectron) {
+    if (isElectron()) {
       // In Electron, try to get the favicon from the document head
       const faviconLink = document.querySelector('link[rel="icon"]') as HTMLLinkElement
       if (faviconLink && faviconLink.href) {
@@ -48,7 +48,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
         setFaviconPath('./assets/favicon-CBf4nkjE.svg')
       }
     }
-  }, [isElectron])
+  }, [])
 
   const navigation = [
     { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, type: 'dashboard' as const },

@@ -1,22 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Save, Plus, Trash2, RefreshCcw, Download, Upload } from 'lucide-react'
-import { useProjectStore } from '../../store/projectStore'
+import { Save, RefreshCcw } from 'lucide-react'
 import { apiClient } from '../../api/client'
 import toast from 'react-hot-toast'
+import { isElectron } from '@verbweaver/shared'
 
 // Admin-only for web; desktop allows local editing freely
-const isElectron = typeof window !== 'undefined' && !!(window as any).electronAPI
 
 type TemplateItem = { path: string; name: string }
 
 export default function TemplatesSettingsPage() {
-  const { currentProject } = useProjectStore()
   const [items, setItems] = useState<TemplateItem[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [content, setContent] = useState('')
   const [dirty, setDirty] = useState(false)
-  const [loading, setLoading] = useState(false)
   const [desktopDir, setDesktopDir] = useState<string | null>(null)
 
   const listDesktopTemplates = async (root: string): Promise<TemplateItem[]> => {
@@ -28,7 +25,7 @@ export default function TemplatesSettingsPage() {
       const dir = `${root.replace(/\\/g,'/')}/${sub}`.replace(/\/+$/,'')
       console.log(`[TemplatesSettingsPage] Walking directory: "${dir}"`)
       try {
-        const entries = await (window as any).electronAPI.readDirectory(dir)
+        const entries = await window.electronAPI!.readDirectory(dir)
         console.log(`[TemplatesSettingsPage] Found ${entries?.length || 0} entries in "${dir}":`, entries?.map((e: any) => e.name) || [])
         for (const ent of entries || []) {
           if (ent.name.startsWith('.')) continue
@@ -51,21 +48,15 @@ export default function TemplatesSettingsPage() {
     return results
   }
 
-  const ensureDesktopDefaults = async (_base: string) => {
-    // No-op: seeding now handled in main process from assets or packaged defaults
-    await (window as any).electronAPI?.invoke?.('templates:seedGlobalDefaults')?.catch?.(() => {})
-  }
-
   const loadList = async () => {
-    setLoading(true)
     try {
-      if (isElectron) {
-        let base = await (window as any).electronAPI.getStoreValue('globalTemplatesDir')
+      if (isElectron()) {
+        let base = await window.electronAPI!.getStoreValue('globalTemplatesDir')
         console.log(`[TemplatesSettingsPage] Initial globalTemplatesDir: "${base}"`)
         
         if (!base || base === '/templates' || base === 'templates') {
           // Default to userData/templates
-          const userData = (await (window as any).electronAPI.getStoreValue('userDataPath')) || ''
+          const userData = (await window.electronAPI!.getStoreValue('userDataPath')) || ''
           console.log(`[TemplatesSettingsPage] userDataPath: "${userData}"`)
           
           if (!userData) {
@@ -74,7 +65,7 @@ export default function TemplatesSettingsPage() {
           } else {
             base = `${String(userData).replace(/\\/g,'/')}/templates`
             console.log(`[TemplatesSettingsPage] Setting base to: "${base}"`)
-            await (window as any).electronAPI.setStoreValue('globalTemplatesDir', base)
+            await window.electronAPI!.setStoreValue('globalTemplatesDir', base)
           }
         }
         
@@ -85,7 +76,7 @@ export default function TemplatesSettingsPage() {
           // Seed from main using assets or packaged defaults
           try { 
             console.log(`[TemplatesSettingsPage] Attempting to seed global templates...`)
-            await (window as any).electronAPI.seedGlobalTemplates(base) 
+            await window.electronAPI!.seedGlobalTemplates(base) 
             console.log(`[TemplatesSettingsPage] Seeding completed successfully`)
           } catch (error) {
             console.error(`[TemplatesSettingsPage] Seeding failed:`, error)
@@ -126,19 +117,16 @@ export default function TemplatesSettingsPage() {
     } catch (e) {
       console.error(`[TemplatesSettingsPage] Error in loadList:`, e)
       toast.error('Failed to load templates (admin only)')
-    } finally {
-      setLoading(false)
     }
   }
 
   const loadFile = async (relPath: string) => {
-    setLoading(true)
     try {
-      if (isElectron) {
-        const base = await (window as any).electronAPI.getStoreValue('globalTemplatesDir')
+      if (isElectron()) {
+        const base = await window.electronAPI!.getStoreValue('globalTemplatesDir')
         if (!base) throw new Error('No desktop templates directory configured')
         const abs = `${base.replace(/\\/g,'/')}/${relPath}`
-        const text = await (window as any).electronAPI.readFile(abs)
+        const text = await window.electronAPI!.readFile(abs)
         setContent(text || '')
         setActivePath(relPath)
         setDirty(false)
@@ -150,21 +138,18 @@ export default function TemplatesSettingsPage() {
       }
     } catch (e) {
       toast.error('Failed to load template')
-    } finally {
-      setLoading(false)
     }
   }
 
   const saveFile = async () => {
     if (!activePath) return
-    setLoading(true)
     try {
-      if (isElectron) {
-        const base = await (window as any).electronAPI.getStoreValue('globalTemplatesDir')
+      if (isElectron()) {
+        const base = await window.electronAPI!.getStoreValue('globalTemplatesDir')
         if (!base) throw new Error('No desktop templates directory configured')
         const abs = `${base.replace(/\\/g,'/')}/${activePath}`
-        await (window as any).electronAPI.createDirectory(abs.split('/').slice(0,-1).join('/'))
-        await (window as any).electronAPI.writeFile(abs, content)
+        await window.electronAPI!.createDirectory(abs.split('/').slice(0,-1).join('/'))
+        await window.electronAPI!.writeFile(abs, content)
         toast.success('Saved')
         setDirty(false)
       } else {
@@ -175,8 +160,6 @@ export default function TemplatesSettingsPage() {
       }
     } catch (e) {
       toast.error('Save failed')
-    } finally {
-      setLoading(false)
     }
   }
 
@@ -186,7 +169,7 @@ export default function TemplatesSettingsPage() {
     <div>
       <h2 className="text-xl font-semibold mb-2">Templates</h2>
       <p className="text-sm text-muted-foreground mb-2">Global templates used when creating new projects. In the web app, only admins can edit.</p>
-      {isElectron && (
+      {isElectron() && (
         <div className="text-xs bg-accent/40 border border-border rounded p-2 mb-3 flex items-center gap-2">
           <span className="font-medium">Folder:</span>
           <span className="truncate" title={desktopDir || 'Not set'}>{desktopDir || 'Not set'}</span>
@@ -197,7 +180,7 @@ export default function TemplatesSettingsPage() {
               disabled={!desktopDir}
               onClick={async () => {
                 if (!desktopDir) return
-                const api = (window as any).electronAPI
+                const api = window.electronAPI
                 try {
                   if (api?.showItemInFolder) {
                     await api.showItemInFolder(desktopDir)
@@ -251,14 +234,13 @@ export default function TemplatesSettingsPage() {
           <div className="flex items-center justify-between mb-2">
             <span className="text-sm font-medium">Files</span>
             <div className="flex items-center gap-2">
-              {isElectron && (
+              {isElectron() && (
                 <button className="text-xs px-2 py-1 border rounded" title="Choose a folder on your computer where Verbweaver will store and read global templates for desktop. These templates are used to seed new projects." onClick={async () => {
-                  const sel = await (window as any).electronAPI.openDirectory()
+                  const sel = await window.electronAPI!.openDirectory()
                   if (sel && sel.filePaths && sel.filePaths[0]) {
                     const base = sel.filePaths[0]
-                    await (window as any).electronAPI.setStoreValue('globalTemplatesDir', base)
+                    await window.electronAPI!.setStoreValue('globalTemplatesDir', base)
                     setDesktopDir(base)
-                    await ensureDesktopDefaults(base)
                     await loadList()
                   }
                 }}>Choose Folder</button>
@@ -275,7 +257,7 @@ export default function TemplatesSettingsPage() {
               </li>
             ))}
             {items.length === 0 && (
-              <li className="text-xs text-muted-foreground px-2 py-1">{isElectron ? 'No templates found. Use Choose Folder to select or create a templates directory.' : 'No templates available.'}</li>
+              <li className="text-xs text-muted-foreground px-2 py-1">{isElectron() ? 'No templates found. Use Choose Folder to select or create a templates directory.' : 'No templates available.'}</li>
             )}
           </ul>
         </div>

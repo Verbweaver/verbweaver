@@ -18,7 +18,7 @@ import { Plus, CalendarDays, ListChecks, Settings, ChevronLeft, ChevronRight, Fi
 import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { Draggable } from '@fullcalendar/interaction'
-import { formatISO, startOfWeek } from 'date-fns'
+import { startOfWeek } from 'date-fns'
 import { useProjectStore } from '../store/projectStore'
 import { useNodeStore } from '../store/nodeStore'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -132,7 +132,6 @@ function TasksView() {
   const [uncompleteDialog, setUncompleteDialog] = useState<{ open: boolean; nodePath?: string }>({ open: false })
   const [showCompleted, setShowCompleted] = useState<boolean>(false)
   const [uncompleteTarget, setUncompleteTarget] = useState<string>('')
-  const calendarElRef = useRef<HTMLDivElement | null>(null)
   const ganttCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const burndownCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -145,7 +144,6 @@ function TasksView() {
   const [columns, setColumns] = useState<KanbanColumn[]>(defaultColumns)
   const [defaultColumnId, setDefaultColumnId] = useState<string>(defaultColumns[0].id)
   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
-  const [isLoadingColumns, setIsLoadingColumns] = useState(true)
   const [confirmState, setConfirmState] = useState<{ open: boolean; nodePath?: string; nodeName?: string }>({ open: false })
   const [optimisticCompleted, setOptimisticCompleted] = useState<Set<string>>(new Set())
   const effectiveCompletedId = useMemo(() => {
@@ -256,7 +254,6 @@ function TasksView() {
     if (!currentProject) return
 
     try {
-      setIsLoadingColumns(true)
       const threadsSettings = await projectsApi.getTasksSettings(currentProject.id)
       if (threadsSettings.columns && threadsSettings.columns.length > 0) {
         setColumns(threadsSettings.columns)
@@ -273,8 +270,6 @@ function TasksView() {
     } catch (error) {
       console.error('Failed to load column configuration:', error)
       // Keep using default columns
-    } finally {
-      setIsLoadingColumns(false)
     }
   }
 

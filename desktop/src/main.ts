@@ -13,9 +13,9 @@ import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
-import { spawn, ChildProcess, execFile } from 'child_process';
+import { spawn, ChildProcess, execFile, execSync } from 'child_process';
 import { autoUpdater } from 'electron-updater';
-import { RELEASES_URL, type UpdateCheckOutcome } from '@verbweaver/shared';
+import { RELEASES_URL, type UpdateCheckOutcome, type DependencyStatus } from '@verbweaver/shared';
 import Store from 'electron-store';
 import * as net from 'net';
 import * as path from 'path';
@@ -442,7 +442,6 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
         const pythonCommands = process.platform === 'win32' ? ['py', 'python', 'python3'] : ['python3', 'python'];
         for (const cmd of pythonCommands) {
           try {
-            const { execSync } = require('child_process');
             execSync(`${cmd} --version`, { stdio: 'ignore' });
             pythonExecutable = cmd;
             console.log(`Found Python executable: ${cmd}`);
@@ -968,19 +967,6 @@ function setupIpcHandlers() {
   };
 
   // File operations
-  ipc.handle('dialog:openFile', async () => {
-    const result = await dialog.showOpenDialog(mainWindow!, {
-      defaultPath: dialogDefaultPath(),
-      properties: ['openFile'],
-      filters: [
-        { name: 'Markdown', extensions: ['md', 'markdown'] },
-        { name: 'All Files', extensions: ['*'] }
-      ]
-    });
-    if (!result.canceled) rememberDialogDir(result.filePaths[0]);
-    return result;
-  });
-
   ipc.handle('dialog:openDirectory', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory', 'createDirectory'],
@@ -1116,27 +1102,13 @@ function setupIpcHandlers() {
     }
   });
 
-  ipc.handle('fs:readFileBinary', async (_, filePath: string) => {
-    try {
-      const projectPath = store.get('currentProjectPath');
-      const fullPath = path.isAbsolute(filePath)
-        ? filePath
-        : (projectPath ? path.join(projectPath as string, filePath) : filePath);
-      const content = await readFile(fullPath);
-      return content;
-    } catch (error) {
-      throw new Error(`Failed to read file: ${error}`);
-    }
-  });
-
   ipc.handle('fs:writeFile', async (_, filePath: string, content: string) => {
     try {
       // Allow absolute paths; if relative and a project exists, resolve relative to it
       const projectPath = store.get('currentProjectPath') as string | undefined
       const fullPath = path.isAbsolute(filePath) ? filePath : (projectPath ? path.join(projectPath, filePath) : filePath)
       // Ensure parent directory exists
-      const { dirname } = require('path');
-      const dir = dirname(fullPath);
+      const dir = path.dirname(fullPath);
       
       if (!existsSync(dir)) {
         await mkdir(dir, { recursive: true });
@@ -1487,7 +1459,6 @@ function setupIpcHandlers() {
       // Do not auto-generate Empty.md; only copy templates that exist in defaults
       
       // Initialize Git repository
-      const { spawn } = require('child_process');
       
       // Try to initialize with main as default branch (Git >= 2.28). Fallback to legacy init.
       await new Promise((resolve) => {
@@ -1570,7 +1541,7 @@ function setupIpcHandlers() {
     try {
       // Validate the target path to prevent misuse: must match current project path
       const current = store.get('currentProjectPath') as string | undefined
-      if (!current || !projectPath || (require('path').resolve(projectPath) !== require('path').resolve(current))) {
+      if (!current || !projectPath || (path.resolve(projectPath) !== path.resolve(current))) {
         throw new Error('Invalid project path')
       }
       const templatesDir = join(projectPath, 'templates');
@@ -2528,7 +2499,6 @@ function setupIpcHandlers() {
 
   // Git operations (stubs for now - would integrate with simple-git)
   ipc.handle('git:init', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['init'], { 
@@ -2551,7 +2521,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:status', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       // Use NUL-delimited porcelain output to robustly parse paths (including nested, spaces, renames)
@@ -2607,7 +2576,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => {
-    const { spawn } = require('child_process');
     
     // First, add files if specified
     if (files && files.length > 0) {
@@ -2663,7 +2631,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:push', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['push'], { 
@@ -2686,7 +2653,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:pull', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['pull'], { 
@@ -2709,7 +2675,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:getBranches', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       // First try to get the current branch
@@ -2786,7 +2751,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:getCommits', async (_, projectPath: string, limit: number = 50) => {
-    const { spawn } = require('child_process');
     
     return new Promise((resolve, reject) => {
       const formatString = '%H|%an|%ae|%ad|%s';
@@ -2836,7 +2800,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:createBranch', async (_, projectPath: string, branchName: string) => {
-    const { spawn } = require('child_process');
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
@@ -2868,7 +2831,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:switchBranch', async (_, projectPath: string, branchName: string) => {
-    const { spawn } = require('child_process');
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
@@ -2900,7 +2862,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
-    const { spawn } = require('child_process');
     
     const args = ['diff'];
     if (filePath) args.push('--', filePath);
@@ -2937,7 +2898,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
-    const { spawn } = require('child_process');
     if (typeof commitSha !== 'string' || !/^[0-9a-f]{4,64}$/i.test(commitSha)) {
       throw new Error(`Invalid commit SHA: ${commitSha}`);
     }
@@ -2969,7 +2929,6 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:resetHard', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
     return new Promise((resolve, reject) => {
       // Discard all uncommitted changes and untracked files
       const git = spawn('git', ['reset', '--hard'], {
@@ -3029,23 +2988,6 @@ function setupIpcHandlers() {
     }
   });
 
-  // Window operations
-  ipc.on('window:minimize', () => {
-    mainWindow?.minimize();
-  });
-
-  ipc.on('window:maximize', () => {
-    if (mainWindow?.isMaximized()) {
-      mainWindow.unmaximize();
-    } else {
-      mainWindow?.maximize();
-    }
-  });
-
-  ipc.on('window:close', () => {
-    mainWindow?.close();
-  });
-
   // Preferences
   ipc.handle('preferences:get', async () => {
     return store.get('preferences', {
@@ -3073,18 +3015,6 @@ function setupIpcHandlers() {
   });
 
   // Backend operations
-  ipc.handle('backend:start', async () => {
-    try {
-      return await startBackend();
-    } catch (error) {
-      throw new Error(`Failed to start backend: ${error}`);
-    }
-  });
-
-  ipc.handle('backend:stop', async () => {
-    await stopBackend();
-  });
-
   ipc.handle('backend:status', async () => {
     return {
       running: backendProcess !== null,
@@ -3377,16 +3307,6 @@ process.on('SIGINT', () => { try { void stopBackend(); } catch {} process.exit(0
 process.on('SIGTERM', () => { try { void stopBackend(); } catch {} process.exit(0); });
 
 // Dependency checker service
-interface DependencyCheck {
-  name: string;
-  available: boolean;
-  version?: string;
-  installUrl?: string;
-  installInstructions?: string;
-  // Indicates where the binary was resolved from
-  source?: 'bundled' | 'system';
-}
-
 function buildAugmentedEnvForSpawns(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const isWindows = process.platform === 'win32';
@@ -3475,15 +3395,15 @@ function resolveBundledExecutable(binaryName: string): string | null {
   return null;
 }
 
-async function checkDependencies(): Promise<DependencyCheck[]> {
-  const dependencies: DependencyCheck[] = [];
+async function checkDependencies(): Promise<DependencyStatus[]> {
+  const dependencies: DependencyStatus[] = [];
   
   // Check Pandoc
   try {
     const result = await new Promise<{ success: boolean; version?: string; source?: 'bundled' | 'system' }>((resolve) => {
       const resolvedPath = resolveBundledExecutable('pandoc');
       const pandocCmd = resolvedPath || 'pandoc';
-      const child = require('child_process').spawn(pandocCmd, ['--version'], {
+      const child = spawn(pandocCmd, ['--version'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: buildAugmentedEnvForSpawns()
       });
@@ -3544,7 +3464,7 @@ async function checkDependencies(): Promise<DependencyCheck[]> {
       return await new Promise<{ success: boolean; version?: string; source?: 'bundled' | 'system' }>((resolve) => {
         const resolvedPath = resolveBundledExecutable(cmd);
         const bin = resolvedPath || cmd;
-        const child = require('child_process').spawn(bin, ['--version'], {
+        const child = spawn(bin, ['--version'], {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: buildAugmentedEnvForSpawns()
         });

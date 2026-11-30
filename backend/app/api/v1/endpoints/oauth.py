@@ -1,6 +1,6 @@
 import httpx
 from fastapi import APIRouter, Request, HTTPException, Depends, status
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 import secrets
 

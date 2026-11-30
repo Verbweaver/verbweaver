@@ -18,11 +18,10 @@ verbweaver/
 │   └── hooks/, utils/
 ├── desktop/src/       Electron
 │   ├── main.ts        main process: windows, menus, IPC handlers, backend process, updater
-│   ├── preload.ts     contextBridge: exposes window.electronAPI
-│   └── global.d.ts    types for window.electronAPI
+│   └── preload.ts     contextBridge: exposes window.electronAPI (typed by shared/src/electron.ts)
 ├── backend/app/       FastAPI
 │   ├── main.py        app, middleware, routers, /ws/{project_id}
-│   ├── api/v1/        live API (api.py + endpoints/); graph routes come from api/endpoints/graph.py
+│   ├── api/v1/        the API (api.py + endpoints/)
 │   ├── services/      node, template, git and compiler logic
 │   ├── core/config.py settings (environment variables)
 │   └── db/, models/, schemas/, crud/
@@ -55,7 +54,7 @@ Electron main process (desktop/src/main.ts)
 - Packaged builds bundle Pandoc and Tectonic per OS and arch (`desktop/resources/tools/<os>/<arch>`).
 - The desktop app has no login.
 
-Adding an IPC feature means a handler in `main.ts`, a method in `preload.ts`, and types in both `desktop/src/global.d.ts` and `frontend/src/global.d.ts`:
+Adding an IPC feature means a handler in `main.ts`, a method in `preload.ts`, and its type in the `ElectronAPI` interface (`shared/src/electron.ts`). `preload.ts` is typed against that interface, so a missing or mismatched method fails the desktop type check:
 
 ```typescript
 // desktop/src/main.ts

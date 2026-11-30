@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Plus, Trash2, Edit, Filter as FilterIcon, ToggleLeft, Tags } from 'lucide-react'
+import { Plus, Trash2, Edit, Filter as FilterIcon, Tags } from 'lucide-react'
 import NodeFiltersDialog, { DEFAULT_FILTERS, NodeFilterState } from './NodeFiltersDialog'
 import { FilterSummaryLines } from './FilterList'
 import { useGroupViewStore, MAX_FILTERS_PER_GROUP, MAX_GROUPS, type GroupDefinition } from '../store/groupViewState'

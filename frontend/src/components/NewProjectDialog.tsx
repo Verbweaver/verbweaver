@@ -2,13 +2,13 @@ import { useState } from 'react'
 import { X } from 'lucide-react'
 import { useProjectStore } from '../store/projectStore'
 import { projectsApi } from '../api/projects'
+import { isElectron } from '@verbweaver/shared'
 
 interface NewProjectDialogProps {
   isOpen: boolean
   onClose: () => void
 }
 
-const isElectron = window.electronAPI !== undefined
 
 export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogProps) {
   const [projectName, setProjectName] = useState('')
@@ -21,7 +21,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
   if (!isOpen) return null
 
   const handleSelectPath = async () => {
-    if (!isElectron || !window.electronAPI) return
+    if (!isElectron() || !window.electronAPI) return
     
     try {
       const result = await window.electronAPI.openDirectory()
@@ -40,7 +40,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
     }
     
     // For desktop version, path is also required
-    if (isElectron && !projectPath) {
+    if (isElectron() && !projectPath) {
       setError('Project location is required')
       return
     }
@@ -49,7 +49,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
     setError('')
     
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Desktop version: Create project with specified path
         await window.electronAPI.createProject(projectName, projectPath, projectDescription || undefined)
         
@@ -130,7 +130,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
           </div>
 
           {/* Only show path selector for desktop version */}
-          {isElectron && (
+          {isElectron() && (
             <div>
               <label className="block text-sm font-medium mb-1">
                 Project Location
@@ -157,7 +157,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
           )}
 
           {/* For web version, show where projects will be stored */}
-          {!isElectron && (
+          {!isElectron() && (
             <div className="text-sm text-muted-foreground bg-muted/30 p-3 rounded-md">
               Your project will be stored securely on the Verbweaver server and can be accessed from any device.
             </div>
@@ -181,7 +181,7 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
           <button
             onClick={handleCreate}
             className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50"
-            disabled={!projectName || (isElectron && !projectPath) || isCreating}
+            disabled={!projectName || (isElectron() && !projectPath) || isCreating}
           >
             {isCreating ? 'Creating...' : 'Create Project'}
           </button>

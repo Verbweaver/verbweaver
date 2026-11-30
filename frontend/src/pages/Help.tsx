@@ -16,7 +16,7 @@ type DocFile = {
   type: 'file' | 'directory';
   children?: DocFile[];
 };
-import { getApiUrl } from '@verbweaver/shared';
+import { getApiUrl, isElectron } from '@verbweaver/shared';
 import axios from 'axios';
 import React from 'react';
 import ImageViewer from '../components/help/ImageViewer';
@@ -24,7 +24,6 @@ import ImageViewer from '../components/help/ImageViewer';
 const API_URL = (() => {
   try { return getApiUrl(); } catch { return ''; }
 })();
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
 // GitHub-style heading slug ("Mind Map" -> "mind-map") so `?section=` and `#anchor` links can target headings.
 const slugify = (text: string) =>
@@ -63,7 +62,7 @@ function DocImage({ src, alt, title }: { src?: string; alt?: string; title?: str
   const [viewing, setViewing] = useState(false);
 
   useEffect(() => {
-    if (!name || !isElectron || !window.electronAPI?.readDocImage) return;
+    if (!name || !isElectron() || !window.electronAPI?.readDocImage) return;
     let cancelled = false;
     window.electronAPI.readDocImage(name)
       .then((url) => { if (!cancelled) setDataUrl({ name, url }); })
@@ -73,7 +72,7 @@ function DocImage({ src, alt, title }: { src?: string; alt?: string; title?: str
 
   const resolved = !name
     ? src
-    : isElectron
+    : isElectron()
       ? (dataUrl?.name === name ? dataUrl.url : undefined)
       : `${API_URL}/docs/images/${encodeURIComponent(name)}`;
 
@@ -125,7 +124,7 @@ export default function Help() {
     setDocFiles([]);
     try {
       let files: DocFile[] = [];
-      if (isElectron && window.electronAPI?.listDocs) {
+      if (isElectron() && window.electronAPI?.listDocs) {
         files = await window.electronAPI.listDocs();
       } else {
         const response = await axios.get<DocFile[]>(`${API_URL}/docs`);
@@ -182,7 +181,7 @@ export default function Help() {
     setError(null);
     try {
       let content = '';
-      if (isElectron && window.electronAPI?.readDocContent) {
+      if (isElectron() && window.electronAPI?.readDocContent) {
         content = await window.electronAPI.readDocContent(docPath);
       } else {
         const response = await axios.get(`${API_URL}/docs/${docPath}`, { responseType: 'text' });

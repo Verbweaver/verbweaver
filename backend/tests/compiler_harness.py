@@ -35,7 +35,7 @@ if str(BACKEND) not in sys.path:
 
 from app.api.v1.endpoints import compiler as compiler_ep  # noqa: E402
 from app.core.security import get_current_user  # noqa: E402
-from app.database import get_db  # noqa: E402
+from app.db.session import get_db  # noqa: E402
 
 REPO = BACKEND.parent
 CASES_FILE = REPO / "tests" / "compiler" / "cases.json"

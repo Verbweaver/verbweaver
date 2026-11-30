@@ -7,7 +7,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.models import User
-from app.database import get_db
+from app.db.session import get_db
 from datetime import datetime, timedelta
 from typing import Optional, Any
 from jose import jwt, JWTError
@@ -17,7 +17,6 @@ from app.core.config import settings
 import re
 import secrets
 from app.db.redis_client import get_redis_client
-import redis
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -172,18 +171,6 @@ async def get_current_user_optional(
         return None
         
     return user
-
-
-async def get_current_active_superuser(
-    current_user: User = Depends(get_current_user),
-) -> User:
-    """Get current active superuser."""
-    if not current_user.is_superuser:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not enough permissions"
-        )
-    return current_user
 
 
 def create_access_token(subject: str | Any) -> str:

@@ -1,14 +1,13 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bug, Mail, HeartHandshake, MessageSquare, RefreshCcw } from 'lucide-react'
-import { RELEASES_URL } from '@verbweaver/shared'
+import { RELEASES_URL, isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
 function openExternal(url: string) {
   try {
-    if (isElectron && (window as any).electronAPI?.openExternal) {
-      ;(window as any).electronAPI.openExternal(url)
+    if (isElectron() && window.electronAPI?.openExternal) {
+      ;window.electronAPI!.openExternal(url)
       return
     }
   } catch {}
@@ -23,8 +22,8 @@ export default function Support() {
     let mounted = true
     const loadVersion = async () => {
       try {
-        if (isElectron && (window as any).electronAPI?.getAppVersion) {
-          const v = await (window as any).electronAPI.getAppVersion()
+        if (isElectron() && window.electronAPI?.getAppVersion) {
+          const v = await window.electronAPI!.getAppVersion()
           if (mounted) setVersion(v || '')
         } else {
           if (mounted) setVersion('Web build')
@@ -41,7 +40,7 @@ export default function Support() {
     try {
       setChecking(true)
       const checkForUpdates = window.electronAPI?.checkForUpdates
-      if (!isElectron || !checkForUpdates) {
+      if (!isElectron() || !checkForUpdates) {
         // Web fallback: open Releases page
         openExternal(RELEASES_URL)
         return
@@ -91,7 +90,7 @@ export default function Support() {
             onClick={handleCheckUpdates}
             disabled={checking}
             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-sm disabled:opacity-70"
-            title={isElectron ? 'Check for updates' : 'Opens Releases page'}
+            title={isElectron() ? 'Check for updates' : 'Opens Releases page'}
           >
             <RefreshCcw className="w-4 h-4" />
             {checking ? 'Checking…' : 'Check for Updates'}

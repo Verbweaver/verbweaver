@@ -1,14 +1,12 @@
 import { create } from 'zustand'
-import { NodeType, TaskState, MarkdownMetadata, GraphNode } from '@verbweaver/shared'
+import { NodeType, TaskState, MarkdownMetadata, isElectron } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { useProjectStore } from './projectStore'
 import * as yaml from 'js-yaml'
-import { getApiUrl } from '@verbweaver/shared'
 import { apiClient } from '../api/client'
 import { gitApi } from '../api/gitApi'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 // Helper function to join paths safely in the frontend
 function joinPaths(...parts: string[]): string {
@@ -213,7 +211,7 @@ function resolveLinksToIds(rawLinks: unknown, nodesMap: Map<string, VerbweaverNo
 
 // Helper to load a node from file (Electron only)
 async function loadNodeFromFile(filePath: string, isDirectory: boolean): Promise<VerbweaverNode | null> {
-  if (!isElectron || !window.electronAPI) return null;
+  if (!isElectron() || !window.electronAPI) return null;
   
   const { currentProjectPath } = useProjectStore.getState();
   if (!currentProjectPath) {
@@ -303,8 +301,6 @@ async function loadNodeFromFile(filePath: string, isDirectory: boolean): Promise
   };
 }
 
-const API_BASE = getApiUrl();
-
 export const useNodeStore = create<NodeState>((set, get) => ({
   nodes: new Map(),
   isLoading: false,
@@ -321,7 +317,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     set({ isLoading: true, error: null });
 
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // Electron: Read files from filesystem
         const files = await window.electronAPI.readProjectFiles(currentProjectPath);
         console.log('[NodeStore] All files found:', files.map(f => f.path));
@@ -430,7 +426,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   createNode: async (parentPath: string, name: string, type: NodeType, initialMetadata?: Partial<MarkdownMetadata>, initialContent?: string) => {
     const { currentProjectPath } = useProjectStore.getState();
-    if (!currentProjectPath && isElectron) {
+    if (!currentProjectPath && isElectron()) {
       throw new Error('No project path set');
     }
 
@@ -451,10 +447,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     const fileContent = stringifyMarkdownWithFrontMatter(metadata, content);
     
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Electron: pass project-relative path; main process joins with project path
         await window.electronAPI.writeFile(relativePath, fileContent);
-      } else if (!isElectron) {
+      } else if (!isElectron()) {
         // Web API call
         await apiClient.post(`/projects/${useProjectStore.getState().currentProject?.id}/nodes`, { path: relativePath, metadata, content });
       }
@@ -512,10 +508,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
       const fileContent = stringifyMarkdownWithFrontMatter(updatedMetadata, updatedContent);
       
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           // Electron: send project-relative path; main process resolves
           await window.electronAPI.writeFile(path, fileContent);
-        } else if (!isElectron) {
+        } else if (!isElectron()) {
           await apiClient.put(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}`, { metadata: updatedMetadata, content: updatedContent });
         }
         
@@ -537,7 +533,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           try {
             // Read tasks settings to check flag; tolerate failures silently
             const projectId = currentProject?.id
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               // Desktop: read settings file via backend API (same as web) since client is configured
               // If no currentProject (desktop), skip auto-commit
               if (projectId) {
@@ -547,7 +543,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
                   await window.electronAPI.gitCommit(currentProjectPath, `chore(task): update ${node.metadata?.title || node.name}`, [path])
                 }
               }
-            } else if (!isElectron && projectId) {
+            } else if (!isElectron() && projectId) {
               const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
               if (ts?.autoCommitOnTaskUpdate) {
                 await gitApi.commit(projectId, `chore(task): update ${node.metadata?.title || node.name}`, [path])
@@ -565,10 +561,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
       const metadataContent = stringifyMarkdownWithFrontMatter(updatedMetadata, '');
       
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           // Electron: send project-relative metadata path
           await window.electronAPI.writeFile(metadataPath, metadataContent);
-        } else if (!isElectron) {
+        } else if (!isElectron()) {
           await apiClient.put(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}/metadata`, { metadata: updatedMetadata });
         }
         
@@ -589,14 +585,14 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         if (taskChanged) {
           try {
             const projectId = currentProject?.id
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               if (projectId) {
                 const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
                 if (ts?.autoCommitOnTaskUpdate) {
                   await window.electronAPI.gitCommit(currentProjectPath, `chore(task): update ${node.metadata?.title || node.name}`, [metadataPath])
                 }
               }
-            } else if (!isElectron && projectId) {
+            } else if (!isElectron() && projectId) {
               const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
               if (ts?.autoCommitOnTaskUpdate) {
                 await gitApi.commit(projectId, `chore(task): update ${node.metadata?.title || node.name}`, [path])
@@ -629,7 +625,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     const { currentProjectPath } = useProjectStore.getState();
     
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Prefer dedicated Node deletion handler that also cleans backlinks
         if (window.electronAPI.deleteNodeFile) {
           await window.electronAPI.deleteNodeFile(path);
@@ -638,7 +634,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           const absolutePath = path.startsWith(currentProjectPath) ? path : joinPaths(currentProjectPath, path);
           await window.electronAPI.deleteFile(absolutePath);
         }
-      } else if (!isElectron) {
+      } else if (!isElectron()) {
         await apiClient.delete(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}`);
       }
       
@@ -763,7 +759,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   watchForChanges: () => {
     // Set up file watching
-    if (isElectron && window.electronAPI?.watchProject) {
+    if (isElectron() && window.electronAPI?.watchProject) {
       // Use Electron's file watching API
       let pending = false
       let lastEventAt = 0
@@ -790,7 +786,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   stopWatching: () => {
     // Clean up file watching
-    if (isElectron && window.electronAPI?.unwatchProject) {
+    if (isElectron() && window.electronAPI?.unwatchProject) {
       window.electronAPI.unwatchProject();
     }
   }

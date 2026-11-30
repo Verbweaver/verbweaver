@@ -34,13 +34,6 @@ export type GroupViewPersisted = {
   layout: GroupViewLayout
 }
 
-const defaultPersisted = (): GroupViewPersisted => ({
-  version: 1,
-  groups: [],
-  options: { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true },
-  layout: { boxes: {} },
-})
-
 export const groupStorageKey = (projectId: string, tabId: string) => `vw:groupview:${projectId}:${tabId}`
 
 type GroupViewStore = {

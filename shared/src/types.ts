@@ -2,16 +2,12 @@
  * Shared type definitions for Verbweaver
  */
 
-import { VIEWS, TASK_STATES, NODE_TYPES, LINK_TYPES, EXPORT_FORMATS, THEMES, AUTH_PROVIDERS } from './constants';
+import { TASK_STATES, NODE_TYPES, EXPORT_FORMATS, THEMES } from './constants';
 
-// Base types
-export type ViewType = typeof VIEWS[keyof typeof VIEWS];
 export type TaskState = typeof TASK_STATES[keyof typeof TASK_STATES];
 export type NodeType = typeof NODE_TYPES[keyof typeof NODE_TYPES];
-export type LinkType = typeof LINK_TYPES[keyof typeof LINK_TYPES];
 export type ExportFormat = typeof EXPORT_FORMATS[keyof typeof EXPORT_FORMATS];
 export type Theme = typeof THEMES[keyof typeof THEMES];
-export type AuthProvider = typeof AUTH_PROVIDERS[keyof typeof AUTH_PROVIDERS];
 
 // Result of a desktop "Check for Updates" (IPC 'update:check').
 // 'unsupported': not an installed build, so electron-updater skips the check.
@@ -91,12 +87,6 @@ export interface GraphNode {
   };
 }
 
-// Position in 2D space
-export interface Position {
-  x: number;
-  y: number;
-}
-
 // Node styling
 export interface NodeStyle {
   color?: string;
@@ -104,20 +94,6 @@ export interface NodeStyle {
   borderColor?: string;
   shape?: 'circle' | 'square' | 'diamond' | 'hexagon';
   size?: number;
-}
-
-// Edge/Link representation
-export interface GraphEdge {
-  id: string;
-  source: string;
-  target: string;
-  type: LinkType;
-  label?: string;
-  style?: {
-    stroke?: string;
-    strokeWidth?: number;
-    animated?: boolean;
-  };
 }
 
 // Edge styling
@@ -202,125 +178,6 @@ export interface Margins {
   right: number;
   bottom: number;
   left: number;
-}
-
-// User profile (web version)
-export interface UserProfile {
-  id: string;
-  email: string;
-  name?: string;
-  avatar?: string;
-  provider: AuthProvider;
-  created: string;
-  lastLogin: string;
-  preferences?: UserPreferences;
-}
-
-// User preferences
-export interface UserPreferences {
-  theme: Theme;
-  language?: string;
-  defaultProjectPath?: string;
-  recentProjects?: string[];
-  sidebarWidth?: number;
-  shortcuts?: KeyboardShortcuts;
-}
-
-// Keyboard shortcuts
-export interface KeyboardShortcuts {
-  [action: string]: string;
-}
-
-// Template definition
-export interface Template {
-  id: string;
-  name: string;
-  description?: string;
-  type: 'graph' | 'node' | 'project';
-  content: any; // JSON content varies by template type
-  author?: string;
-  version?: string;
-  tags?: string[];
-}
-
-// File tree item
-export interface FileTreeItem {
-  id: string;
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children?: FileTreeItem[];
-  metadata?: MarkdownMetadata;
-}
-
-// Version control types
-export interface Commit {
-  hash: string;
-  message: string;
-  author: string;
-  email: string;
-  timestamp: string;
-  files: string[];
-}
-
-export interface FileDiff {
-  path: string;
-  oldContent: string;
-  newContent: string;
-  additions: number;
-  deletions: number;
-  hunks: DiffHunk[];
-}
-
-export interface DiffHunk {
-  oldStart: number;
-  oldLines: number;
-  newStart: number;
-  newLines: number;
-  lines: DiffLine[];
-}
-
-export interface DiffLine {
-  type: 'add' | 'delete' | 'context';
-  content: string;
-  lineNumber?: number;
-}
-
-// API response types
-export interface ApiResponse<T> {
-  success: boolean;
-  data?: T;
-  error?: ApiError;
-}
-
-export interface ApiError {
-  code: string;
-  message: string;
-  details?: any;
-}
-
-// WebSocket event types
-export interface WsEvent {
-  type: 'file-changed' | 'git-updated' | 'project-updated' | 'user-joined' | 'user-left';
-  data: any;
-  timestamp: string;
-}
-
-// Export options
-export interface ExportOptions {
-  format: ExportFormat;
-  nodes: string[]; // Node IDs to include
-  includeChildren?: boolean;
-  template?: string;
-  metadata?: ExportMetadata;
-}
-
-export interface ExportMetadata {
-  title?: string;
-  author?: string;
-  date?: string;
-  copyright?: string;
-  [key: string]: any;
 }
 
 // Task types are now in types/index.ts 

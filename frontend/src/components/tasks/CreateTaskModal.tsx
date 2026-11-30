@@ -1,12 +1,13 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { useNodeStore } from '../../store/nodeStore'
-import { TaskState, TaskPriority, MarkdownMetadata } from '@verbweaver/shared'
+import { TaskState, TaskPriority, MarkdownMetadata, isElectron } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { useProjectStore } from '../../store/projectStore'
 import { templatesApi, Template } from '../../api/templates'
+import { listProjectTemplates } from '../../api/projectTemplates'
 import { projectsApi } from '../../api/projects'
-import { createNodeFromTemplateDesktop, desktopTemplatesApi } from '../../api/desktop-templates'
+import { createNodeFromTemplateDesktop } from '../../api/desktop-templates'
 
 interface CreateTaskModalProps {
   projectId?: string
@@ -16,7 +17,6 @@ interface CreateTaskModalProps {
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: CreateTaskModalProps) {
   const { currentProjectPath } = useProjectStore()
@@ -72,15 +72,8 @@ function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: 
     const loadTemplates = async () => {
       try {
         setIsLoadingTemplates(true)
-        if (isElectron && currentProjectPath) {
-          const list = await desktopTemplatesApi.listTemplates(currentProjectPath)
-          setTemplates(list)
-        } else if (!isElectron && projectId) {
-          const list = await templatesApi.listTemplates(projectId)
-          setTemplates(list)
-        } else {
-          setTemplates([])
-        }
+        const list = await listProjectTemplates(currentProjectPath, projectId)
+        setTemplates(list ?? [])
       } catch (e) {
         console.error('Failed to load templates', e)
         setTemplates([])
@@ -141,14 +134,14 @@ function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: 
       }
 
       // Desktop
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await createNodeFromTemplateDesktop(
           selectedTemplatePath,
           title,
           'nodes',
           initialMetadata
         )
-      } else if (!isElectron && projectId) {
+      } else if (!isElectron() && projectId) {
         // Web: use templates API
         const templateName = selectedTemplatePath
           .replace(/^templates\//, '')

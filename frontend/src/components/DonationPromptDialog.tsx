@@ -1,4 +1,3 @@
-import React from 'react'
 import { X, HeartHandshake } from 'lucide-react'
 
 interface DonationPromptDialogProps {

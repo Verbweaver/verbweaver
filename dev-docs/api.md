@@ -19,17 +19,15 @@ Mounted in `backend/app/api/v1/api.py` under `/api/v1`:
 | `/auth` | `endpoints/auth.py` | register, login, refresh, me, logout, password reset |
 | `/users` | `endpoints/users.py` | `GET`/`PUT /users/me/preferences` |
 | `/projects` | `endpoints/projects.py` | project CRUD, project settings, template re-seed |
-| `/projects/{project_id}/graph`, `/nodes`, `/edges`, `/folders` | `app/api/endpoints/graph.py` | the graph, nodes (addressed by path), links and folders |
+| `/projects/{project_id}/graph`, `/nodes`, `/edges`, `/folders` | `endpoints/graph.py` | the graph, nodes (addressed by path), links and folders |
 | `/git` | `endpoints/git.py` | revert and hard reset over HTTP |
 | `/editor` | `endpoints/editor.py` | `/editor/{project_id}/files/...`, `/tree`, `/search` |
 | `/compiler` | `endpoints/compiler.py` | `POST /compiler/{project_id}/compile` returns the exported file |
 | `/templates` | `endpoints/templates.py` | global templates (`/templates/global`) and per-project templates |
 | `/docs` | `endpoints/docs.py` | bundled Help docs and their images |
 | `/preview` | `endpoints/preview.py` | Markdown preview through Pandoc |
-| `/oauth`, `/passkey` | `endpoints/oauth.py`, `endpoints/passkey.py` | Google/GitHub login and passkeys |
-| `/tasks` | `endpoints/tasks.py` | placeholder, no routes yet |
 
-`backend/app/main.py` mounts the OAuth and passkey routers a second time under `/auth`, so they answer on two prefixes (see issue #118).
+`backend/app/main.py` also mounts `endpoints/oauth.py` (`/auth/google/*`, `/auth/github/*`) and `endpoints/passkey.py` (`/auth/passkey/*`) under `/api/v1/auth`.
 
 `GET /health` and `GET /api/v1/health` return `{"status": "healthy"}`.
 
