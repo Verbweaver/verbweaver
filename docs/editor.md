@@ -30,7 +30,7 @@ Above the page:
 
 On a Mac, use **⌘** instead of **Ctrl**.
 
-If the open page changes outside Verbweaver, the Editor shows the new version. If you have unsaved changes on that page, Verbweaver keeps them and tells you the file changed.
+If the open page changes outside Verbweaver, the Editor shows the new version. If you have unsaved changes on that page, Verbweaver keeps them and shows a bar above the page. Choose **Reload from disk** to drop your changes and see the new version, or **Keep my edits** to hide the bar. Saving keeps your version and replaces the one on disk.
 
 If you have unsaved changes, save them before you add or remove links or attachments, or switch the task on or off. Until you save, those buttons are greyed out.
 
