@@ -188,12 +188,15 @@ You can give a page your own details, such as a chapter number or how tense a sc
 - **Add**: type a name (for example `chapter`) and a value (for example `1`), then click **Add**. As you type a name, Verbweaver suggests names you've already used on other pages, so `chapter` doesn't become `Chapter` on some.
 - **Change** a value or a name by typing over it. A name changes when you click away or press **Enter**.
 - **Remove** a detail with the **×** next to it.
+- **Lists**, such as `tags` or a list of characters in a scene: each item shows on its own. Type in the box after the items and press **Enter** (or type a comma) to add one, and click an item's **×** to remove it. To start a new list, tick **List** before clicking **Add**, and separate the items with commas.
 
-Whole numbers, decimals and `true` / `false` are saved as numbers and yes/no values, so the Progression chart can plot them. Anything else is saved as text. Lists, such as `tags`, are edited in the text. Details that Verbweaver manages itself, such as `id`, `links` and `task`, aren't shown here. Changes count as unsaved edits until you save the page.
+Whole numbers, decimals and `true` / `false` are saved as numbers and yes/no values, so the Progression chart can plot them. Anything else is saved as text. Changes count as unsaved edits until you save the page.
+
+Details that Verbweaver manages itself, such as `id`, `links` and `task`, aren't shown. Task details, such as priority, assignee and due dates, are set in [Tasks](tasks.md), which only offers the choices Tasks understands. Details with more than one level are edited in the text.
 
 Your details can be used in several places:
 
-- Write `$chapter$` anywhere in the page and the preview shows its value. `$if(chapter)$...$endif$` shows the text in between only when the page has that detail.
+- Write `$chapter$` anywhere in the page and the preview shows its value. A list shows as its items separated by commas. `$if(chapter)$...$endif$` shows the text in between only when the page has that detail.
 - The [Progression](graph-view.md#progression) chart can plot a detail across your pages.
 - [Compiler templates](compiler-template-system.md#making-node-data-available-to-templates) can print it in an exported document, for example `$nodes.metadata.chapter$`.
 

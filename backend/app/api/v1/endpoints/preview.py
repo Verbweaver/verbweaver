@@ -30,14 +30,19 @@ def _preview_value(v: Any) -> Optional[str]:
         return str(v)
     if isinstance(v, (_dt.date, _dt.datetime)):
         return v.isoformat()
+    if isinstance(v, list):
+        # A list of plain values reads as "a, b, c"; lists of groups can't be shown inline
+        items = [_preview_value(i) for i in v]
+        if all(i is not None and not isinstance(x, list) for i, x in zip(items, v)):
+            return ', '.join(items)  # type: ignore[arg-type]
     return None
 
 
 def fill_frontmatter_variables(md: str) -> str:
     """Replace `$key$` and `$if(key)$...$endif$` in the body with the page's own details.
 
-    Every top-level field with a simple value (text, number, true/false, date) is used.
-    Lists and nested fields are skipped. Unknown `$x$` is left alone, so maths still works,
+    Every top-level field with a simple value (text, number, true/false, date) is used,
+    and a list of simple values reads as "a, b, c". Nested fields are skipped. Unknown `$x$` is left alone, so maths still works,
     and `$nodes.x$` (Compiler syntax) is never touched.
     """
     if not md:

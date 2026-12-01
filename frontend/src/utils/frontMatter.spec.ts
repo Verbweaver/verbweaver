@@ -2,6 +2,7 @@
 import {
   readPageDetails, setPageDetail, removePageDetail, renamePageDetail,
   parseDetailValue, formatDetailValue, detailNameProblem, collectDetailNames, canonicalDetailName,
+  isSimpleList, splitListInput, isManagedDetail,
   parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter,
 } from './frontMatter'
 
@@ -68,8 +69,26 @@ export function runFrontMatterTests(): string {
   assert(detailNameProblem('chapter', ['chapter']) !== null, 'Duplicates are refused')
   assert(detailNameProblem('chapter', ['chapter'], 'chapter') === null, 'Keeping the same name is fine')
 
+  // Lists
+  assert(isSimpleList(['a', 2, true]) && isSimpleList([]), 'Plain lists can be edited')
+  assert(!isSimpleList([{ a: 1 }]) && !isSimpleList([['a']]) && !isSimpleList('a'), 'Lists of groups cannot')
+  assert(JSON.stringify(splitListInput(' a, b ,,c\nd ')) === '["a","b","c","d"]', 'Typed items split on commas and lines')
+  const listed = setPageDetail('x', 'cast', ['Mira', 'Rowan'])
+  assert(listed === '---\ncast:\n  - Mira\n  - Rowan\n---\nx', `Lists are written as YAML lists: ${JSON.stringify(listed)}`)
+  assert(JSON.stringify(readPageDetails(listed).data.cast) === '["Mira","Rowan"]', 'Lists read back')
+  assert(detailNameProblem('tags', [], undefined, { asList: true }) === null, 'tags can be added as a list')
+  assert(detailNameProblem('tags', []) !== null, 'tags cannot be added as text')
+  assert(detailNameProblem('tags', ['chapter'], 'chapter') !== null, 'Nothing can be renamed to tags')
+
+  // Task details are managed by Tasks
+  for (const k of ['priority', 'assignee', 'dueDate', 'startDate', 'levelOfEffort', 'task', 'id']) {
+    assert(isManagedDetail(k), `${k} is hidden from the Details bar`)
+  }
+  assert(!isManagedDetail('tags') && !isManagedDetail('chapter'), 'tags and own details are shown')
+  assert((detailNameProblem('priority', []) || '').includes('Tasks'), 'priority points to Tasks')
+
   // Suggestions
-  const names = collectDetailNames([{ id: 'a', chapter: 1, mood: 'x' }, { Chapter: 2, chapter: 3, task: {} }, undefined])
+  const names = collectDetailNames([{ id: 'a', chapter: 1, mood: 'x', priority: 'high', tags: [] }, { Chapter: 2, chapter: 3, task: {} }, undefined])
   assert(JSON.stringify(names) === JSON.stringify(['chapter', 'mood']), `Suggestions: ${JSON.stringify(names)}`)
   assert(canonicalDetailName('CHAPTER', names) === 'chapter', 'Typed names match the existing spelling')
   assert(canonicalDetailName('scene', names) === 'scene', 'New names are kept')

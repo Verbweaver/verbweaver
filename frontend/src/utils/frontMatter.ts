@@ -146,17 +146,28 @@ export function renamePageDetail(text: string, from: string, to: string): string
 export const HIDDEN_DETAILS = new Set([
   'id', 'type', 'created', 'modified', 'links', 'task', 'position', 'locked', 'status', 'linkLabel',
 ])
-// Built-in fields that are shown but need a list, so they're edited in the text.
-export const RESERVED_DETAILS = new Set([...HIDDEN_DETAILS, 'tags'])
+// Older pages keep task details at the top level. Tasks still reads them (as a fallback for
+// task.*), so they're edited in Tasks, not here, where only Tasks' own choices are valid.
+export const TASK_DETAILS = new Set([
+  'priority', 'assignee', 'dueDate', 'startDate', 'completedDate', 'levelOfEffort', 'estimatedHours', 'actualHours',
+])
+/** True when the Details bar should not show this field. */
+export const isManagedDetail = (key: string) => HIDDEN_DETAILS.has(key) || TASK_DETAILS.has(key)
+// Built-in fields that must be a list
+export const LIST_DETAILS = new Set(['tags'])
+// Names that can't be used for a new or renamed detail
+export const RESERVED_DETAILS = new Set([...HIDDEN_DETAILS, ...TASK_DETAILS, ...LIST_DETAILS])
 
 export const DETAIL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
 /** Why a field name can't be used, or null when it's fine. */
-export function detailNameProblem(name: string, existing: Iterable<string>, current?: string): string | null {
+export function detailNameProblem(name: string, existing: Iterable<string>, current?: string, opts: { asList?: boolean } = {}): string | null {
   const n = name.trim()
   if (!n) return 'Give the detail a name.'
   if (!DETAIL_NAME_RE.test(n)) return 'Use letters, numbers, - and _ only, starting with a letter.'
-  if (RESERVED_DETAILS.has(n)) return `"${n}" is used by Verbweaver. Pick another name.`
+  if (TASK_DETAILS.has(n)) return `"${n}" is a task detail. Set it in Tasks.`
+  if (LIST_DETAILS.has(n) && !(opts.asList && current === undefined)) return `"${n}" must be a list. Tick List to add it.`
+  if (RESERVED_DETAILS.has(n) && !LIST_DETAILS.has(n)) return `"${n}" is used by Verbweaver. Pick another name.`
   for (const k of existing) {
     if (k !== current && k === n) return `This page already has "${n}".`
   }
@@ -170,6 +181,16 @@ export function parseDetailValue(input: string): string | number | boolean {
   if (t === 'true') return true
   if (t === 'false') return false
   return input
+}
+
+/** True for a list of plain values (text, numbers, true/false), which the Details bar can edit. */
+export function isSimpleList(v: unknown): v is Array<string | number | boolean> {
+  return Array.isArray(v) && v.every(i => typeof i === 'string' || typeof i === 'number' || typeof i === 'boolean')
+}
+
+/** Split typed text into list items: commas or new lines separate them, blanks are dropped. */
+export function splitListInput(input: string): string[] {
+  return input.split(/[,\n]/).map(t => t.trim()).filter(Boolean)
 }
 
 /** Text shown in the value box, or null when the value is a list or group (edit those in the text). */

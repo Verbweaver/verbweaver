@@ -1,24 +1,27 @@
 // "Details" bar above the Editor text: add, rename, edit and remove a page's own
 // details without typing YAML (#177). It only reads and rewrites the Editor's text,
 // so the bar and the text can't get out of step, and saving works as usual.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
 import { STORAGE_KEYS } from '@verbweaver/shared'
 import {
-  HIDDEN_DETAILS,
+  TASK_DETAILS,
   canonicalDetailName,
   collectDetailNames,
   detailNameProblem,
   formatDetailValue,
+  isManagedDetail,
+  isSimpleList,
   parseDetailValue,
   readPageDetails,
   removePageDetail,
   renamePageDetail,
   setPageDetail,
+  splitListInput,
 } from '../../utils/frontMatter'
 
 // Built-in text fields: keep what was typed as text (a title of "1984" stays text)
-const TEXT_ONLY = new Set(['title', 'description', 'author', 'date'])
+const TEXT_ONLY = new Set(['title', 'description', 'author', 'date', 'tags'])
 const toValue = (key: string, input: string) => (TEXT_ONLY.has(key) ? input : parseDetailValue(input))
 
 interface Props {
@@ -75,6 +78,62 @@ function ValueInput({ name, value, onValue }: { name: string; value: string; onV
   )
 }
 
+/** A list of plain values: one chip per item, × to remove, type and press Enter (or a comma) to add. */
+function ListInput({ name, items, onItems }: {
+  name: string
+  items: Array<string | number | boolean>
+  /** Called with a change to apply to the newest list */
+  onItems: (change: (current: Array<string | number | boolean>) => Array<string | number | boolean>) => void
+}) {
+  const [draft, setDraft] = useState('')
+  const addTyped = (text: string) => {
+    const added = splitListInput(text).map(t => toValue(name, t))
+    if (added.length) onItems(cur => [...cur, ...added])
+    setDraft('')
+  }
+  return (
+    <div className="flex-1 flex flex-wrap items-center gap-1 min-w-0" data-testid={`detail-list-${name}`}>
+      {items.map((item, i) => (
+        <span key={`${i}-${String(item)}`} className="inline-flex items-center gap-0.5 text-xs pl-1.5 pr-0.5 py-0.5 rounded bg-accent">
+          {String(item)}
+          <button
+            className="rounded hover:bg-background/60 text-muted-foreground"
+            title={`Remove ${String(item)}`}
+            aria-label={`Remove ${String(item)} from ${name}`}
+            data-testid={`detail-list-remove-${name}-${i}`}
+            onClick={() => onItems(cur => cur.filter((_, j) => j !== i))}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </span>
+      ))}
+      <input
+        className={`${inputCls} flex-1 min-w-[8rem]`}
+        placeholder={items.length ? 'Add another' : 'Add an item'}
+        value={draft}
+        aria-label={`Add to ${name}`}
+        data-testid={`detail-list-add-${name}`}
+        onChange={(e) => {
+          const v = e.target.value
+          // A typed or pasted comma finishes the item(s) before it
+          if (v.includes(',')) {
+            const cut = v.lastIndexOf(',')
+            addTyped(v.slice(0, cut))
+            setDraft(v.slice(cut + 1).trimStart())
+          } else {
+            setDraft(v)
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); addTyped(draft) }
+          if (e.key === 'Backspace' && !draft && items.length) onItems(cur => cur.slice(0, -1))
+        }}
+        onBlur={() => { if (draft.trim()) addTyped(draft) }}
+      />
+    </div>
+  )
+}
+
 export default function PageDetailsPanel({ content, onChange, otherPages }: Props) {
   const [expanded, setExpanded] = useState<boolean>(() => {
     try { return localStorage.getItem(STORAGE_KEYS.EDITOR_DETAILS_EXPANDED) === 'true' } catch { return false }
@@ -85,30 +144,44 @@ export default function PageDetailsPanel({ content, onChange, otherPages }: Prop
     return next
   })
 
+  // Edits build on the newest text, so two edits in one gesture (an item added on blur,
+  // then a × click) don't overwrite each other
+  const latest = useRef(content)
+  latest.current = content
+  const apply = (change: (text: string) => string) => {
+    const next = change(latest.current)
+    latest.current = next
+    onChange(next)
+  }
+
   const { data, invalid } = useMemo(() => readPageDetails(content), [content])
-  const keys = useMemo(() => Object.keys(data).filter(k => !HIDDEN_DETAILS.has(k)), [data])
+  const keys = useMemo(() => Object.keys(data).filter(k => !isManagedDetail(k)), [data])
+  const hasTaskDetails = useMemo(() => Object.keys(data).some(k => TASK_DETAILS.has(k)), [data])
   const known = useMemo(() => collectDetailNames(otherPages), [otherPages])
   const suggestions = useMemo(() => known.filter(k => !(k in data)), [known, data])
 
   const [newName, setNewName] = useState('')
   const [newValue, setNewValue] = useState('')
+  const [newIsList, setNewIsList] = useState(false)
   const [addProblem, setAddProblem] = useState<string | null>(null)
 
   const add = () => {
     const name = canonicalDetailName(newName, known)
-    const err = detailNameProblem(name, Object.keys(data))
+    const err = detailNameProblem(name, Object.keys(data), undefined, { asList: newIsList })
     setAddProblem(err)
     if (err) return
-    onChange(setPageDetail(content, name, toValue(name, newValue)))
+    const value = newIsList ? splitListInput(newValue).map(t => toValue(name, t)) : toValue(name, newValue)
+    apply(t => setPageDetail(t, name, value))
     setNewName('')
     setNewValue('')
+    setNewIsList(false)
   }
 
   const rename = (from: string, typed: string): string | null => {
     const to = canonicalDetailName(typed, known)
     const err = detailNameProblem(to, Object.keys(data), from)
     if (err) return err
-    onChange(renamePageDetail(content, from, to))
+    apply(t => renamePageDetail(t, from, to))
     return null
   }
 
@@ -128,23 +201,29 @@ export default function PageDetailsPanel({ content, onChange, otherPages }: Prop
                 <p className="text-xs text-muted-foreground">No details yet. Add one below, for example <code>chapter</code> = <code>1</code>.</p>
               )}
               {keys.map((key) => {
-                const shown = formatDetailValue(data[key])
+                const raw = data[key]
+                const shown = formatDetailValue(raw)
                 return (
                   <div key={key} className="flex items-start gap-2">
                     <NameInput name={key} onRename={(to) => rename(key, to)} />
-                    {shown === null ? (
-                      <span className="text-xs text-muted-foreground flex-1 py-0.5" title="Lists and groups of values are edited in the text">
-                        A list — edit it in the text
+                    {isSimpleList(raw) ? (
+                      <ListInput name={key} items={raw} onItems={(change) => apply(t => {
+                        const cur = readPageDetails(t).data[key]
+                        return setPageDetail(t, key, change(isSimpleList(cur) ? cur : []))
+                      })} />
+                    ) : shown === null ? (
+                      <span className="text-xs text-muted-foreground flex-1 py-0.5" title="Details with more than one level are edited in the text">
+                        Grouped details — edit them in the text
                       </span>
                     ) : (
-                      <ValueInput name={key} value={shown} onValue={(text) => onChange(setPageDetail(content, key, toValue(key, text)))} />
+                      <ValueInput name={key} value={shown} onValue={(text) => apply(t => setPageDetail(t, key, toValue(key, text)))} />
                     )}
                     <button
                       className="p-0.5 rounded hover:bg-accent text-muted-foreground"
                       title={`Remove ${key}`}
                       aria-label={`Remove ${key}`}
                       data-testid={`detail-remove-${key}`}
-                      onClick={() => onChange(removePageDetail(content, key))}
+                      onClick={() => apply(t => removePageDetail(t, key))}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -166,16 +245,31 @@ export default function PageDetailsPanel({ content, onChange, otherPages }: Prop
                 </span>
                 <input
                   className={`${inputCls} flex-1`}
-                  placeholder="Value"
+                  placeholder={newIsList ? 'Items, separated by commas' : 'Value'}
                   value={newValue}
                   aria-label="New detail value"
                   data-testid="detail-new-value"
                   onChange={(e) => setNewValue(e.target.value)}
                 />
+                <label className="flex items-center gap-1 text-xs py-0.5 cursor-pointer" title="Make this detail a list of items">
+                  <input
+                    type="checkbox"
+                    className="accent-primary"
+                    checked={newIsList}
+                    data-testid="detail-new-is-list"
+                    onChange={(e) => { setNewIsList(e.target.checked); setAddProblem(null) }}
+                  />
+                  List
+                </label>
                 <button type="submit" className="text-xs px-2 py-0.5 rounded border border-border hover:bg-accent inline-flex items-center gap-1" data-testid="detail-add">
                   <Plus className="w-3 h-3" /> Add
                 </button>
               </form>
+              {hasTaskDetails && (
+                <p className="text-[11px] text-muted-foreground" data-testid="page-details-task-note">
+                  Task details, such as priority and assignee, are set in Tasks.
+                </p>
+              )}
               <datalist id="vw-detail-names">
                 {suggestions.map(n => <option key={n} value={n} />)}
               </datalist>

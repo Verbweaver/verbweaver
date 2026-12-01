@@ -120,9 +120,14 @@ def test_if_blocks():
     assert _body(fill_frontmatter_variables(md)) == "A\n"
 
 
-def test_leaves_unknown_lists_and_nodes_syntax_alone():
-    md = "---\ntitle: T\ntags: [a, b]\n---\n$x$ $tags$ $nodes.title$ $if(nodes.title)$k$endif$\n"
-    assert _body(fill_frontmatter_variables(md)) == "$x$ $tags$ $nodes.title$ $if(nodes.title)$k$endif$\n"
+def test_leaves_unknown_and_nodes_syntax_alone():
+    md = "---\ntitle: T\n---\n$x$ $nodes.title$ $if(nodes.title)$k$endif$\n"
+    assert _body(fill_frontmatter_variables(md)) == "$x$ $nodes.title$ $if(nodes.title)$k$endif$\n"
+
+
+def test_lists_read_as_comma_separated():
+    md = "---\ntags: [draft, 2, true]\nnone: []\ngroups: [{a: 1}]\nnested: [[a]]\n---\n$tags$|$none$|$groups$|$nested$|$if(none)$E$endif$\n"
+    assert _body(fill_frontmatter_variables(md)) == "draft, 2, true||$groups$|$nested$|\n"
 
 
 def test_details_block_itself_is_unchanged():
