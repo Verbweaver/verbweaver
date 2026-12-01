@@ -62,9 +62,13 @@ function GroupViewInner() {
   // Check if we're in Electron
 
   useEffect(() => {
-    if (currentProject?.id && graphTabId) {
-      loadFromStorage(currentProject.id, graphTabId)
-    }
+    const projectId = currentProject?.id
+    if (!projectId || !graphTabId) return
+    loadFromStorage(projectId, graphTabId)
+    // Save before showing another project or tab, so an edit still waiting on the debounced
+    // save below isn't lost (#182)
+    return () => { try { saveToStorage(projectId, graphTabId) } catch { /* storage full or unavailable */ } }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentProject?.id, graphTabId, loadFromStorage])
 
   // Debounced persistence when groups/options/layout change

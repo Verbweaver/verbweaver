@@ -6,7 +6,7 @@ from app.models import User
 from app.services.git_service import GitService
 from app.services.project_paths import PathOutsideProjectError, get_owned_project, is_desktop_user, resolve_in_project
 from typing import Dict, Any, Optional, List
-from app.services.template_service import HIDDEN_PREVIEW_FILTER, _write_temp_file
+from app.services.template_service import HIDDEN_PREVIEW_FILTER, _render_blocks, _resolve_dotted, _write_temp_file
 from pydantic import BaseModel
 import yaml
 
@@ -19,7 +19,6 @@ from urllib.parse import quote as _quote, unquote as _unquote
 
 # Leading details block (front matter): optional BOM and blank lines, LF or CRLF.
 _FRONTMATTER_RE = _fm_re.compile(r'^\ufeff?(?:[ \t]*\r?\n)*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)', _fm_re.DOTALL)
-_IF_RE = _fm_re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", _fm_re.DOTALL)
 
 
 def _preview_value(v: Any) -> Optional[str]:
@@ -39,7 +38,7 @@ def _preview_value(v: Any) -> Optional[str]:
 
 
 def fill_frontmatter_variables(md: str) -> str:
-    """Replace `$key$` and `$if(key)$...$endif$` in the body with the page's own details.
+    """Replace `$key$` and `$if(key)$...$else$...$endif$` in the body with the page's own details.
 
     Every top-level field with a simple value (text, number, true/false, date) is used,
     and a list of simple values reads as "a, b, c". Nested fields are skipped. Unknown `$x$` is left alone, so maths still works,
@@ -61,19 +60,16 @@ def fill_frontmatter_variables(md: str) -> str:
         text = _preview_value(v)
         if text is not None:
             vars_map[str(k)] = text
-    if not vars_map:
-        return md
 
     head, body = md[:m.end()], md[m.end():]
 
-    def _if_repl(mm: Any) -> str:
-        expr = (mm.group(1) or '').strip()
-        if expr.startswith('nodes.'):
-            return mm.group(0)
-        val = data.get(expr)
-        return mm.group(2) if val else ''
-
-    body = _IF_RE.sub(_if_repl, body)
+    # $if$/$ifnot$/$else$, nested, with the Compiler's own rules (#182). $for$ blocks and
+    # `nodes.` expressions only mean something when compiling, so they're left as written.
+    body = _render_blocks(
+        body,
+        resolve=lambda expr, _item: _resolve_dotted(expr, data),
+        defer=lambda kind, expr: kind == 'for' or expr.startswith('nodes.'),
+    )
     for key, value in vars_map.items():
         pat = _fm_re.compile(rf"(?<![A-Za-z0-9_\.])\${_fm_re.escape(key)}\$")
         body = pat.sub(lambda _m, _v=value: _v, body)

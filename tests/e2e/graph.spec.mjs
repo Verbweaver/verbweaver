@@ -168,6 +168,13 @@ const contextMenu = (win) => win.locator('.vw-node-context-menu');
 const confirmDialog = (win, title) =>
   win.locator('.fixed.inset-0').filter({ has: win.locator('h2', { hasText: title }) });
 
+/** Switch to the Group sub-view unless the Graph tab already shows it (its button is then disabled). */
+async function showGroupView(win) {
+  const button = subViewButton(win, 'Group');
+  await button.waitFor();
+  if (await button.isEnabled()) await button.click();
+}
+
 async function openGraphWithPages(graph) {
   const { win, projectPath } = graph;
   await addPages(projectPath);
@@ -483,6 +490,38 @@ test.describe('Graph view', () => {
     await win.getByRole('button', { name: 'Remove filter 1' }).click();
     await expect(box).toContainText('2 nodes');
     await expect(win.getByRole('button', { name: 'Remove filter 3' })).toHaveCount(0);
+  });
+
+  test('Group view: another project starts with no groups and keeps its own (#182)', async ({ graph }) => {
+    const { win, tmp, projectPath } = graph;
+    await openGraphWithPages(graph);
+    await subViewButton(win, 'Group').click();
+    const cfg = {
+      version: 1,
+      groups: [{ id: 'g1', name: 'Only In First', enabled: true, filters: [] }],
+      options: { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true },
+      layout: { boxes: {} },
+    };
+    const cfgFile = path.join(tmp, 'groups-first.json');
+    await fs.writeFile(cfgFile, JSON.stringify(cfg));
+    await win.locator('input[type=file][accept="application/json"]').setInputFiles(cfgFile);
+    await expect(win.getByText('Only In First').first()).toBeVisible();
+    await sleep(800); // past the debounced save
+
+    // A project that never used the Group view shows none of the first project's groups
+    const other = path.join(tmp, 'Other Graph Project');
+    await createProject(win, { name: 'Other Graph Project' }, other);
+    await openProject(win, other);
+    await openNav(win, 'Graph');
+    await showGroupView(win);
+    await sleep(1000);
+    await expect(win.getByText('Only In First')).toHaveCount(0);
+
+    // ...and visiting it didn't copy them over: the first project still has its group
+    await openProject(win, projectPath);
+    await openNav(win, 'Graph');
+    await showGroupView(win);
+    await expect(win.getByText('Only In First').first()).toBeVisible();
   });
 
   test('Filters: Path starts with shows only pages in those folders (#34)', async ({ graph }) => {

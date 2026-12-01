@@ -131,6 +131,52 @@ test.describe('Task details', () => {
   });
 });
 
+test.describe('Task details: unsaved edits (#182)', () => {
+  test('closing or opening in the Editor asks before throwing away edits', async ({ tasks }) => {
+    const { win, projectPath } = tasks;
+    await addTasks(win, projectPath, [
+      { file: 'unsaved-edits.md', id: 'unsaved-edits', title: 'Unsaved Edits', task: { priority: 'low' } },
+    ]);
+    await openTasks(win, 'Board');
+    await win.getByText('Unsaved Edits', { exact: true }).first().click();
+    // The task modal (its backdrop is on the outer element; the confirm dialog's isn't)
+    const header = win.locator('div.fixed.inset-0.bg-black\\/50').locator('.border-b').first();
+    const titleInput = header.locator('h2 input');
+    // Rendered inside the task modal, so take the innermost match
+    const prompt = win.locator('.fixed.inset-0').filter({ has: win.locator('h2', { hasText: 'Unsaved changes' }) }).last();
+
+    // Editing with no changes closes without asking
+    await header.locator('button').first().click();
+    await expect(titleInput).toBeVisible();
+    await header.locator('button').last().click();
+    await expect(titleInput).toBeHidden();
+    await expect(prompt).toHaveCount(0);
+
+    // With a change, closing asks; Keep editing keeps the modal and the edit
+    await win.getByText('Unsaved Edits', { exact: true }).first().click();
+    await header.locator('button').first().click();
+    await titleInput.fill('Changed Title');
+    await header.locator('button').last().click();
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(titleInput).toHaveValue('Changed Title');
+
+    // "Open in Editor" asks too, and stays on Tasks when you keep editing
+    await header.locator('button').nth(1).click();
+    await expect(prompt).toBeVisible();
+    await prompt.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(titleInput).toHaveValue('Changed Title');
+    expect(await win.evaluate(() => window.location.hash)).toContain('/tasks');
+
+    // Discard closes the modal and the file keeps its title
+    await header.locator('button').last().click();
+    await prompt.getByRole('button', { name: 'Discard' }).click();
+    await expect(titleInput).toBeHidden();
+    expect((await readFrontMatter(path.join(projectPath, 'nodes', 'unsaved-edits.md'))).title).toBe('Unsaved Edits');
+  });
+});
+
 test.describe('Unscheduled', () => {
   test('To-Do: dragging a task onto Unscheduled removes its due date; overdue tasks can be rescheduled (#104)', async ({ tasks }) => {
     const { win, projectPath } = tasks;

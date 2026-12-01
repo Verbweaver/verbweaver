@@ -1,5 +1,5 @@
 {
-  "_comment": "Compiler template stress cases (issue #123). Shared by backend/tests/test_compiler_templates.py and the Playwright stress script/specs. Templates live in fixture/templates/compiler/markdown and are copied into every format folder. 'vars' are document variables entered in the UI (merged over the template's schema defaults, as the Compiler page does). Checks run on the plain text of each output: 'expect' substrings must appear, 'absent' must not, 'regex' must match, 'count' gives exact occurrences. 'mdOnly' checks run only on Markdown output (raw text). 'known' maps a check that fails because of an open bug to its issue; tests skip it, and a separate backend test fails once it starts passing.",
+  "_comment": "Compiler template stress cases (issue #123). Shared by backend/tests/test_compiler_templates.py and the Playwright stress script/specs. Templates live in fixture/templates/compiler/markdown and are copied into every format folder. 'vars' are document variables entered in the UI (merged over the template's schema defaults, as the Compiler page does). Checks run on the plain text of each output: 'expect' substrings must appear, 'absent' must not, 'regex' must match, 'count' gives exact occurrences. 'mdOnly' checks run only on Markdown output (raw text). 'structure' checks the file itself: 'images' embedded pictures ('distinctImages' for DOCX/ODT/EPUB), 'fonts'/'absentFonts' fonts in the styling (not Markdown); 'requiresFonts' skips PDF when a font isn't installed. 'known' maps a check that fails because of an open bug to its issue; tests skip it, and a separate backend test fails once it starts passing.",
   "defaultNodes": [
     "nodes/Findings/SQL Injection.md",
     "nodes/Findings/XSS.md"
@@ -345,6 +345,98 @@
           "ERROR: Included template not found: no-such-file.md"
         ]
       }
+    },
+    {
+      "id": "images",
+      "_comment": "Issue #182: pictures from uploads (leading slash), next to the page, with a title, and with a space in the name (%20 or <...>) are embedded in every format.",
+      "nodes": [
+        "nodes/Media/Figures.md"
+      ],
+      "options": {
+        "title": "Stress Images",
+        "includeMetadata": false
+      },
+      "expect": [
+        "FIGURES-BODY"
+      ],
+      "structure": {
+        "images": 5,
+        "distinctImages": 3
+      },
+      "mdOnly": {
+        "expect": [
+          "](uploads/diagram.png)",
+          "](nodes/Media/local.png)",
+          "\"Diagram title\")"
+        ]
+      }
+    },
+    {
+      "id": "fonts",
+      "_comment": "Issue #182: the template's mainfont, a span font and a block font reach every format that supports fonts.",
+      "template": "fonts.md",
+      "nodes": [
+        "nodes/Media/Figures.md"
+      ],
+      "options": {
+        "title": "Stress Fonts",
+        "includeMetadata": false
+      },
+      "requiresFonts": [
+        "Liberation Serif",
+        "Liberation Sans",
+        "Liberation Mono"
+      ],
+      "expect": [
+        "FONTS-TEMPLATE",
+        "BLOCK-FONT"
+      ],
+      "structure": {
+        "fonts": [
+          "Liberation Serif",
+          "Liberation Sans",
+          "Liberation Mono"
+        ]
+      }
+    },
+    {
+      "id": "fonts-override",
+      "_comment": "Issue #182: the Compiler's Font setting replaces the template's mainfont.",
+      "template": "fonts.md",
+      "nodes": [
+        "nodes/Edge.md"
+      ],
+      "options": {
+        "title": "Stress Font Override",
+        "includeMetadata": false,
+        "layoutFont": "Liberation Sans"
+      },
+      "requiresFonts": [
+        "Liberation Sans"
+      ],
+      "expect": [
+        "FONTS-TEMPLATE"
+      ],
+      "structure": {
+        "fonts": [
+          "Liberation Sans"
+        ],
+        "absentFonts": [
+          "Liberation Serif"
+        ]
+      }
+    },
+    {
+      "id": "unicode-title",
+      "_comment": "Issue #182: a title with a curly apostrophe, a dash and non-Latin text exports (it used to fail on the download header).",
+      "template": "basics.md",
+      "options": {
+        "title": "Writer’s Draft — 日本語"
+      },
+      "expect": [
+        "Writer’s Draft",
+        "SQLI-BODY"
+      ]
     },
     {
       "id": "no-template",

@@ -36,4 +36,6 @@ For each case and format, the script works through the Compiler page:
 
 The backend tests (`backend/tests/test_compiler_templates.py`) and the Playwright tests (`tests/e2e`) use the same cases.
 
+Plain text can't show pictures or fonts, so a case can also have a `"structure"` block, checked on the file itself: `"images"` is how many pictures must be embedded (`"distinctImages"` for DOCX, ODT and EPUB, which store a repeated picture once), and `"fonts"` / `"absentFonts"` list fonts the styling must or must not use. Markdown has no fonts, so font checks skip it. A case's `"requiresFonts"` are skipped for PDF when they aren't installed. The `images`, `fonts` and `fonts-override` cases use these.
+
 A check that fails because of an open bug goes under the case's `"known"` map with the issue number. The tests skip it, and a separate test fails once the bug is fixed, as a reminder to remove the entry.

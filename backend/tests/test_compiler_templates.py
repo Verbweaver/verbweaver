@@ -14,7 +14,8 @@ from typing import Dict, Tuple
 import pytest
 
 from compiler_harness import (
-    CASES, FORMATS, KNOWN_FAILURES, compile_case, formats_available, make_project, output_text, run_checks,
+    CASES, FORMATS, KNOWN_FAILURES, compile_case, formats_available, make_project, missing_fonts, output_text,
+    run_checks, structure_checks,
 )
 
 
@@ -30,15 +31,21 @@ def project(tmp_path_factory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def outputs(project, tmp_path_factory) -> Dict[Tuple[str, str], Tuple[int, str]]:
+def outputs(project, tmp_path_factory) -> Dict[Tuple[str, str], Tuple[int, str, list]]:
     """Compile every case in every available format once; tests then look up results."""
-    cache: Dict[Tuple[str, str], Tuple[int, str]] = {}
+    cache: Dict[Tuple[str, str], Tuple[int, str, list]] = {}
     work = tmp_path_factory.mktemp("out")
     for case in CASES["cases"]:
         for fmt in formats_available():
+            if fmt == "pdf" and missing_fonts(case):
+                continue
             status, data = compile_case(project, case, fmt, CASES["defaultNodes"])
-            text = output_text(fmt, data, work) if status == 200 else data.decode("utf-8", "replace")
-            cache[(case["id"], fmt)] = (status, text)
+            if status == 200:
+                text = output_text(fmt, data, work)
+                structure = structure_checks(case, fmt, data, work)
+            else:
+                text, structure = data.decode("utf-8", "replace"), []
+            cache[(case["id"], fmt)] = (status, text, structure)
     return cache
 
 
@@ -52,7 +59,9 @@ def _params():
 def test_template_case(case, fmt, outputs, request):
     if fmt not in formats_available():
         pytest.skip(f"{fmt} needs pandoc" + (", a PDF engine and pdftotext" if fmt == "pdf" else ""))
-    status, text = outputs[(case["id"], fmt)]
+    if fmt == "pdf" and missing_fonts(case):
+        pytest.skip(f"PDF needs these fonts installed: {', '.join(missing_fonts(case))}")
+    status, text, structure = outputs[(case["id"], fmt)]
     known = {chk: issue for (cid, chk), issue in KNOWN_FAILURES.items() if cid == case["id"]}
     if case.get("expectStatus"):
         assert status == case["expectStatus"], f"expected HTTP {case['expectStatus']}, got {status}: {text[:300]}"
@@ -64,7 +73,7 @@ def test_template_case(case, fmt, outputs, request):
         pytest.fail(f"compile returned {status}: {text[:500]}")
     failures = []
     unexpected_passes = []
-    for check, ok, detail in run_checks(case, fmt, text):
+    for check, ok, detail in run_checks(case, fmt, text) + structure:
         if check in known:
             if ok:
                 unexpected_passes.append(f"{check} now passes; remove it from KNOWN_FAILURES ({known[check]})")
@@ -80,7 +89,7 @@ def test_template_case(case, fmt, outputs, request):
 ])
 def test_known_failures_still_fail_in_markdown(case, check, issue, outputs):
     """Each KNOWN_FAILURES entry is a real, still-open bug (checked on Markdown output)."""
-    status, text = outputs[(case, "markdown")]
+    status, text, _ = outputs[(case, "markdown")]
     if check == "compile":
         assert status != 200, f"{issue} looks fixed: compile now succeeds"
         return

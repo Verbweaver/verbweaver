@@ -213,6 +213,90 @@ def run_checks(case: Dict[str, Any], fmt: str, text: str) -> List[Tuple[str, boo
     return results
 
 
+# ---------------------------------------------------------------------------------------------
+# Structure checks: what plain text can't show (embedded images, fonts)
+# ---------------------------------------------------------------------------------------------
+
+def installed_fonts() -> set:
+    try:
+        out = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True).stdout
+    except OSError:
+        return set()
+    return {name.strip() for line in out.splitlines() for name in line.split(",")}
+
+
+def _zip_text(data: bytes, suffixes: Tuple[str, ...]) -> Tuple[List[str], str]:
+    import io
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = z.namelist()
+        text = "".join(z.read(n).decode("utf-8", "replace") for n in names if n.endswith(suffixes))
+    return names, text
+
+
+def _pdf_tool(cmd: List[str], data: bytes, workdir: Path) -> str:
+    f = workdir / "structure.pdf"
+    f.write_bytes(data)
+    return subprocess.run([*cmd, str(f)], capture_output=True, text=True).stdout
+
+
+def _font_checks(font: str, fmt: str, data: bytes, workdir: Path) -> List[Tuple[str, bool, str]]:
+    if fmt == "html":
+        ok = re.search(rf"font-family:\s*(?:&#39;|'|\")?{re.escape(font)}", data.decode("utf-8", "replace")) is not None
+    elif fmt == "pdf":
+        # pdffonts lists PostScript names such as LiberationSerif-Regular
+        ok = font.replace(" ", "") in _pdf_tool(["pdffonts"], data, workdir).replace(" ", "")
+    else:
+        # Styling only: Pandoc also copies front matter such as mainfont into the document
+        # properties (docProps/custom.xml, meta.xml), which doesn't change how text looks
+        _, xml = _zip_text(data, ("styles.xml", "theme1.xml", "document.xml", "content.xml", ".css", ".xhtml"))
+        ok = font in xml
+    return [(f"font:{font}", ok, "" if ok else "not used")]
+
+
+def structure_checks(case: Dict[str, Any], fmt: str, data: bytes, workdir: Path) -> List[Tuple[str, bool, str]]:
+    """Checks a case's "structure" block on the raw output: "images" is the number of images that
+    must be embedded, "fonts" lists font names the output must use and "absentFonts" ones it must not.
+    Returns (check id, passed, detail)."""
+    spec = case.get("structure") or {}
+    results: List[Tuple[str, bool, str]] = []
+    images = spec.get("images")
+    if images:
+        if fmt == "markdown":
+            got = len(re.findall(r"!\[[^\]]*\]\(", data.decode("utf-8", "replace")))
+        elif fmt == "html":
+            html = data.decode("utf-8", "replace")
+            # Self-contained HTML embeds pictures as data: URIs
+            got = len(re.findall(r"<img\b[^>]*\bsrc=\"data:image/", html))
+        elif fmt == "pdf":
+            # Image rows only; soft masks (smask) belong to the image above them
+            listing = _pdf_tool(["pdfimages", "-list"], data, workdir)
+            got = sum(1 for line in listing.splitlines()[2:] if line.split()[2:3] == ["image"])
+        else:
+            names, _ = _zip_text(data, ())
+            media = {"docx": "word/media/", "odt": "Pictures/", "epub": "EPUB/media/"}[fmt]
+            got = sum(1 for n in names if n.startswith(media) and not n.endswith("/"))
+        # Office and EPUB files may store a repeated picture once, so they need only the distinct files
+        need = images if fmt in ("markdown", "html", "pdf") else spec.get("distinctImages", images)
+        results.append((f"images>={need}", got >= need, f"found {got}"))
+    if fmt == "markdown":
+        return results  # Markdown has no fonts; it keeps font attributes as written (test_compiler_fonts.py)
+    for font in spec.get("fonts", []):
+        results += _font_checks(font, fmt, data, workdir)
+    for font in spec.get("absentFonts", []):
+        used = [c for c, ok, _ in _font_checks(font, fmt, data, workdir) if ok]
+        results.append((f"no-font:{font}", not used, "" if not used else "still used"))
+    return results
+
+
+def missing_fonts(case: Dict[str, Any]) -> List[str]:
+    """Fonts a case needs that aren't installed; PDF export fails without them."""
+    need = case.get("requiresFonts") or []
+    have = installed_fonts() if need else set()
+    return [f for f in need if f not in have]
+
+
 def formats_available() -> List[str]:
     fmts = ["markdown"]
     if HAS_PANDOC:
@@ -261,7 +345,8 @@ def main() -> None:
                     row.append("unreadable")
                     details.append(f"{case['id']}/{fmt}: {e}")
                     continue
-                bad = [f"{c} ({d})" for c, ok, d in run_checks(case, fmt, text) if not ok]
+                checks = run_checks(case, fmt, text) + structure_checks(case, fmt, data, work)
+                bad = [f"{c} ({d})" for c, ok, d in checks if not ok]
                 row.append("ok" if not bad else f"{len(bad)} fail")
                 for b in bad:
                     details.append(f"{case['id']}/{fmt}: {b}")
@@ -309,7 +394,7 @@ def check_dir(out_dir: str) -> int:
                     known = case.get("known") or {}
                     try:
                         text = output_text(fmt, data, work)
-                        results = run_checks(case, fmt, text)
+                        results = run_checks(case, fmt, text) + structure_checks(case, fmt, data, work)
                         bad = [f"{c} ({d})" for c, ok, d in results if not ok and c not in known]
                         known_bad = sorted({known[c] for c, ok, _ in results if not ok and c in known})
                     except AssertionError as e:
