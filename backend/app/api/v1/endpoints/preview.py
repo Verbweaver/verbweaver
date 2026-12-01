@@ -6,7 +6,7 @@ from app.models import User
 from app.services.git_service import GitService
 from app.services.project_paths import PathOutsideProjectError, get_owned_project, is_desktop_user, resolve_in_project
 from typing import Dict, Any, Optional, List
-from app.services.template_service import PREVIEW_FILTER, _render_blocks, _resolve_dotted, _write_temp_file
+from app.services.template_service import PREVIEW_FILTER, TABS_FILTER, _render_blocks, tabs_css, _resolve_dotted, _write_temp_file
 from pydantic import BaseModel
 import yaml
 
@@ -203,6 +203,9 @@ async def preview_markdown(
         # Show `::: hidden` notes dimmed (#156) and make tables foldable (#187)
         preview_filter_path = _write_temp_file(PREVIEW_FILTER, '.lua')
         cmd.append(f"--lua-filter={preview_filter_path}")
+        # Tabbed tables (#188), after the filter above so their tables still fold
+        tabs_filter_path = _write_temp_file(TABS_FILTER, '.lua')
+        cmd.append(f"--lua-filter={tabs_filter_path}")
 
         # Create temporary markdown file
         with tempfile.NamedTemporaryFile(mode='w', suffix='.md', 
@@ -243,8 +246,9 @@ async def preview_markdown(
             # Clean up temporary file
             if 'temp_file_path' in locals() and os.path.exists(temp_file_path):
                 os.unlink(temp_file_path)
-            if os.path.exists(preview_filter_path):
-                os.unlink(preview_filter_path)
+            for path in (preview_filter_path, tabs_filter_path):
+                if os.path.exists(path):
+                    os.unlink(path)
         
         # Extract just the body content, removing Pandoc's CSS
         import re
@@ -327,6 +331,7 @@ async def preview_markdown(
         .markdown-preview details.vw-table > table {{
             margin-top: 0;
         }}
+{tabs_css('.markdown-preview ')}
         .markdown-preview img {{
             max-width: 100%;
             height: auto;

@@ -132,6 +132,90 @@ function Table(el)
 end
 """
 
+# Tabbed tables (#188), for the Editor's preview and every Compiler format. A
+# `::: tabs` block (or Quarto's `::: {.panel-tabset}`) holds one tab per heading,
+# at the level of its first heading; anything before that heading stays above
+# the tabs. In HTML the tabs are radio buttons switched by TABS_CSS alone, since
+# the preview strips scripts. Other formats show each tab in turn under its
+# title in bold, so the titles stay out of the table of contents.
+TABS_FILTER = r"""
+local count = 0
+
+local function escape_html(s)
+  return (s:gsub('&', '&amp;'):gsub('<', '&lt;'):gsub('>', '&gt;'):gsub('"', '&quot;'))
+end
+
+function Div(el)
+  if not (el.classes:includes('tabs') or el.classes:includes('panel-tabset')) then return nil end
+  local level
+  for _, b in ipairs(el.content) do
+    if b.t == 'Header' then level = b.level; break end
+  end
+  if not level then return nil end
+
+  local out, tabs = pandoc.List(), {}
+  for _, b in ipairs(el.content) do
+    if b.t == 'Header' and b.level == level then
+      tabs[#tabs + 1] = { title = b.content, content = pandoc.List() }
+    elseif #tabs == 0 then
+      out:insert(b)
+    else
+      tabs[#tabs].content:insert(b)
+    end
+  end
+
+  if FORMAT:match('^html') then
+    count = count + 1
+    local name = 'vw-tabs-' .. count
+    local head = { '<div class="vw-tabs">' }
+    for i, tab in ipairs(tabs) do
+      local id = name .. '-' .. i
+      head[#head + 1] = '<input type="radio" class="vw-tab-radio" name="' .. name .. '" id="' .. id .. '"'
+        .. (i == 1 and ' checked' or '') .. '><label for="' .. id .. '">'
+        .. escape_html(pandoc.utils.stringify(tab.title)) .. '</label>'
+    end
+    out:insert(pandoc.RawBlock('html', table.concat(head)))
+    for _, tab in ipairs(tabs) do
+      out:insert(pandoc.RawBlock('html', '<div class="vw-tab-panel">'))
+      out:extend(tab.content)
+      out:insert(pandoc.RawBlock('html', '</div>'))
+    end
+    out:insert(pandoc.RawBlock('html', '</div>'))
+  else
+    for _, tab in ipairs(tabs) do
+      out:insert(pandoc.Para({ pandoc.Strong(tab.title) }))
+      out:extend(tab.content)
+    end
+  end
+  return out
+end
+"""
+
+# Most tabs a tab block can switch between; later tabs' contents never show
+TABS_MAX = 30
+
+
+def tabs_css(scope: str = '') -> str:
+    """CSS that switches TABS_FILTER's tabs, optionally scoped (e.g. '.markdown-preview ')."""
+    s = f'{scope}.vw-tabs'
+    rules = [
+        f'{s} {{ display: flex; flex-wrap: wrap; margin: 1em 0; }}',
+        f'{s} > input.vw-tab-radio {{ position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }}',
+        f'{s} > label {{ cursor: pointer; user-select: none; padding: 0.35em 0.9em; margin-right: 2px;'
+        ' font-size: 0.9em; font-weight: 600; opacity: 0.65; border: 1px solid rgba(127, 127, 127, 0.3);'
+        ' border-bottom: none; border-radius: 4px 4px 0 0; }',
+        f'{s} > input.vw-tab-radio:checked + label {{ opacity: 1; background-color: rgba(127, 127, 127, 0.12); }}',
+        f'{s} > input.vw-tab-radio:focus-visible + label {{ outline: 2px solid currentColor; outline-offset: 1px; }}',
+        f'{s} > .vw-tab-panel {{ display: none; flex-basis: 100%; min-width: 0;'
+        ' border-top: 1px solid rgba(127, 127, 127, 0.3); padding-top: 0.5em; }',
+    ]
+    shown = ', '.join(
+        f'{s} > input.vw-tab-radio:nth-of-type({k}):checked ~ .vw-tab-panel:nth-of-type({k})'
+        for k in range(1, TABS_MAX + 1)
+    )
+    rules.append(f'{shown} {{ display: block; }}')
+    return '\n'.join(rules)
+
 
 # Compiler layout options (#143), mapped to Pandoc variables. Only these allow-listed
 # values are passed on, so nothing the user types reaches the Pandoc command line.
@@ -1117,6 +1201,10 @@ class TemplateService:
                 hidden_filter_path = _write_temp_file(HIDDEN_TEXT_FILTER, '.lua')
                 support_files.append(hidden_filter_path)
                 cmd.append(f'--lua-filter={hidden_filter_path}')
+                # Tabbed tables (#188): clickable in HTML, one after another elsewhere
+                tabs_filter_path = _write_temp_file(TABS_FILTER, '.lua')
+                support_files.append(tabs_filter_path)
+                cmd.append(f'--lua-filter={tabs_filter_path}')
                 # Ensure resources (images) resolve relative to project root
                 try:
                     if os.path.isdir(self.project_path):
@@ -1199,6 +1287,9 @@ class TemplateService:
                         cmd.extend(['--pdf-engine=xelatex'])
                 elif output_format == 'html':
                     cmd.extend(['--standalone', '--self-contained', '--mathml'])
+                    tabs_css_path = _write_temp_file(f'<style>\n{tabs_css()}\n</style>\n', '.html')
+                    support_files.append(tabs_css_path)
+                    cmd.append(f'--include-in-header={tabs_css_path}')
                 elif output_format == 'docx':
                     # Basic DOCX export without reference template
                     pass

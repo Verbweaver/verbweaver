@@ -90,6 +90,7 @@ export const STORAGE_KEYS = {
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
   EDITOR_DETAILS_EXPANDED: 'verbweaver_editor_details_expanded',
   PREVIEW_COLLAPSED_TABLES: 'verbweaver_preview_collapsed_tables',
+  PREVIEW_SELECTED_TABS: 'verbweaver_preview_selected_tabs',
   GRAPH_HIDE_UPLOADS: 'verbweaver_graph_hide_uploads',
   GRAPH_RIGID_MODE: 'verbweaver_graph_rigid_mode',
   GRAPH_HIDE_COMPLETED_TASKS: 'verbweaver_graph_hide_completed_tasks',

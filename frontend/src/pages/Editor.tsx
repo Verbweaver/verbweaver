@@ -47,6 +47,30 @@ const useCollapsedTables = create<CollapsedTablesState>()(
   )
 )
 
+// Which tab each tab block on a page shows in the preview (#188): page key -> block position ->
+// tab position. Only blocks showing a tab other than the first are kept.
+interface SelectedTabsState {
+  selected: Record<string, Record<string, number>>
+  setSelected: (pageKey: string, block: number, tab: number) => void
+}
+const useSelectedTabs = create<SelectedTabsState>()(
+  persist(
+    (set) => ({
+      selected: {},
+      setSelected: (pageKey, block, tab) => set((s) => {
+        const page = { ...(s.selected[pageKey] || {}) }
+        if (tab > 0) page[block] = tab
+        else delete page[block]
+        const next = { ...s.selected }
+        if (Object.keys(page).length) next[pageKey] = page
+        else delete next[pageKey]
+        return { selected: next }
+      }),
+    }),
+    { name: STORAGE_KEYS.PREVIEW_SELECTED_TABS }
+  )
+)
+
 const NOT_A_NODE_TITLE = 'This file is not a node.'
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
@@ -999,6 +1023,33 @@ function EditorView() {
     // `toggle` doesn't bubble, so listen in the capture phase
     root.addEventListener('toggle', onToggle, true)
     return () => root.removeEventListener('toggle', onToggle, true)
+  }, [isPreview, previewHtml, tablesPageKey])
+
+  // Tabbed tables (#188): the preview is rebuilt on every edit, which would jump each tab block
+  // back to its first tab, so reopen the tab this page last showed and remember new choices.
+  useLayoutEffect(() => {
+    const root = previewRef.current
+    if (!isPreview || !root || !tablesPageKey || previewHtmlForRef.current !== tablesPageKey) return
+    const blocks = () => Array.from(root.querySelectorAll<HTMLElement>('div.vw-tabs'))
+    const radios = (block: HTMLElement) =>
+      Array.from(block.children).filter((c): c is HTMLInputElement => c instanceof HTMLInputElement && c.classList.contains('vw-tab-radio'))
+    const saved = useSelectedTabs.getState().selected[tablesPageKey] || {}
+    blocks().forEach((block, b) => {
+      const tab = radios(block)[saved[b] ?? 0]
+      if (tab) tab.checked = true
+    })
+    const onChange = (e: Event) => {
+      const input = e.target
+      if (!(input instanceof HTMLInputElement) || !input.classList.contains('vw-tab-radio') || !input.checked) return
+      const block = input.parentElement
+      if (!block) return
+      const b = blocks().indexOf(block)
+      const t = radios(block).indexOf(input)
+      if (b < 0 || t < 0) return
+      useSelectedTabs.getState().setSelected(tablesPageKey, b, t)
+    }
+    root.addEventListener('change', onChange)
+    return () => root.removeEventListener('change', onChange)
   }, [isPreview, previewHtml, tablesPageKey])
 
   // Handle keyboard shortcuts
