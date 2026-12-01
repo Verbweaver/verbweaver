@@ -23,7 +23,7 @@ Above the page:
 
 - **Create link** (**Ctrl+Shift+L**): connect this page to another one. Links show up in the [Graph](graph-view.md) and in the list below the page. **Remove link(s)** takes them away.
 - **See Task**: open this page's task details. **Task On / Task Off** chooses whether the page appears in [Tasks](tasks.md).
-- **Toggle preview** (the eye icon, or **Ctrl+P**): see the page formatted, as it will look when exported. **Hide Metadata** hides the details block at the top.
+- **Toggle preview** (the eye icon, or **Ctrl+P**): see the page formatted, as it will look when exported. **Hide Metadata** hides the details block at the top. To fold a large table away, click the line above it (for example **Table (12 rows)**); click again to open it. Verbweaver remembers which tables you folded on each page. Exported documents always show every table in full. Tables written as HTML can't be folded.
 - **Attach files**: add files, such as images, to this page.
 - **Insert image**: pick one or more pictures to put in the page where your cursor is. See [Images](#images).
 - **Save** (**Ctrl+S**).
