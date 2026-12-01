@@ -40,6 +40,8 @@ class FileCreate(BaseModel):
 class FileUpdate(BaseModel):
     content: Optional[str] = None
     metadata: Optional[dict] = None
+    # When true, `content` is the whole file (front matter included) and is written as-is.
+    raw: bool = False
 
 
 class FileContent(BaseModel):
@@ -60,14 +62,36 @@ class DirectoryContent(BaseModel):
 async def read_file(
     project_id: str,
     file_path: str,
+    raw: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Read a file's content."""
+    """Read a file's content.
+
+    With `raw=true` the whole file text is returned, front matter included, so the
+    Editor can show and edit the details block like the desktop app does.
+    """
     project = await get_owned_project(db, project_id, current_user)
     
     # Read file using NodeService
     node_service = NodeService(project)
+    if raw:
+        try:
+            text = await node_service.read_raw(file_path)
+        except PathOutsideProjectError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is not text")
+        return FileContent(
+            path=file_path,
+            name=os.path.basename(file_path),
+            content=text,
+            metadata={},
+            is_directory=False,
+            is_markdown=file_path.lower().endswith('.md'),
+        )
     try:
         node = await node_service.read_node(file_path)
         if not node:
@@ -127,6 +151,23 @@ async def write_file(
     
     # Update file using NodeService
     node_service = NodeService(project)
+    if file_update.raw:
+        if file_update.content is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="content is required")
+        try:
+            await node_service.write_raw(file_path, file_update.content)
+        except PathOutsideProjectError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+        return FileContent(
+            path=file_path,
+            name=os.path.basename(file_path),
+            content=file_update.content,
+            metadata={},
+            is_directory=False,
+            is_markdown=file_path.lower().endswith('.md'),
+        )
     try:
         updated_node = await node_service.update_node(
             path=file_path,

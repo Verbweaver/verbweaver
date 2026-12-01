@@ -60,19 +60,27 @@ export const editorApi = {
     return response.data.tree || []
   },
 
-  getFile: async (projectId: string, path: string): Promise<{ path: string; name: string; content: string; metadata?: any }> => {
+  /**
+   * Read a file. By default a page's details block is split off into `metadata`;
+   * with `raw` the whole text comes back as `content`, details included (the Editor uses this).
+   */
+  getFile: async (projectId: string, path: string, options?: { raw?: boolean }): Promise<{ path: string; name: string; content: string; metadata?: any }> => {
     const normalize = (p: string) => p.replace(/\\/g, '/');
     const encodePath = (p: string) => normalize(p).split('/').map(seg => encodeURIComponent(seg)).join('/');
-    const response = await apiClient.get(`/editor/${projectId}/files/${encodePath(path)}`)
+    const response = await apiClient.get(`/editor/${projectId}/files/${encodePath(path)}`, {
+      params: options?.raw ? { raw: true } : undefined,
+    })
     return response.data
   },
 
-  writeFile: async (projectId: string, path: string, content: string, metadata?: any): Promise<any> => {
+  /** Save a file. With `raw`, `content` is the whole text (details included) and is written as-is. */
+  writeFile: async (projectId: string, path: string, content: string, metadata?: any, options?: { raw?: boolean }): Promise<any> => {
     const normalize = (p: string) => p.replace(/\\/g, '/');
     const encodePath = (p: string) => normalize(p).split('/').map(seg => encodeURIComponent(seg)).join('/');
     const response = await apiClient.put(`/editor/${projectId}/files/${encodePath(path)}`, {
       content,
       metadata,
+      ...(options?.raw ? { raw: true } : {}),
     })
     return response.data
   },

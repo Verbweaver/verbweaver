@@ -8,6 +8,7 @@ import { useEditorStore } from '../store/editorStore'
 import { useThemeStore } from '../store/themeStore'
 import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabStore'
 import EditorSidebar from '../components/editor/EditorSidebar'
+import PageDetailsPanel from '../components/editor/PageDetailsPanel'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
 import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
@@ -155,6 +156,11 @@ function EditorView() {
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()
+  // Every page's details, for name suggestions in the Details bar (#177)
+  const otherPageDetails = useMemo(
+    () => Array.from(allNodes?.values?.() || []).map((n) => n?.metadata as Record<string, unknown> | undefined),
+    [allNodes]
+  )
   useEffect(() => {
     const ensureNodes = async () => {
       try {
@@ -265,7 +271,7 @@ function EditorView() {
         }
       } else if (!isElectron() && currentProject && resolvedNodePath) {
         try {
-          const file = await editorApi.getFile(currentProject.id, resolvedNodePath)
+          const file = await editorApi.getFile(currentProject.id, resolvedNodePath, { raw: true })
           if (file?.content !== undefined) {
             setContent(file.content)
             setIsModified(false)
@@ -444,7 +450,7 @@ function EditorView() {
         if (isElectron() && window.electronAPI) {
           latest = await window.electronAPI.readFile(key)
         } else if (currentProject) {
-          latest = (await editorApi.getFile(currentProject.id, key))?.content
+          latest = (await editorApi.getFile(currentProject.id, key, { raw: true }))?.content
         }
       } catch {
         return // deleted or unreadable: keep what is on screen
@@ -812,7 +818,7 @@ function EditorView() {
         if (isElectron() && absPath && window.electronAPI) {
           originalContent = await window.electronAPI.readFile(absPath)
         } else if (!isElectron() && currentProject) {
-          const file = await editorApi.getFile(currentProject.id, projectRel)
+          const file = await editorApi.getFile(currentProject.id, projectRel, { raw: true })
           originalContent = file.content
         }
       } catch {}
@@ -843,7 +849,8 @@ function EditorView() {
         try { await window.electronAPI.createDirectory(parentDir) } catch {}
         await window.electronAPI.writeFile(newAbs, updatedContent)
       } else if (!isElectron() && currentProject) {
-        await editorApi.createFile(currentProject.id, newProjectRel, updatedContent)
+        // Raw: updatedContent already holds the details block, like the desktop copy
+        await editorApi.createFile(currentProject.id, newProjectRel, updatedContent, { raw: true })
       }
 
       // Refresh nodes and file tree, open new file
@@ -919,7 +926,8 @@ function EditorView() {
       const filename = localFileName || currentFile?.name || ''
       if (!filename.endsWith('.md')) return
              try {
-         const source = hideMetadata ? (content || '').replace(FRONTMATTER_RE, '') : content
+         // Always send the details block: the server fills in $field$ from it and leaves it out of the page (#177)
+         const source = content || ''
          // Compute project-relative file path for resource resolution
          let projectRel: string | undefined
          if (isElectron() && localFilePath && currentProjectPath) {
@@ -937,7 +945,7 @@ function EditorView() {
     }
     const id = setTimeout(fetchPreview, 400)
     return () => clearTimeout(id)
-  }, [isPreview, content, localFileName, currentFile, hideMetadata])
+  }, [isPreview, content, localFileName, currentFile])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -1034,6 +1042,7 @@ function EditorView() {
   }
 
   const displayFileName = isElectron() ? localFileName : currentFile?.name
+  const isMarkdownPage = (localFileName || currentFile?.name || '').toLowerCase().endsWith('.md')
 
   const handleRequestDelete = () => {
     setConfirmState({ open: true })
@@ -1385,6 +1394,11 @@ function EditorView() {
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
         
         <Panel defaultSize={80}>
+          <div className="h-full flex flex-col">
+          {isMarkdownPage && (
+            <PageDetailsPanel content={content} onChange={handleEditorChange} otherPages={otherPageDetails} />
+          )}
+          <div className="flex-1 min-h-0">
           {isPreview ? (
             <div
               className="h-full w-full overflow-auto bg-background p-4"
@@ -1689,6 +1703,8 @@ function EditorView() {
               }}
             />
           )}
+          </div>
+          </div>
         </Panel>
       </PanelGroup>
       {/* Linked nodes list */}
