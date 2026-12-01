@@ -101,6 +101,42 @@ test.describe('Tabs', () => {
     expect(await scrollTop()).toBe(0);
   });
 
+  test('the Help sidebar lists sub-headings under each section (#191)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await openProject(win, projectPath);
+    await openNav(win, 'Help');
+    await win.getByRole('button', { name: 'Graph View', exact: true }).click();
+    await expect(win.locator('#help-doc-container h1').first()).toHaveText('Graph View');
+    const sections = win.getByRole('navigation', { name: 'Sections of Graph View' });
+
+    // Sub-headings start hidden behind a toggle
+    const toggle = sections.getByRole('button', { name: 'Show sub-sections of Mind Map' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sections.getByRole('button', { name: 'Moving around', exact: true })).toHaveCount(0);
+
+    // Opening one shows its sub-headings, and clicking one goes to it
+    await toggle.click();
+    const subs = sections.getByRole('group', { name: 'Sub-sections of Mind Map' });
+    await subs.getByRole('button', { name: 'Moving around', exact: true }).click();
+    const container = win.locator('#help-doc-container');
+    await expect.poll(() => container.evaluate((el) => {
+      const h = el.querySelector('#moving-around');
+      return h ? Math.abs(h.getBoundingClientRect().top - el.getBoundingClientRect().top) : Infinity;
+    })).toBeLessThan(80);
+
+    // It can be closed again
+    await sections.getByRole('button', { name: 'Hide sub-sections of Mind Map' }).click();
+    await expect(subs).toHaveCount(0);
+
+    // A heading inside a code block isn't listed (Editor's tabbed-tables example)
+    await win.getByRole('button', { name: 'Editor', exact: true }).first().click();
+    const editorSections = win.getByRole('navigation', { name: 'Sections of Editor' });
+    await editorSections.getByRole('button', { name: 'Show sub-sections of Formatting your writing' }).click();
+    const formatting = editorSections.getByRole('group', { name: 'Sub-sections of Formatting your writing' });
+    await expect(formatting.getByRole('button', { name: 'Hidden notes', exact: true })).toBeVisible();
+    await expect(editorSections.getByRole('button', { name: 'Characters', exact: true })).toHaveCount(0);
+  });
+
   test('an Editor tab with no file can be switched to (#164)', async ({ tabs }) => {
     const { win, projectPath } = tabs;
     // Opening a project seeds README.md, so remove it afterwards
