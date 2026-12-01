@@ -1597,23 +1597,68 @@ function EditorView() {
                   ev.stopPropagation()
                   void insertImagesRef.current(files.map(f => renamePastedImage(f)))
                 }
+                // Drop is caught on window too: a real drop from the file manager lands on Monaco's inner
+                // elements, and on Linux it can carry only file:// links instead of files
+                const container: HTMLElement | null = editorInstance.getContainerDomNode?.() || dom
+                const overEditor = (ev: DragEvent) => {
+                  if (!container) return false
+                  const r = container.getBoundingClientRect()
+                  return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom
+                }
+                const droppedImagePaths = (dt: DataTransfer | null) => {
+                  const list = (dt?.getData('text/uri-list') || '').split(/\r?\n/)
+                  return list
+                    .map(u => u.trim())
+                    .filter(u => u.toLowerCase().startsWith('file://'))
+                    .map(u => { try { return decodeURIComponent(new URL(u).pathname) } catch { return '' } })
+                    .map(p => (/^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p)) // file:///C:/x on Windows
+                    .filter(p => p && isImageFile(new File([], p.split('/').pop() || '')))
+                }
                 const onDragOver = (ev: DragEvent) => {
-                  if (Array.from(ev.dataTransfer?.types || []).includes('Files')) {
+                  if (!overEditor(ev)) return
+                  const types = Array.from(ev.dataTransfer?.types || [])
+                  if (types.includes('Files') || types.includes('text/uri-list')) {
                     ev.preventDefault()
                     if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
                   }
                 }
                 const onDrop = (ev: DragEvent) => {
+                  if (!overEditor(ev)) return
+                  const target = editorInstance.getTargetAtClientPoint?.(ev.clientX, ev.clientY)
+                  const at = target?.position || null
                   const files = imagesIn(ev.dataTransfer?.files)
-                  if (files.length === 0) return
+                  if (files.length > 0) {
+                    ev.preventDefault()
+                    ev.stopPropagation()
+                    void insertImagesRef.current(files, at)
+                    return
+                  }
+                  // Desktop: read file:// links ourselves
+                  const paths = isElectron() && window.electronAPI?.readFileBinary ? droppedImagePaths(ev.dataTransfer) : []
+                  if (paths.length === 0) {
+                    console.warn('[editor] drop had no image files', Array.from(ev.dataTransfer?.types || []), ev.dataTransfer?.files?.length ?? 0)
+                    return
+                  }
                   ev.preventDefault()
                   ev.stopPropagation()
-                  const target = editorInstance.getTargetAtClientPoint?.(ev.clientX, ev.clientY)
-                  void insertImagesRef.current(files, target?.position || null)
+                  void (async () => {
+                    const read: File[] = []
+                    for (const p of paths) {
+                      try {
+                        const bytes = await window.electronAPI!.readFileBinary(p)
+                        const name = p.split('/').pop() || 'image'
+                        read.push(new File([bytes as BlobPart], name, { type: mimeForPath(name) }))
+                      } catch (err) {
+                        console.error('Could not read dropped file', p, err)
+                      }
+                    }
+                    if (read.length === 0) { toast.error("Couldn't read the dropped image"); return }
+                    await insertImagesRef.current(read, at)
+                  })()
                 }
                 window.addEventListener('paste', onPaste, true)
-                dom?.addEventListener('dragover', onDragOver, true)
-                dom?.addEventListener('drop', onDrop, true)
+                window.addEventListener('dragover', onDragOver, true)
+                window.addEventListener('drop', onDrop, true)
 
                 // Thumbnails under image lines
                 const disposeThumbs = attachImageThumbnails(editorInstance, {
@@ -1633,8 +1678,8 @@ function EditorView() {
                 // Clean up
                 editorInstance.onDidDispose(() => {
                   try { window.removeEventListener('paste', onPaste, true) } catch { /* editor gone */ }
-                  try { dom?.removeEventListener('dragover', onDragOver, true) } catch { /* editor gone */ }
-                  try { dom?.removeEventListener('drop', onDrop, true) } catch { /* editor gone */ }
+                  try { window.removeEventListener('dragover', onDragOver, true) } catch { /* editor gone */ }
+                  try { window.removeEventListener('drop', onDrop, true) } catch { /* editor gone */ }
                   try { disposeThumbs() } catch { /* editor gone */ }
                   try { editorInstance.deltaDecorations(decorationIdsRef.current, []) } catch {}
                   try { linkMouseHandlerRef.current?.dispose?.() } catch {}
