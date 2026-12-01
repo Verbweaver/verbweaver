@@ -110,7 +110,10 @@ def test_pdf_export_includes_inline_code_wrap_filter(tmp_path, monkeypatch):
 def test_non_pdf_exports_do_not_get_latex_header(tmp_path, monkeypatch, fmt):
     fake = FakeRun()
     _convert(tmp_path, monkeypatch, fmt, fake)
-    assert _header_arg(fake.pandoc_cmds[0]) is None
+    # HTML gets a header too, but only the tab CSS (#188)
+    assert not any("fvextra" in h for h in fake.header_contents)
+    if fmt != "html":
+        assert _header_arg(fake.pandoc_cmds[0]) is None
     assert PDF_INLINE_CODE_WRAP_FILTER not in fake.filter_contents
 
 

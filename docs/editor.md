@@ -106,6 +106,30 @@ Remember to check this date with the archive.
 
 You still see hidden notes in the Editor. In the preview they're faded and labelled **Hidden from compiled documents**. The Compiler leaves them out of every export format.
 
+### Tabbed tables
+
+To show several tables in the space of one, put them in tabs. Start with a `::: tabs` line, give each tab a heading, and end with a `:::` line:
+
+```markdown
+::: tabs
+## Characters
+
+| Name | Role |
+|------|------|
+| Ada  | Hero |
+
+## Places
+
+| Place   | Region |
+|---------|--------|
+| Harbour | Coast  |
+:::
+```
+
+Each heading becomes a tab, and each tab can hold its own table, text or pictures. Click a tab in the preview to switch to it. Verbweaver remembers which tab you last opened on each page.
+
+Tabs also work in HTML exports. Other formats, like PDF or Word, show each tab's contents one after another, with the tab's name in bold above them.
+
 ## Linking to other pages
 
 The easiest way to connect pages is **Create link**. You can also write a link in the text:
