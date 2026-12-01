@@ -37,7 +37,7 @@ If you have unsaved changes, save them before you add or remove links or attachm
 
 ## Links and attachments
 
-Below the page are two lists you can open and close: **Links** shows the pages this one is linked to, and **Attachments** shows the files attached to it. The lists stay visible when **Hide Metadata** is on.
+Above the page is **Details**, where you can add your own details without editing the block at the top (see [Your own details](#your-own-details)). Below the page are two lists you can open and close: **Links** shows the pages this one is linked to, and **Attachments** shows the files attached to it. The lists stay visible when **Hide Metadata** is on.
 
 When you attach a file that's already in the project's `uploads` folder, Verbweaver uses that file instead of making a copy.
 
@@ -183,9 +183,18 @@ Keep the `id` line as it is; Verbweaver uses it to keep links working when pages
 
 ### Your own details
 
-Any line you add, such as `chapter: 1` or `tension: 7`, becomes a value other parts of Verbweaver can use:
+You can give a page your own details, such as a chapter number or how tense a scene is. Open **Details** above the page text to see them:
 
-- The [Graph](graph-view.md) can group pages by it, and the [Progression](graph-view.md#progression) chart can plot it across your pages.
+- **Add**: type a name (for example `chapter`) and a value (for example `1`), then click **Add**. As you type a name, Verbweaver suggests names you've already used on other pages, so `chapter` doesn't become `Chapter` on some.
+- **Change** a value or a name by typing over it. A name changes when you click away or press **Enter**.
+- **Remove** a detail with the **×** next to it.
+
+Whole numbers, decimals and `true` / `false` are saved as numbers and yes/no values, so the Progression chart can plot them. Anything else is saved as text. Lists, such as `tags`, are edited in the text. Details that Verbweaver manages itself, such as `id`, `links` and `task`, aren't shown here. Changes count as unsaved edits until you save the page.
+
+Your details can be used in several places:
+
+- Write `$chapter$` anywhere in the page and the preview shows its value. `$if(chapter)$...$endif$` shows the text in between only when the page has that detail.
+- The [Progression](graph-view.md#progression) chart can plot a detail across your pages.
 - [Compiler templates](compiler-template-system.md#making-node-data-available-to-templates) can print it in an exported document, for example `$nodes.metadata.chapter$`.
 
-Write one detail per line as `name: value`. Use the same name on every page, so `chapter` isn't `Chapter` on some.
+You can also type details straight into the block at the top of the page, one per line as `name: value`.

@@ -13,7 +13,66 @@ import yaml
 router = APIRouter()
 
 import subprocess, tempfile, os
+import datetime as _dt
+import re as _fm_re
 from urllib.parse import quote as _quote, unquote as _unquote
+
+# Leading details block (front matter): optional BOM and blank lines, LF or CRLF.
+_FRONTMATTER_RE = _fm_re.compile(r'^\ufeff?(?:[ \t]*\r?\n)*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)', _fm_re.DOTALL)
+_IF_RE = _fm_re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", _fm_re.DOTALL)
+
+
+def _preview_value(v: Any) -> Optional[str]:
+    """Text shown for a details field in Preview, or None if it can't be shown inline."""
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (int, float, str)):
+        return str(v)
+    if isinstance(v, (_dt.date, _dt.datetime)):
+        return v.isoformat()
+    return None
+
+
+def fill_frontmatter_variables(md: str) -> str:
+    """Replace `$key$` and `$if(key)$...$endif$` in the body with the page's own details.
+
+    Every top-level field with a simple value (text, number, true/false, date) is used.
+    Lists and nested fields are skipped. Unknown `$x$` is left alone, so maths still works,
+    and `$nodes.x$` (Compiler syntax) is never touched.
+    """
+    if not md:
+        return md
+    m = _FRONTMATTER_RE.match(md)
+    if not m:
+        return md
+    try:
+        data = yaml.safe_load(m.group(1)) or {}
+    except Exception:
+        return md
+    if not isinstance(data, dict):
+        return md
+    vars_map: Dict[str, str] = {}
+    for k, v in data.items():
+        text = _preview_value(v)
+        if text is not None:
+            vars_map[str(k)] = text
+    if not vars_map:
+        return md
+
+    head, body = md[:m.end()], md[m.end():]
+
+    def _if_repl(mm: Any) -> str:
+        expr = (mm.group(1) or '').strip()
+        if expr.startswith('nodes.'):
+            return mm.group(0)
+        val = data.get(expr)
+        return mm.group(2) if val else ''
+
+    body = _IF_RE.sub(_if_repl, body)
+    for key, value in vars_map.items():
+        pat = _fm_re.compile(rf"(?<![A-Za-z0-9_\.])\${_fm_re.escape(key)}\$")
+        body = pat.sub(lambda _m, _v=value: _v, body)
+    return head + body
 
 class PreviewRequest(BaseModel):
     markdown_text: str
@@ -135,50 +194,10 @@ async def preview_markdown(
         incoming_text = request.markdown_text or ""
         normalized_markdown = _rewrite_img_paths(incoming_text)
 
-        # Simple variable preprocessing so $title$ (and friends) work in Preview
-        # Extract frontmatter from the provided markdown_text itself
-        def _extract_frontmatter(md: str) -> Dict[str, Any]:
-            try:
-                if md is None:
-                    return {}
-                m = _re.match(r'^---\s*\n(.*?)\n---\s*\n', str(md), _re.DOTALL)
-                if not m:
-                    return {}
-                data = yaml.safe_load(m.group(1)) or {}
-                return data if isinstance(data, dict) else {}
-            except Exception:
-                return {}
-
-        fm = _extract_frontmatter(normalized_markdown)
-        vars_map: Dict[str, Any] = {}
-        for k in ('title', 'author', 'date'):
-            v = fm.get(k)
-            if isinstance(v, (str, int, float, bool)):
-                vars_map[k] = v
-
-        # Replace $var$ when standalone (avoid nodes-scoped syntax)
-        if vars_map:
-            for key, value in vars_map.items():
-                try:
-                    pat = _re.compile(rf"(?<![A-Za-z0-9_\.])\${_re.escape(str(key))}\$")
-                    normalized_markdown = pat.sub(str(value), normalized_markdown)
-                except Exception:
-                    normalized_markdown = normalized_markdown.replace(f'${key}$', str(value))
-
-            # Minimal support for $if(var)$...$endif$ used by templates
-            def _truthy(x: Any) -> bool:
-                return bool(x)
-            try:
-                if_pat = _re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", _re.DOTALL)
-                def _if_repl(m):
-                    expr = (m.group(1) or '').strip()
-                    if expr.startswith('nodes.'):
-                        return m.group(0)
-                    val = vars_map.get(expr)
-                    return m.group(2) if _truthy(val) else ''
-                normalized_markdown = if_pat.sub(_if_repl, normalized_markdown)
-            except Exception:
-                pass
+        # Fill in $field$ from the page's own details block (front matter) so
+        # writers see their values in Preview (#177). Only the body is changed;
+        # the details block itself is left as written.
+        normalized_markdown = fill_frontmatter_variables(normalized_markdown)
 
         # Show `::: hidden` notes dimmed instead of dropping them (#156)
         hidden_filter_path = _write_temp_file(HIDDEN_PREVIEW_FILTER, '.lua')

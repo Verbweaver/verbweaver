@@ -290,6 +290,33 @@ class NodeService:
         # Return updated node
         return await self.read_node(path)
     
+    async def read_raw(self, path: str) -> str:
+        """Return a file's text exactly as stored, front matter included."""
+        full_path = self._abs(path)
+        if not os.path.isfile(full_path):
+            raise FileNotFoundError(f"File not found: {path}")
+        # newline='' keeps CRLF line endings as they are on disk
+        async with aiofiles.open(full_path, 'r', encoding='utf-8', newline='') as f:
+            return await f.read()
+
+    async def write_raw(self, path: str, content: str) -> None:
+        """Replace a file's text verbatim (no front matter merge) and commit it.
+
+        Written to a temp file and renamed so a failed write never leaves a half-written page.
+        """
+        full_path = self._abs(path)
+        if not os.path.isfile(full_path):
+            raise FileNotFoundError(f"File not found: {path}")
+        tmp_path = f"{full_path}.{uuid.uuid4().hex}.tmp"
+        try:
+            async with aiofiles.open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                await f.write(content)
+            os.replace(tmp_path, full_path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        await self.git_service.add_and_commit([path], f"Updated file: {os.path.basename(path)}")
+
     async def delete_node(self, path: str) -> None:
         """Delete a node (file or directory)."""
         full_path = self._abs(path)
