@@ -38,3 +38,25 @@ def test_urls_and_missing_files_are_left_alone(tmp_path):
         "![x](missing.png)",
     ):
         assert agg._process_image_embeddings(text, "nodes/Story/Ch1.md", []) == text
+
+
+def test_paths_with_spaces(tmp_path):
+    """%20 escapes and <...> both find a picture whose name has a space (#182)."""
+    agg = _project(tmp_path)
+    (tmp_path / "nodes" / "Story" / "my map.png").write_bytes(b"png")
+    for text in ("![M](my%20map.png)", "![M](<my map.png>)"):
+        assert agg._process_image_embeddings(text, "nodes/Story/Ch1.md", []) == "![M](<nodes/Story/my map.png>)"
+
+
+def test_page_saved_with_byte_order_mark(tmp_path):
+    """A page saved with a BOM still has its details block read, not compiled as text (#182)."""
+    (tmp_path / "nodes").mkdir()
+    (tmp_path / "nodes" / "bom.md").write_bytes("﻿---\ntitle: Bom Title\n---\nBody text\n".encode("utf-8"))
+    (tmp_path / "templates" / "compiler" / "markdown").mkdir(parents=True)
+    (tmp_path / "templates" / "compiler" / "markdown" / "t.md").write_text(
+        "$for(nodes)$TITLE[$nodes.title$] $nodes.content$$endfor$\n", encoding="utf-8")
+    agg = ContentAggregator(str(tmp_path))
+    out = agg.aggregate_content(["nodes/bom.md"], {"format": "markdown", "includeMetadata": False}, "markdown/t.md")
+    assert "TITLE[Bom Title]" in out
+    assert "Body text" in out
+    assert "title: Bom Title" not in out

@@ -151,3 +151,16 @@ def test_no_front_matter_or_bad_yaml_is_unchanged():
 def test_crlf_and_bom():
     md = "\ufeff---\r\nchapter: 7\r\n---\r\nCh $chapter$\r\n"
     assert fill_frontmatter_variables(md).endswith("Ch 7\r\n")
+
+
+def test_if_else_and_nesting_match_the_compiler():
+    """Preview renders $else$, $ifnot$ and nested blocks like the Compiler does (#182)."""
+    md = "---\ntitle: T\ndraft: true\n---\n$if(draft)$Draft$else$Final$endif$ / $if(title)$A$if(draft)$B$endif$C$endif$\n"
+    assert _body(fill_frontmatter_variables(md)) == "Draft / ABC\n"
+    md = "---\ndraft: false\n---\n$if(draft)$Draft$else$Final$endif$ $ifnot(draft)$NOT$endif$\n"
+    assert _body(fill_frontmatter_variables(md)) == "Final NOT\n"
+
+
+def test_if_blocks_work_without_simple_fields():
+    md = "---\nmeta: {a: 1}\n---\n$if(meta.a)$Nested$endif$ $for(nodes)$X$endfor$\n"
+    assert _body(fill_frontmatter_variables(md)) == "Nested $for(nodes)$X$endfor$\n"

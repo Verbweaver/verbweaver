@@ -1084,6 +1084,11 @@ class TemplateService:
                     '-o', output_file,
                     '-f', 'markdown+tex_math_dollars+tex_math_single_backslash'
                 ]
+                if output_format == 'markdown':
+                    # Keep the text as typed: with Pandoc's `smart` extension a Markdown export
+                    # turned ’ into ' and — into --- (and straight quotes could change) (#182)
+                    cmd[-1] += '-smart'
+                    cmd.extend(['-t', 'markdown-smart'])
                 # Leave out `::: hidden` notes in every format (#156)
                 hidden_filter_path = _write_temp_file(HIDDEN_TEXT_FILTER, '.lua')
                 support_files.append(hidden_filter_path)

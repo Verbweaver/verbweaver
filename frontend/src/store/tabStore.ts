@@ -100,6 +100,19 @@ const normalizeEditorFilePath = (filePath: string) => {
   return isAbsolute ? filePath : `${projectPath}/${filePath}`
 }
 
+/**
+ * Compare form of a file path: on Windows the same file can arrive as C:\\p\\a.md, C:\\p/a.md or
+ * c:/p/a.md depending on where it was opened from, so tabs match on forward slashes and, for
+ * drive-letter paths, case-insensitively (#182).
+ */
+export const editorPathKey = (filePath: string) => {
+  const p = filePath.replace(/\\/g, '/')
+  return /^[A-Za-z]:\//.test(p) ? p.toLowerCase() : p
+}
+
+const isEditorTabFor = (tab: Tab, filePath: string) =>
+  tab.type === 'editor' && !!tab.metadata?.filePath && editorPathKey(tab.metadata.filePath) === editorPathKey(filePath)
+
 export const isEmptyEditorTab = (tab: Tab | null | undefined) => !!tab && tab.type === 'editor' && !tab.metadata?.filePath
 
 /** The path part of a tab URL, without any ?query or #hash. */
@@ -136,7 +149,7 @@ export const useTabStore = create<TabState>()((set, get) => ({
   openFileInTab: (rawFilePath, fileName) => {
     const filePath = normalizeEditorFilePath(rawFilePath)
     const { tabs, activeTabId } = get()
-    const existingTab = tabs.find(tab => tab.type === 'editor' && tab.metadata?.filePath === filePath)
+    const existingTab = tabs.find(tab => isEditorTabFor(tab, filePath))
     if (existingTab) {
       set({ activeTabId: existingTab.id })
       return existingTab.path
@@ -216,7 +229,7 @@ export const useTabStore = create<TabState>()((set, get) => ({
   getTabById: (tabId) => get().tabs.find(t => t.id === tabId),
 
   findEditorTab: (filePath) =>
-    get().tabs.find(tab => tab.type === 'editor' && tab.metadata?.filePath === filePath),
+    get().tabs.find(tab => isEditorTabFor(tab, filePath)),
 
   retargetEditorTabs: (oldFilePath, newFilePath) => {
     const { tabs, activeTabId } = get()
@@ -225,13 +238,16 @@ export const useTabStore = create<TabState>()((set, get) => ({
       const fp = tab.metadata?.filePath
       if (tab.type !== 'editor' || !fp) return tab
       let nextFp: string | null = null
-      if (fp === oldFilePath) nextFp = newFilePath
-      else if (fp.startsWith(oldFilePath + '/')) nextFp = newFilePath + fp.slice(oldFilePath.length)
+      const key = editorPathKey(fp)
+      const oldKey = editorPathKey(oldFilePath)
+      if (key === oldKey) nextFp = newFilePath
+      // Same length in both forms, so slicing the original keeps the rest of the path as it was
+      else if (key.startsWith(oldKey + '/')) nextFp = newFilePath + fp.slice(oldFilePath.length)
       if (!nextFp) return tab
       const nextTab: Tab = {
         ...tab,
         path: editorTabPath(nextFp),
-        title: nextFp.split('/').pop() || tab.title,
+        title: nextFp.split(/[/\\]/).pop() || tab.title,
         // Keep isModified/unsavedContent so pending edits are saved to the new location
         metadata: { ...tab.metadata, filePath: nextFp },
       }

@@ -196,7 +196,7 @@ Details that Verbweaver manages itself, such as `id`, `links` and `task`, aren't
 
 Your details can be used in several places:
 
-- Write `$chapter$` anywhere in the page and the preview shows its value. A list shows as its items separated by commas. `$if(chapter)$...$endif$` shows the text in between only when the page has that detail.
+- Write `$chapter$` anywhere in the page and the preview shows its value. A list shows as its items separated by commas. `$if(chapter)$...$endif$` shows the text in between only when the page has that detail, and `$if(draft)$Draft$else$Final$endif$` picks one text or the other. These work as they do in the [Compiler](compiler-template-system.md).
 - The [Progression](graph-view.md#progression) chart can plot a detail across your pages.
 - [Compiler templates](compiler-template-system.md#making-node-data-available-to-templates) can print it in an exported document, for example `$nodes.metadata.chapter$`.
 

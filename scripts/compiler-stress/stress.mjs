@@ -242,6 +242,9 @@ export async function runCase(win, tmp, projectPath, c, fmt) {
   }
   const schema = await templateSchema(projectPath, fmt, c.template);
   await chooseTemplate(win, c.template ? `${fmt}/${c.template}` : '');
+  // Choosing a template pre-fills the Font with the template's own, so pick the Compiler's after it
+  const font = win.getByLabel('Font', { exact: true });
+  if (c.options?.layoutFont && await font.count()) await font.selectOption(c.options.layoutFont);
   await fillDocumentVariables(win, tmp, schema, c.vars);
   await fillNodeVariables(win, schema, c.nodeVars);
   return compile(win);

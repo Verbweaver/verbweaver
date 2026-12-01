@@ -9,6 +9,7 @@ import { getLinkedNodes } from '../../utils/nodeLinks'
 import { findNodesReferencingFile, getNodeFiles, uploadFilesForNode, withoutDuplicateFiles } from '../../utils/nodeAttachments'
 import clsx from 'clsx'
 import SharedCreateLinkModal from '../common/CreateLinkModal'
+import ConfirmDialog from '../ConfirmDialog'
 import { KanbanColumn } from './ColumnManager'
 import toast from 'react-hot-toast'
 import { editorApi } from '../../api/editorApi'
@@ -70,6 +71,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
   const [draftLinkIds, setDraftLinkIds] = useState<string[]>([])
   // Files uploaded during the current edit session; deleted from disk if the edit is cancelled
   const sessionUploadsRef = useRef<StoredFile[]>([])
+  const savedDraftRef = useRef<string | null>(null)
   const [isUploading, setIsUploading] = useState(false)
   const [isCreateLinkModalOpen, setIsCreateLinkModalOpen] = useState(false)
   const dueDateInputRef = useRef<HTMLInputElement | null>(null)
@@ -113,7 +115,19 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
     setFiles(getNodeFiles(n))
     setDraftLinkIds(Array.isArray(n.softLinks) ? n.softLinks.map(String) : [])
     sessionUploadsRef.current = []
+    savedDraftRef.current = null
   }
+
+  // The draft as first shown after a reset; compared on close to spot unsaved edits (#182)
+  const draftKey = () => JSON.stringify([
+    title, description, priority, status, assignee, dueDate, startDate, levelOfEffort, tags,
+    files.map((f) => f.id), draftLinkIds,
+  ])
+  useEffect(() => {
+    if (savedDraftRef.current === null) savedDraftRef.current = draftKey()
+  })
+  const hasUnsavedChanges = () =>
+    sessionUploadsRef.current.length > 0 || (savedDraftRef.current !== null && savedDraftRef.current !== draftKey())
 
   // Initialize when a different task is shown. Keyed on path (not node identity) so parent
   // re-renders with a new object don't clobber an edit in progress.
@@ -143,9 +157,18 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
     setIsEditing(false)
   }
 
-  const handleClose = async () => {
+  /** Runs `then` (e.g. a navigation) and closes the modal, cancelling the edit first. */
+  const closeNow = async (then?: () => void) => {
     if (isEditing) await handleCancel()
+    then?.()
     onClose()
+  }
+
+  // Closing with unsaved edits asks first (#182); this holds what to do if they choose Discard
+  const [pendingClose, setPendingClose] = useState<{ then?: () => void } | null>(null)
+  const handleClose = (then?: () => void) => {
+    if (isEditing && hasUnsavedChanges()) setPendingClose({ then })
+    else void closeNow(then)
   }
 
   // Fetch preview when opened
@@ -331,8 +354,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
 
   const handleOpenInEditor = () => {
     if (node) {
-      navigate(useTabStore.getState().openFileInTab(node.path, node.name))
-      void handleClose() // Close the modal after opening the editor
+      handleClose(() => navigate(useTabStore.getState().openFileInTab(node.path, node.name)))
     }
   }
 
@@ -389,7 +411,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
               </button>
             )}
             <button
-              onClick={handleClose}
+              onClick={() => handleClose()}
               className="p-2 rounded hover:bg-accent"
             >
               <X className="w-4 h-4" />
@@ -728,10 +750,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
                       >
                         <div className="flex-1 flex items-center gap-2 min-w-0">
                           <button
-                            onClick={async () => {
-                              await handleClose()
-                              navigate(`/tasks/${encodeURIComponent(ln.path)}`)
-                            }}
+                            onClick={() => handleClose(() => navigate(`/tasks/${encodeURIComponent(ln.path)}`))}
                             className="text-left truncate"
                           >
                             {ln.metadata?.title || ln.name}
@@ -864,6 +883,20 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={!!pendingClose}
+        title="Unsaved changes"
+        message="This task has changes you haven't saved. Discard them?"
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onConfirm={async () => {
+          const then = pendingClose?.then
+          setPendingClose(null)
+          await closeNow(then)
+        }}
+        onCancel={() => setPendingClose(null)}
+      />
 
       {/* Create Link Modal (shared) */}
       {isCreateLinkModalOpen && node && (

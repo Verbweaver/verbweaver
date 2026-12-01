@@ -6,7 +6,9 @@ from fastapi import APIRouter, HTTPException, Depends, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
+import asyncio
 import io
+from urllib.parse import quote, unquote
 import os
 import re
 import yaml
@@ -19,6 +21,15 @@ from app.models.user import User
 from app.core.security import get_current_user
 from app.services.template_service import TemplateService
 from app.services.font_service import front_matter_font, front_matter_mainfont, list_installed_fonts, variable_only_fonts
+
+
+def content_disposition(filename: str) -> str:
+    """An attachment header for any title. Headers must be Latin-1, so titles such as
+    "Writer\u2019s Draft" or non-Latin text go in the RFC 5987 filename* form, with an ASCII
+    fallback; before, they failed the export after Pandoc had finished (#182)."""
+    fallback = re.sub(r'[^A-Za-z0-9 ._()-]+', '_', filename).strip() or "document"
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename, safe="")}'
+
 
 router = APIRouter()
 
@@ -269,7 +280,8 @@ class ContentAggregator:
             try:
                 full_path = os.path.normpath(os.path.join(self.project_path, path))
                 if os.path.exists(full_path):
-                    with open(full_path, 'r', encoding='utf-8') as f:
+                    # utf-8-sig: a byte-order mark would otherwise hide the details block (#182)
+                    with open(full_path, 'r', encoding='utf-8-sig') as f:
                         content = f.read()
                     
                     # Extract metadata first so we can prefer frontmatter title
@@ -557,7 +569,7 @@ class ContentAggregator:
                                 continue
                             fpath = os.path.join(root_dir, fname)
                             try:
-                                with open(fpath, 'r', encoding='utf-8') as fp:
+                                with open(fpath, 'r', encoding='utf-8-sig') as fp:
                                     raw = fp.read()
                                 meta = self._extract_metadata(raw)
                                 if isinstance(meta, dict) and meta.get('id') == node_id:
@@ -854,8 +866,10 @@ class ContentAggregator:
         
         # Process existing image references to ensure they're relative to project root
         def fix_image_paths(match):
-            img_path = match.group(2)
+            raw_path = match.group(2)
             alt_text = match.group(1)
+            # <path with spaces> and %20-style escapes name the same file (#182)
+            img_path = unquote(raw_path[1:-1] if raw_path.startswith('<') else raw_path)
             title = f' "{match.group(3)}"' if match.group(3) else ""
 
             # Leave URLs (incl. protocol-relative //host) as they are
@@ -871,13 +885,15 @@ class ContentAggregator:
             if os.path.exists(full_img_path):
                 # Convert to relative path from project root
                 rel_path = os.path.relpath(full_img_path, self.project_path).replace('\\', '/')
+                if any(c in rel_path for c in ' ()<>'):
+                    rel_path = f"<{rel_path}>"
                 return f"![{alt_text}]({rel_path}{title})"
             
             return match.group(0)
         
         # Fix existing image references
         import re
-        content = re.sub(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
+        content = re.sub(r'!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
         
         # Add image references for image attachments
         image_attachments = [att for att in attachments if att.get('mimeType', '').startswith('image/')]
@@ -1036,10 +1052,12 @@ async def compile_document(
         print("Exporting content...")
         if isinstance(exporter, PandocExporter):
             # Pandoc exporter needs format parameter
-            exported_content = exporter.export(content, request.options, request.format)
+            # In a worker thread: a long Pandoc/LaTeX run must not hold up other requests,
+            # such as the Editor's Preview, while it works (#182)
+            exported_content = await asyncio.to_thread(exporter.export, content, request.options, request.format)
         else:
             # Standard exporters (Markdown, HTML)
-            exported_content = exporter.export(content, request.options)
+            exported_content = await asyncio.to_thread(exporter.export, content, request.options)
         
         # Generate filename
         title = request.options.get('title', 'document')
@@ -1051,7 +1069,7 @@ async def compile_document(
         return StreamingResponse(
             io.BytesIO(exported_content),
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f"attachment; filename={filename}"}
+            headers={"Content-Disposition": content_disposition(filename)}
         )
         
     except ValueError as e:
@@ -1080,7 +1098,6 @@ async def get_supported_formats():
 @router.get("/fonts")
 async def get_installed_fonts(refresh: bool = False, current_user: User = Depends(get_current_user)):
     """Fonts installed on the machine that runs exports (#52), for the Compiler and Settings."""
-    import asyncio
     fonts = await asyncio.to_thread(list_installed_fonts, refresh)
     # Fonts installed only as variable fonts, which PDF export may not be able to use
     variable_only = await asyncio.to_thread(variable_only_fonts)

@@ -61,9 +61,11 @@ type GroupViewStore = {
   importConfig: (cfg: GroupViewPersisted) => void
 }
 
+const DEFAULT_GROUP_OPTIONS: GroupViewOptions = { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true }
+
 export const useGroupViewStore = create<GroupViewStore>((set, get) => ({
   groups: [],
-  options: { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true },
+  options: { ...DEFAULT_GROUP_OPTIONS },
   layout: { boxes: {} },
   exportImage: null,
   setExportImage: (fn) => set({ exportImage: fn }),
@@ -81,10 +83,13 @@ export const useGroupViewStore = create<GroupViewStore>((set, get) => ({
 
   loadFromStorage: (projectId, tabId) => {
     try {
+      // Nothing saved for this project and tab yet: start empty rather than keep the groups of
+      // the previously shown project or tab, which the next save would copy here (#182)
+      const reset = () => set({ groups: [], options: { ...DEFAULT_GROUP_OPTIONS }, layout: { boxes: {} } })
       const raw = localStorage.getItem(groupStorageKey(projectId, tabId))
-      if (!raw) return
+      if (!raw) return reset()
       const parsed = JSON.parse(raw) as GroupViewPersisted
-      if (!parsed || parsed.version !== 1) return
+      if (!parsed || parsed.version !== 1) return reset()
       set({
         groups: Array.isArray(parsed.groups) ? parsed.groups.map(g => ({ ...g, filters: normalizeFilters(g?.filters) })) : [],
         options: {

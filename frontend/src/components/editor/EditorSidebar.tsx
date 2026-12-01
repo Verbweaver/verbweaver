@@ -111,33 +111,18 @@ function EditorSidebar() {
             return a.name.localeCompare(b.name)
           })
         
-        setFileTree(tree)
-
-        // Preload contents for directories that were expanded before refresh
-        const preloadExpanded = async () => {
-          // Sort by depth to ensure parents load before children
-          const sorted = Array.from(expandedDirs).sort((a, b) => a.split('/').length - b.split('/').length)
-          const findNodeByPath = (nodes: FileNode[], path: string): FileNode | null => {
-            for (const n of nodes) {
-              if (n.path === path) return n
-              if (n.children && n.children.length > 0) {
-                const found = findNodeByPath(n.children, path)
-                if (found) return found
-              }
-            }
-            return null
+        // Read the open folders before showing the new tree, so a refresh (e.g. the live refresh
+        // after every save) doesn't empty them and fill them back in one by one (#182)
+        const fillOpenFolders = async (nodes: FileNode[]): Promise<FileNode[]> => Promise.all(nodes.map(async (n) => {
+          if (n.type !== 'directory' || !expandedDirs.has(n.path)) return n
+          try {
+            return { ...n, children: await fillOpenFolders(await readChildren(n.path)), loaded: true }
+          } catch (error) {
+            console.error('Failed to load directory contents:', error)
+            return n
           }
-          for (const p of sorted) {
-            // Wait a microtask to allow state updates to flush
-            await new Promise(res => setTimeout(res, 0))
-            const root = fileTreeRef.current
-            const node = findNodeByPath(root, p)
-            if (node && !node.loaded) {
-              await loadDirectoryContents(node)
-            }
-          }
-        }
-        await preloadExpanded()
+        }))
+        setFileTree(await fillOpenFolders(tree))
       } else {
         // For web version, use the API
         const apiTree = await editorApi.getFileTree(currentProject.id)
@@ -250,31 +235,28 @@ function EditorSidebar() {
     }
   }, [findOpen])
 
-  const loadDirectoryContents = async (node: FileNode) => {
-    if (!isElectron() || !window.electronAPI || node.loaded || !currentProjectPath) return
-    
-    try {
-      // Don't concatenate if node.path is already absolute
-      const absolutePath = node.path.startsWith(currentProjectPath) 
-        ? node.path 
-        : `${currentProjectPath}/${node.path}`
-      const items = await window.electronAPI.readDirectory(absolutePath)
-      
-      // Convert to FileNode format
-        const children: FileNode[] = items
+  /** A folder's entries as tree nodes (desktop). */
+  const readChildren = async (dirPath: string): Promise<FileNode[]> => {
+    if (!window.electronAPI || !currentProjectPath) return []
+    // Don't concatenate if the path is already absolute
+    const absolutePath = dirPath.startsWith(currentProjectPath)
+      ? dirPath
+      : `${currentProjectPath}/${dirPath}`
+    const items = await window.electronAPI.readDirectory(absolutePath)
+    return items
           .filter(item => {
             // Skip .gitkeep files as they are not actual nodes
             if (item.name === '.gitkeep') return false
             
             // Show all directories and markdown files and also non-markdown under uploads
             if (item.type === 'directory') return true
-            if (node.path.startsWith('uploads')) return true
+            if (dirPath.startsWith('uploads')) return true
             return item.name.endsWith('.md')
           })
         .map(item => ({
-          id: `${node.path}/${item.name}`,
+          id: `${dirPath}/${item.name}`,
           name: item.name,
-          path: `${node.path}/${item.name}`, // Use relative path
+          path: `${dirPath}/${item.name}`, // Use relative path
           type: item.type,
           children: item.type === 'directory' ? [] : undefined,
           loaded: false
@@ -286,7 +268,14 @@ function EditorSidebar() {
           }
           return a.name.localeCompare(b.name)
         })
-      
+  }
+
+  const loadDirectoryContents = async (node: FileNode) => {
+    if (!isElectron() || !window.electronAPI || node.loaded || !currentProjectPath) return
+
+    try {
+      const children = await readChildren(node.path)
+
       // Update the file tree
       setFileTree(prevTree => {
         const updateNode = (nodes: FileNode[]): FileNode[] => {

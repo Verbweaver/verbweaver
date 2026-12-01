@@ -63,10 +63,18 @@ export class ProjectWatcher {
         console.error('[ProjectWatcher] watch error:', err);
         try { this.watcher?.close(); } catch { /* ignore */ }
         this.watcher = null;
-        // Retry once (e.g. after a folder was briefly replaced by a sync tool)
+        // Retry once (e.g. after a folder was briefly replaced by a sync tool). Once the new
+        // watcher has run for a minute, a later error gets its own retry (#182).
         if (!this.restarted && this.projectPath === projectPath) {
           this.restarted = true;
-          setTimeout(() => { if (this.projectPath === projectPath && !this.watcher) this.open(); }, 1000);
+          setTimeout(() => {
+            if (this.projectPath !== projectPath || this.watcher) return;
+            this.open();
+            const reopened = this.watcher;
+            if (reopened) {
+              setTimeout(() => { if (this.watcher === reopened) this.restarted = false; }, 60_000);
+            }
+          }, 1000);
         }
       });
       console.log('[ProjectWatcher] watching', projectPath);

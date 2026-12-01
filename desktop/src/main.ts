@@ -783,7 +783,9 @@ function createMenu() {
         { type: 'separator' },
         { role: 'cut' },
         { role: 'copy' },
-        { role: 'paste' }
+        { role: 'paste' },
+        // Without this item macOS gives text fields no Cmd+A (#182)
+        { role: 'selectAll' }
       ]
     },
     {
@@ -3257,6 +3259,10 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('dependencies:openInstallUrl', async (_, url: string) => {
+    // Same rule as shell:openExternal: only web pages, never file:// or app protocols (#182)
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return { success: false, error: 'Only http(s) links can be opened' };
+    }
     try {
       await shell.openExternal(url);
       return { success: true };

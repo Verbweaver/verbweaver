@@ -215,6 +215,55 @@ test.describe('Tabs', () => {
     await typeAndExpect('A5', 'Alpha page text.A1A2A3A4A5');
   });
 
+  test('Task On/Off right after saving keeps the saved text (#182)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await openProject(win, projectPath);
+    await openNav(win, 'Editor');
+    await openFromTree(win, 'beta.md');
+    await expect(editorText(win)).toContainText('Beta page text.');
+    await win.locator('.monaco-editor .view-line').filter({ hasText: 'Beta page text.' }).first().click();
+    await win.keyboard.press('End');
+    await win.keyboard.type(' Saved words.');
+    await win.keyboard.press('Control+s');
+    // Straight away, before the folder watcher has reloaded the pages
+    const toggle = win.getByRole('button', { name: /^Task (On|Off)$/ });
+    await expect(toggle).toBeEnabled();
+    await toggle.click();
+    const file = path.join(projectPath, 'nodes', 'beta.md');
+    await expect.poll(async () => (await fs.readFile(file, 'utf8')).includes('tracked:'), { timeout: 10_000 }).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toContain('Beta page text. Saved words.');
+    await expect(editorText(win)).toContainText('Beta page text. Saved words.');
+  });
+
+  test('saving keeps open folders in the file list filled (#182)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await fs.mkdir(path.join(projectPath, 'nodes', 'Deep'), { recursive: true });
+    await fs.writeFile(path.join(projectPath, 'nodes', 'Deep', 'inner.md'), '---\nid: page-inner\ntitle: Inner\n---\n\nInner text.\n');
+    await openProject(win, projectPath);
+    await openNav(win, 'Editor');
+    await openFromTree(win, 'alpha.md');
+    await win.getByText('Deep', { exact: true }).first().click();
+    const inner = win.getByText('inner.md', { exact: true });
+    await expect(inner).toBeVisible();
+
+    await win.locator('.monaco-editor .view-line').filter({ hasText: 'Alpha page text.' }).first().click();
+    await win.keyboard.press('End');
+    await win.keyboard.type(' More.');
+    await win.keyboard.press('Control+s');
+    // The live refresh after the save must not empty the open folders, even briefly
+    const missing = await win.evaluate(async () => {
+      let gaps = 0;
+      for (let i = 0; i < 60; i += 1) {
+        const shown = [...document.querySelectorAll('*')].some((el) => el.childElementCount === 0 && el.textContent === 'inner.md');
+        if (!shown) gaps += 1;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return gaps;
+    });
+    expect(missing).toBe(0);
+    await expect(inner).toBeVisible();
+  });
+
   test('the Settings tab keeps its sub-page', async ({ tabs }) => {
     const { win, projectPath } = tabs;
     await openProject(win, projectPath);

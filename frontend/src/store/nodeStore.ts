@@ -310,6 +310,13 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           }
         }
         
+        // The user switched projects while this load was reading files: drop the result rather
+        // than show (and later write to) the old project's nodes; the new project loads its own (#182)
+        if (useProjectStore.getState().currentProjectPath !== currentProjectPath) {
+          console.log('[NodeStore] Project changed during load; discarding nodes for', currentProjectPath);
+          return;
+        }
+
         // After initial load, normalize link entries to IDs for softLinks
         try {
           const normalized = new Map<string, VerbweaverNode>()
@@ -327,7 +334,8 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         // Web: Fetch from API
         const response = await apiClient.get(`/projects/${currentProject.id}/nodes`);
         const data = response.data;
-        
+        if (useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+
         const nodes = new Map<string, VerbweaverNode>();
         for (const node of data.nodes) {
           nodes.set(node.path, node);
@@ -436,9 +444,20 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   updateNode: async (path: string, updates: { metadata?: Partial<MarkdownMetadata>, content?: string }) => {
     const { currentProject, currentProjectPath } = useProjectStore.getState();
-    const node = get().nodes.get(path);
-    if (!node) throw new Error('Node not found');
-    
+    const cached = get().nodes.get(path);
+    if (!cached) throw new Error('Node not found');
+
+    // Desktop: start from the file as it is on disk. The Editor saves by writing the file
+    // directly, and the cached copy only catches up when the folder watcher reloads, so building
+    // on the cache right after a save would write the old text back (#182).
+    let node = cached;
+    if (isElectron() && window.electronAPI && currentProjectPath && cached.isMarkdown) {
+      try {
+        const parsed = parseMarkdownWithFrontMatter(await window.electronAPI.readFile(path));
+        node = { ...cached, metadata: { ...cached.metadata, ...parsed.metadata }, content: parsed.content };
+      } catch { /* fall back to the cached copy */ }
+    }
+
     const updatedMetadata = {
       ...node.metadata,
       ...updates.metadata,

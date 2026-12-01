@@ -1,7 +1,7 @@
 import { X, Plus, Circle } from 'lucide-react'
 import clsx from 'clsx'
 import { TAB_HEIGHT } from '@verbweaver/shared'
-import { useTabStore, Tab, isEmptyEditorTab, tabPathname, FOCUS_EDITOR_EVENT } from '../store/tabStore'
+import { useTabStore, Tab, isEmptyEditorTab, tabPathname, editorPathKey, FOCUS_EDITOR_EVENT } from '../store/tabStore'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useEffect, useRef } from 'react'
 
@@ -12,7 +12,7 @@ function tabOwnsPath(tab: Tab, pathname: string): boolean {
     if (!pathname.startsWith('/editor/')) return false
     let filePath = pathname.slice('/editor/'.length)
     try { filePath = decodeURIComponent(filePath) } catch { /* not encoded: use as is */ }
-    return filePath === tab.metadata?.filePath
+    return !!tab.metadata?.filePath && editorPathKey(filePath) === editorPathKey(tab.metadata.filePath)
   }
   const base = tabPathname(tab.path)
   return pathname === base || pathname.startsWith(base + '/')
