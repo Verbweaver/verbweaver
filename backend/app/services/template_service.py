@@ -96,15 +96,39 @@ function Div(el)
 end
 """
 
-# The Editor's preview shows hidden notes dimmed instead of dropping them. The
-# `hidden` class is swapped out because the app's own CSS hides `.hidden`.
-HIDDEN_PREVIEW_FILTER = r"""
+# Filter for the Editor's preview only (never the Compiler):
+# - hidden notes show dimmed instead of being dropped (#156). The `hidden` class is
+#   swapped out because the app's own CSS hides `.hidden`;
+# - each table sits in an open <details> so writers can fold it away (#187).
+PREVIEW_FILTER = r"""
 function Div(el)
   if el.classes:includes('hidden') then
     el.classes = el.classes:filter(function(c) return c ~= 'hidden' end)
     el.classes:insert('vw-hidden-note')
     return el
   end
+end
+
+local function escape_html(s)
+  return (s:gsub('&', '&amp;'):gsub('<', '&lt;'):gsub('>', '&gt;'):gsub('"', '&quot;'))
+end
+
+function Table(el)
+  local rows = 0
+  for _, body in ipairs(el.bodies) do
+    rows = rows + #body.body
+  end
+  local caption = pandoc.utils.stringify(el.caption.long or {})
+  local label = 'Table'
+  if caption ~= '' then
+    label = label .. ': ' .. escape_html(caption)
+  end
+  label = label .. ' (' .. rows .. (rows == 1 and ' row)' or ' rows)')
+  return {
+    pandoc.RawBlock('html', '<details class="vw-table" open><summary>' .. label .. '</summary>'),
+    el,
+    pandoc.RawBlock('html', '</details>'),
+  }
 end
 """
 

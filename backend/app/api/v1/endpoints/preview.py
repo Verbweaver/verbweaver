@@ -6,7 +6,7 @@ from app.models import User
 from app.services.git_service import GitService
 from app.services.project_paths import PathOutsideProjectError, get_owned_project, is_desktop_user, resolve_in_project
 from typing import Dict, Any, Optional, List
-from app.services.template_service import HIDDEN_PREVIEW_FILTER, _render_blocks, _resolve_dotted, _write_temp_file
+from app.services.template_service import PREVIEW_FILTER, _render_blocks, _resolve_dotted, _write_temp_file
 from pydantic import BaseModel
 import yaml
 
@@ -200,9 +200,9 @@ async def preview_markdown(
         # the details block itself is left as written.
         normalized_markdown = fill_frontmatter_variables(normalized_markdown)
 
-        # Show `::: hidden` notes dimmed instead of dropping them (#156)
-        hidden_filter_path = _write_temp_file(HIDDEN_PREVIEW_FILTER, '.lua')
-        cmd.append(f"--lua-filter={hidden_filter_path}")
+        # Show `::: hidden` notes dimmed (#156) and make tables foldable (#187)
+        preview_filter_path = _write_temp_file(PREVIEW_FILTER, '.lua')
+        cmd.append(f"--lua-filter={preview_filter_path}")
 
         # Create temporary markdown file
         with tempfile.NamedTemporaryFile(mode='w', suffix='.md', 
@@ -243,8 +243,8 @@ async def preview_markdown(
             # Clean up temporary file
             if 'temp_file_path' in locals() and os.path.exists(temp_file_path):
                 os.unlink(temp_file_path)
-            if os.path.exists(hidden_filter_path):
-                os.unlink(hidden_filter_path)
+            if os.path.exists(preview_filter_path):
+                os.unlink(preview_filter_path)
         
         # Extract just the body content, removing Pandoc's CSS
         import re
@@ -312,6 +312,20 @@ async def preview_markdown(
         }}
         .markdown-preview th {{
             background-color: rgba(127, 127, 127, 0.1);
+        }}
+        .markdown-preview details.vw-table {{
+            margin: 1em 0;
+        }}
+        .markdown-preview details.vw-table > summary {{
+            cursor: pointer;
+            user-select: none;
+            font-size: 0.85em;
+            font-weight: 600;
+            opacity: 0.7;
+            margin-bottom: 0.25em;
+        }}
+        .markdown-preview details.vw-table > table {{
+            margin-top: 0;
         }}
         .markdown-preview img {{
             max-width: 100%;

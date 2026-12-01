@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
 import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
@@ -27,6 +27,26 @@ import RemoveLinksModal from '../components/common/RemoveLinksModal'
 
 // Check if we're in Electron
 // Tooltip for node-only actions when the open file is not a node (#86)
+// Which preview tables each page has folded away (#187): page key -> table positions.
+interface CollapsedTablesState {
+  collapsed: Record<string, number[]>
+  setCollapsed: (pageKey: string, indexes: number[]) => void
+}
+const useCollapsedTables = create<CollapsedTablesState>()(
+  persist(
+    (set) => ({
+      collapsed: {},
+      setCollapsed: (pageKey, indexes) => set((s) => {
+        const next = { ...s.collapsed }
+        if (indexes.length) next[pageKey] = indexes
+        else delete next[pageKey]
+        return { collapsed: next }
+      }),
+    }),
+    { name: STORAGE_KEYS.PREVIEW_COLLAPSED_TABLES }
+  )
+)
+
 const NOT_A_NODE_TITLE = 'This file is not a node.'
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
@@ -64,6 +84,7 @@ function EditorView() {
   const [removeLinkTarget, setRemoveLinkTarget] = useState<string | null>(null)
   const [removeLinksOpen, setRemoveLinksOpen] = useState(false)
   const editorRef = useRef<any>(null)
+  const previewRef = useRef<HTMLDivElement>(null)
   // Cursor, selection and scroll per file, kept in the file's tab so switching away and back (or
   // restarting) puts you where you were (#169). loadedKey names the file whose content is in `content`.
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -919,6 +940,10 @@ function EditorView() {
     return () => clearTimeout(id)
   }, [content, isPreview])
 
+  // Which page's folded tables (#187) apply, and which page the preview HTML on screen is for
+  const tablesPageKey = resolvedNodePath ? `${currentProject?.id || currentProjectPath || ''}::${resolvedNodePath}` : null
+  const previewHtmlForRef = useRef<string | null>(null)
+
   // Fetch preview when in preview mode
   useEffect(() => {
     const fetchPreview = async () => {
@@ -938,6 +963,7 @@ function EditorView() {
            projectRel = (currentFile as any).path || currentFile.id
          }
          const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel, currentProject?.id)
+         previewHtmlForRef.current = tablesPageKey
          setPreviewHtml(html)
        } catch (e) {
          console.error('preview failed', e)
@@ -945,7 +971,35 @@ function EditorView() {
     }
     const id = setTimeout(fetchPreview, 400)
     return () => clearTimeout(id)
-  }, [isPreview, content, localFileName, currentFile])
+  }, [isPreview, content, localFileName, currentFile, tablesPageKey])
+
+  // Foldable preview tables (#187): close the ones this page had folded, and remember changes.
+  // A layout effect, so tables are folded in the same task the new HTML lands in: the browser
+  // then merges that change with the `toggle` it queues for each new open table, instead of
+  // reporting "opened" afterwards and wiping the saved state.
+  useLayoutEffect(() => {
+    const root = previewRef.current
+    // Until the new page's preview arrives, the old page's HTML is still showing: leave it alone
+    if (!isPreview || !root || !tablesPageKey || previewHtmlForRef.current !== tablesPageKey) return
+    const tables = () => Array.from(root.querySelectorAll<HTMLDetailsElement>('details.vw-table'))
+    const folded = new Set(useCollapsedTables.getState().collapsed[tablesPageKey] || [])
+    tables().forEach((d, i) => { if (folded.has(i)) d.open = false })
+    // Update only the table that changed
+    const onToggle = (e: Event) => {
+      const d = e.target
+      if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('vw-table')) return
+      const i = tables().indexOf(d)
+      if (i < 0) return
+      const { collapsed, setCollapsed } = useCollapsedTables.getState()
+      const next = new Set(collapsed[tablesPageKey] || [])
+      if (d.open) next.delete(i)
+      else next.add(i)
+      setCollapsed(tablesPageKey, Array.from(next).sort((a, b) => a - b))
+    }
+    // `toggle` doesn't bubble, so listen in the capture phase
+    root.addEventListener('toggle', onToggle, true)
+    return () => root.removeEventListener('toggle', onToggle, true)
+  }, [isPreview, previewHtml, tablesPageKey])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -1401,6 +1455,7 @@ function EditorView() {
           <div className="flex-1 min-h-0">
           {isPreview ? (
             <div
+              ref={previewRef}
               className="h-full w-full overflow-auto bg-background p-4"
               dangerouslySetInnerHTML={{ __html: previewHtml }}
               onClick={handlePreviewClick}
