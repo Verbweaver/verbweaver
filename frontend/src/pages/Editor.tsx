@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
-import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
+import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
 import { editorApi } from '../api/editorApi'
 import { useProjectStore } from '../store/projectStore'
 import { useEditorStore } from '../store/editorStore'
@@ -17,6 +17,8 @@ import { getLinkedNodes } from '../utils/nodeLinks'
 import { attachFilesToNode, deleteAttachedFile, findNodesReferencingFile, getNodeFiles, unattachFileFromNode } from '../utils/nodeAttachments'
 import { FileStorage, StoredFile } from '../utils/fileStorage'
 import { useOpenHelp } from '../hooks/useOpenHelp'
+import { imageMarkdown, isImageFile, renamePastedImage, saveUploads } from '../utils/imageUpload'
+import { attachImageThumbnails, mimeForPath } from '../utils/imageThumbnails'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import SharedCreateLinkModal from '../components/common/CreateLinkModal'
@@ -679,6 +681,42 @@ function EditorView() {
     editor.focus()
   }, [])
 
+  // Save images to uploads/ and put an ![](...) line for each at the cursor (#178)
+  const insertImages = useCallback(async (files: File[], at?: { lineNumber: number; column: number } | null) => {
+    const images = files.filter(isImageFile)
+    if (images.length === 0) return
+    const editor = editorRef.current
+    let saved
+    try {
+      saved = await saveUploads(images)
+    } catch (err) {
+      console.error('Image upload failed', err)
+      toast.error(`Couldn't save the image${images.length > 1 ? 's' : ''}`)
+      return
+    }
+    if (!editor || saved.length === 0) return
+    const model = editor.getModel?.()
+    if (!model) return
+    if (at) editor.setPosition(at)
+    const sel = editor.getSelection?.()
+    if (!sel) return
+    // Each image gets a paragraph of its own (blank line around it), so exports show it as a figure
+    const text = saved.map(f => imageMarkdown(f.path, f.name)).join('\n\n')
+    const start = sel.getStartPosition()
+    const end = sel.getEndPosition()
+    const blank = (n: number) => n < 1 || n > model.getLineCount() || !model.getLineContent(n).trim()
+    const textBefore = model.getLineContent(start.lineNumber).slice(0, start.column - 1).trim()
+    const textAfter = model.getLineContent(end.lineNumber).slice(end.column - 1).trim()
+    const before = textBefore ? '\n\n' : (blank(start.lineNumber - 1) ? '' : '\n')
+    const after = textAfter ? '\n\n' : (blank(end.lineNumber + 1) ? '' : '\n')
+    editor.executeEdits('insert-image', [{ range: sel, text: `${before}${text}${after}`, forceMoveMarkers: true }])
+    editor.focus()
+    try { useNodeStore.getState().loadNodes() } catch { /* graph refresh is best effort */ }
+  }, [])
+  const insertImagesRef = useRef(insertImages)
+  useEffect(() => { insertImagesRef.current = insertImages }, [insertImages])
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+
   // Save file
   const handleSave = useCallback(async () => {
     if (isModified) {
@@ -891,7 +929,7 @@ function EditorView() {
          } else if (!isElectron() && currentFile) {
            projectRel = (currentFile as any).path || currentFile.id
          }
-         const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel)
+         const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel, currentProject?.id)
          setPreviewHtml(html)
        } catch (e) {
          console.error('preview failed', e)
@@ -1154,6 +1192,28 @@ function EditorView() {
           >
             <Paperclip className="w-4 h-4" />
           </button>
+
+          <button
+            onClick={() => imageInputRef.current?.click()}
+            className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+            title={isPreview ? 'Insert image (turn off preview first)' : 'Insert image'}
+            disabled={isPreview}
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            data-testid="insert-image-input"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || [])
+              e.target.value = ''
+              void insertImagesRef.current(files)
+            }}
+          />
 
           {/* Toggle task tracking */}
           <button
@@ -1525,8 +1585,57 @@ function EditorView() {
                 // Re-attach handler on model changes (some Monaco flows detach listeners)
                 editorInstance.onDidChangeModel(() => attachLinkHandler())
 
+                // Paste or drop images: save to uploads/ and insert ![](...) (#178)
+                const dom: HTMLElement | null = editorInstance.getDomNode?.() || null
+                const imagesIn = (list: FileList | null | undefined) => Array.from(list || []).filter(isImageFile)
+                // Paste is caught on window: Monaco handles (and stops) paste before it reaches its DOM node
+                const onPaste = (ev: ClipboardEvent) => {
+                  if (!dom || !(ev.target instanceof Node) || !dom.contains(ev.target)) return
+                  const files = imagesIn(ev.clipboardData?.files)
+                  if (files.length === 0) return
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  void insertImagesRef.current(files.map(f => renamePastedImage(f)))
+                }
+                const onDragOver = (ev: DragEvent) => {
+                  if (Array.from(ev.dataTransfer?.types || []).includes('Files')) {
+                    ev.preventDefault()
+                    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+                  }
+                }
+                const onDrop = (ev: DragEvent) => {
+                  const files = imagesIn(ev.dataTransfer?.files)
+                  if (files.length === 0) return
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  const target = editorInstance.getTargetAtClientPoint?.(ev.clientX, ev.clientY)
+                  void insertImagesRef.current(files, target?.position || null)
+                }
+                window.addEventListener('paste', onPaste, true)
+                dom?.addEventListener('dragover', onDragOver, true)
+                dom?.addEventListener('drop', onDrop, true)
+
+                // Thumbnails under image lines
+                const disposeThumbs = attachImageThumbnails(editorInstance, {
+                  getPagePath: () => resolvedNodePathRef.current,
+                  loadFile: async (rel) => {
+                    if (isElectron() && window.electronAPI?.readFileBinary) {
+                      const root = (useProjectStore.getState().currentProjectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+                      if (!root) return null
+                      const bytes = await window.electronAPI.readFileBinary(`${root}/${rel}`)
+                      return new Blob([bytes as BlobPart], { type: mimeForPath(rel) })
+                    }
+                    const project = useProjectStore.getState().currentProject
+                    return project ? editorApi.getRawFile(project.id, rel) : null
+                  },
+                })
+
                 // Clean up
                 editorInstance.onDidDispose(() => {
+                  try { window.removeEventListener('paste', onPaste, true) } catch { /* editor gone */ }
+                  try { dom?.removeEventListener('dragover', onDragOver, true) } catch { /* editor gone */ }
+                  try { dom?.removeEventListener('drop', onDrop, true) } catch { /* editor gone */ }
+                  try { disposeThumbs() } catch { /* editor gone */ }
                   try { editorInstance.deltaDecorations(decorationIdsRef.current, []) } catch {}
                   try { linkMouseHandlerRef.current?.dispose?.() } catch {}
                   try { subContent?.dispose?.() } catch {}

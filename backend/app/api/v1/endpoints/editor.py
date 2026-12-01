@@ -2,17 +2,23 @@
 Editor endpoints
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, status, Body, File, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 from typing import List, Optional, Dict, Any
+import mimetypes
 import os
 import re
+import uuid
+
+import yaml
 
 from app.db.session import get_db
 from app.models import User, Project
 from app.core.security import get_current_user
 from app.services.node_service import NodeService
+from app.services.git_service import GitService
+from app.services.project_paths import PathOutsideProjectError, get_owned_project, resolve_in_project
 from pydantic import BaseModel
 try:
     # Optional: used to respect .gitignore patterns
@@ -58,20 +64,7 @@ async def read_file(
     db: AsyncSession = Depends(get_db)
 ):
     """Read a file's content."""
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-    
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
     
     # Read file using NodeService
     node_service = NodeService(project)
@@ -107,6 +100,8 @@ async def read_file(
                 is_directory=False,
                 is_markdown=node["isMarkdown"]
             )
+    except PathOutsideProjectError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except FileNotFoundError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -128,20 +123,7 @@ async def write_file(
     db: AsyncSession = Depends(get_db)
 ):
     """Write/update a file's content."""
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-    
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
     
     # Update file using NodeService
     node_service = NodeService(project)
@@ -160,6 +142,8 @@ async def write_file(
             is_directory=updated_node["isDirectory"],
             is_markdown=updated_node["isMarkdown"]
         )
+    except PathOutsideProjectError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -180,20 +164,7 @@ async def create_file(
     db: AsyncSession = Depends(get_db)
 ):
     """Create a new file."""
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-    
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
     
     # Extract parent path and name from full path
     parent_path = os.path.dirname(file_create.path)
@@ -236,26 +207,15 @@ async def delete_file(
     db: AsyncSession = Depends(get_db)
 ):
     """Delete a file."""
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-    
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
     
     # Delete file using NodeService
     node_service = NodeService(project)
     try:
         await node_service.delete_node(file_path)
         return {"message": "File deleted successfully", "path": file_path}
+    except PathOutsideProjectError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -276,24 +236,14 @@ async def get_file_tree(
     db: AsyncSession = Depends(get_db)
 ):
     """Get the file tree structure for a project."""
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-    
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
     
     # Get all nodes
     node_service = NodeService(project)
-    all_nodes = await node_service.list_nodes(path)
+    try:
+        all_nodes = await node_service.list_nodes(path)
+    except PathOutsideProjectError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     
     # Build tree structure
     def build_tree(nodes, parent_path=""):
@@ -344,20 +294,7 @@ async def search_files(
     - Skips binary files (simple heuristic on first 4KB)
     - Supports plain text or regex query and case sensitivity
     """
-    # Check project access
-    result = await db.execute(
-        select(Project).where(
-            Project.id == project_id,
-            Project.user_id == current_user.id
-        )
-    )
-    project = result.scalar_one_or_none()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found"
-        )
+    project = await get_owned_project(db, project_id, current_user)
 
     # Coalesce inputs from either JSON body or query params
     _query = (req.query if req else None) or query or ""
@@ -477,3 +414,90 @@ async def search_files(
     # Sort results for stable ordering
     results.sort(key=lambda r: r['path'])
     return { 'results': results, 'count': len(results) }
+
+
+# ---------------------------------------------------------------------------
+# Uploads (web version) and raw file access
+# ---------------------------------------------------------------------------
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
+
+
+def _unique_upload_name(uploads_dir: str, filename: str) -> str:
+    """Keep the original name; add " (n)" before the extension if it is taken."""
+    base, ext = os.path.splitext(filename)
+    if not base:
+        base, ext = filename, ''
+    candidate = f"{base}{ext}"
+    counter = 1
+    while os.path.exists(os.path.join(uploads_dir, candidate)) or os.path.exists(
+        os.path.join(uploads_dir, f"{candidate}.metadata.md")
+    ):
+        candidate = f"{base} ({counter}){ext}"
+        counter += 1
+    return candidate
+
+
+@router.post("/{project_id}/uploads")
+async def upload_files(
+    project_id: str,
+    files: List[UploadFile] = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Save files into the project's uploads/ folder.
+
+    Each file keeps its name (with " (n)" added on a clash) and gets a
+    `<name>.metadata.md` next to it, like the desktop Upload file(s) button.
+    Returns the project-relative path of each saved file.
+    """
+    project = await get_owned_project(db, project_id, current_user)
+    root = GitService(project).repo_path
+    uploads_dir = resolve_in_project(root, 'uploads')
+    os.makedirs(uploads_dir, exist_ok=True)
+
+    saved: List[Dict[str, Any]] = []
+    for upload in files:
+        original = os.path.basename((upload.filename or '').replace('\\', '/'))
+        name = NodeService.sanitize_filename(original).lstrip('.') or 'upload'
+        data = await upload.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"{original or name} is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
+            )
+        final_name = _unique_upload_name(uploads_dir, name)
+        abs_path = resolve_in_project(uploads_dir, final_name)
+        with open(abs_path, 'wb') as f:
+            f.write(data)
+        meta = {
+            'id': f"upload-{uuid.uuid4().hex}",
+            'title': original or final_name,
+            'type': 'file',
+            'task': {'tracked': False},
+        }
+        with open(f"{abs_path}.metadata.md", 'w', encoding='utf-8') as f:
+            f.write(f"---\n{yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)}---\n")
+        saved.append({'path': f"uploads/{final_name}", 'name': final_name, 'originalName': original or final_name})
+    return {'files': saved}
+
+
+@router.get("/{project_id}/raw/{file_path:path}")
+async def read_raw_file(
+    project_id: str,
+    file_path: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Return a project file's bytes (used for image thumbnails in the web version)."""
+    project = await get_owned_project(db, project_id, current_user)
+    root = GitService(project).repo_path
+    try:
+        abs_path = resolve_in_project(root, file_path)
+    except PathOutsideProjectError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    rel_parts = file_path.replace('\\', '/').split('/')
+    if any(p.startswith('.git') for p in rel_parts) or not os.path.isfile(abs_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+    media_type = mimetypes.guess_type(abs_path)[0] or 'application/octet-stream'
+    return FileResponse(abs_path, media_type=media_type, headers={'Cache-Control': 'private, no-cache'})

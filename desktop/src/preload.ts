@@ -12,6 +12,7 @@ const electronAPI: ElectronAPI = {
   readFile: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
   writeFile: (filePath: string, content: string) => ipcRenderer.invoke('fs:writeFile', filePath, content),
   writeFileBinary: (filePath: string, uint8Array: Uint8Array) => ipcRenderer.invoke('fs:writeFileBinary', filePath, uint8Array),
+  readFileBinary: (filePath: string) => ipcRenderer.invoke('fs:readFileBinary', filePath),
   readDirectory: (dirPath: string) => ipcRenderer.invoke('fs:readDirectory', dirPath),
   statFiles: (paths: string[]) => ipcRenderer.invoke('fs:statFiles', paths),
   createDirectory: (dirPath: string) => ipcRenderer.invoke('fs:createDirectory', dirPath),

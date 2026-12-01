@@ -734,23 +734,9 @@ Add any additional notes or references here.
                 const files = input.files
                 if (!files) { document.body.removeChild(input); return }
                 try {
-                  const { FileStorage } = await import('../../utils/fileStorage')
-                  const uploaded: any[] = []
-                  for (const f of Array.from(files)) {
-                    const sf = await FileStorage.uploadFile(f, 'upload')
-                    if (sf) uploaded.push(sf)
-                  }
-                  // For each uploaded file, create a metadata .md with tracked=false
-                  if (isElectron() && window.electronAPI && currentProjectPath) {
-                    for (const sf of uploaded) {
-                      const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
-                        ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)
-                        : sf.path
-                      const absMeta = `${currentProjectPath}/${rel}.metadata.md`
-                      const meta = `---\nid: upload-${Date.now()}-${Math.random().toString(36).slice(2)}\ntitle: ${sf.originalName}\ntype: file\ntask:\n  tracked: false\n---\n`
-                      await window.electronAPI.writeFile(absMeta, meta)
-                    }
-                  }
+                  // Saves to uploads/ with a .metadata.md per file, on desktop and web (#178)
+                  const { saveUploads } = await import('../../utils/imageUpload')
+                  await saveUploads(Array.from(files))
                   await loadFileTree()
                   // Also refresh nodes so Graph/Tasks pick them up
                   try { (await import('../../store/nodeStore')).useNodeStore.getState().loadNodes() } catch {}

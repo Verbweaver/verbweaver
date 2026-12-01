@@ -25,6 +25,7 @@ Above the page:
 - **See Task**: open this page's task details. **Task On / Task Off** chooses whether the page appears in [Tasks](tasks.md).
 - **Toggle preview** (the eye icon, or **Ctrl+P**): see the page formatted, as it will look when exported. **Hide Metadata** hides the details block at the top.
 - **Attach files**: add files, such as images, to this page.
+- **Insert image**: pick one or more pictures to put in the page where your cursor is. See [Images](#images).
 - **Save** (**Ctrl+S**).
 - Make the text smaller or larger, **Duplicate file**, **Close file** (closes its tab), or **Delete node**.
 
@@ -123,15 +124,23 @@ The easiest way to connect pages is **Create link**. You can also write a link i
 
 ## Images
 
-Put the image in your project, for example with **Upload file(s)**, which copies it into the project's `uploads` folder. Then link to it with an exclamation mark in front:
+To put a picture in a page, do one of these:
+
+- Paste it (**Ctrl+V**), for example a screenshot you just copied.
+- Drag the picture file from your computer onto the page.
+- Click **Insert image** in the toolbar and choose a picture.
+
+Verbweaver saves a copy in the project's `uploads` folder and adds a line like this where your cursor is (or where you dropped the picture):
 
 ```markdown
-![A map of the village](/uploads/village-map.png)
+![village-map](uploads/village-map.png)
 ```
 
-The image shows in the preview and in exported documents. Paths work the same way as for links: a path starting with `/` starts from the project's main folder.
+The text between the square brackets describes the picture; change it to whatever you like. A small preview of the picture shows under the line while you edit. The picture also shows in the preview and in exported documents. Pasted screenshots get names like `pasted-20261130-142501.png`. If a file with the same name is already there, Verbweaver adds a number, such as `village-map (1).png`.
 
-Attaching a file (see above) only lists it with the page. To show an image in the text, link to it as above. In the Compiler, **Embed uploaded files** adds a page's attached images at the end of that page.
+You can also link to a picture that's already in your project. For pictures, `uploads/...` (with or without a `/` in front) starts from the project's main folder, so the same line works on every page.
+
+Attaching a file (see above) only lists it with the page. To show an image in the text, put it in as above. In the Compiler, **Embed uploaded files** adds a page's attached images at the end of that page.
 
 ## Maths
 

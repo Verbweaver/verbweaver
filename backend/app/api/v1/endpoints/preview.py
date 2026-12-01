@@ -1,4 +1,10 @@
-from fastapi import APIRouter, HTTPException, status, Response
+from fastapi import APIRouter, Depends, HTTPException, status, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.security import get_current_user
+from app.db.session import get_db
+from app.models import User
+from app.services.git_service import GitService
+from app.services.project_paths import PathOutsideProjectError, get_owned_project, is_desktop_user, resolve_in_project
 from typing import Dict, Any, Optional, List
 from app.services.template_service import HIDDEN_PREVIEW_FILTER, _write_temp_file
 from pydantic import BaseModel
@@ -7,15 +13,34 @@ import yaml
 router = APIRouter()
 
 import subprocess, tempfile, os
+from urllib.parse import quote as _quote, unquote as _unquote
 
 class PreviewRequest(BaseModel):
     markdown_text: str
-    project_path: Optional[str] = None
+    project_path: Optional[str] = None  # desktop only: absolute project folder on this machine
+    project_id: Optional[str] = None  # the project folder is looked up on the server (web)
     file_path: Optional[str] = None  # project-relative path of the Markdown file (for resolving relative assets)
 
 @router.post("/preview", response_class=Response)
-async def preview_markdown(request: PreviewRequest):
+async def preview_markdown(
+    request: PreviewRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Convert Pandoc-flavoured Markdown to standalone HTML for live preview."""
+    # Work out which folder images are read from. A client-supplied absolute path is only
+    # trusted from the desktop app (whose backend runs on the user's own machine); anyone
+    # else must name a project they own, and images can't reach outside it.
+    desktop = is_desktop_user(current_user)
+    project_root: Optional[str] = None
+    if desktop and request.project_path:
+        project_root = request.project_path
+    elif request.project_id:
+        project = await get_owned_project(db, request.project_id, current_user)
+        project_root = GitService(project).repo_path
+    if project_root and not os.path.isdir(project_root):
+        project_root = None
+    confine_root = project_root if (project_root and not desktop) else None
     try:
         # Verify pandoc availability (PATH is augmented by Electron main when packaged)
         try:
@@ -37,18 +62,45 @@ async def preview_markdown(request: PreviewRequest):
         ]
         # Configure resource-path for resolving images
         resource_paths: List[str] = []
-        if request.project_path and os.path.exists(request.project_path):
-            resource_paths.append(request.project_path)
+        base_dir: Optional[str] = None
+        if project_root:
+            resource_paths.append(project_root)
             if request.file_path:
                 # Use the markdown file's directory, if known
-                base_dir = os.path.normpath(os.path.join(request.project_path, os.path.dirname(request.file_path)))
-                if os.path.isdir(base_dir):
+                try:
+                    base_dir = resolve_in_project(project_root, os.path.dirname(request.file_path))
+                except PathOutsideProjectError:
+                    base_dir = None
+                if base_dir and os.path.isdir(base_dir):
                     resource_paths.append(base_dir)
+                else:
+                    base_dir = None
         if resource_paths:
             cmd.extend(["--resource-path", os.pathsep.join(resource_paths)])
         
         # Normalize image paths in markdown to be POSIX-style and project-relative
         import re as _re
+        def _confine(p: str) -> str:
+            """Web only: find the image the way Pandoc will (project root first, then the
+            page's folder) and return its project-relative path, or '' if the first match is
+            outside the project or nothing matches."""
+            if not confine_root:
+                return p
+            low = p.lower()
+            if not p or low.startswith(('http://', 'https://', 'data:')):
+                return p
+            decoded = _unquote(p)
+            for start in filter(None, [confine_root, base_dir]):
+                cand = os.path.abspath(os.path.join(start, decoded))
+                if os.path.exists(cand):
+                    try:
+                        rel = os.path.relpath(cand, confine_root)
+                        resolve_in_project(confine_root, rel)
+                    except (PathOutsideProjectError, ValueError):
+                        return ''
+                    return _quote(rel.replace('\\', '/'))
+            return ''
+
         def _rewrite_img_paths(md: str) -> str:
             # Replace backslashes with slashes and strip a single leading slash for project-relative roots
             try:
@@ -67,8 +119,17 @@ async def preview_markdown(request: PreviewRequest):
                 p = p.replace('\\', '/')
                 if p.startswith('/'):
                     p = p[1:]
+                if confine_root:
+                    target, sep, rest = p.partition(' ')
+                    p = _confine(target.strip('<>')) + sep + rest
                 return f"{prefix}{p}{suffix}"
-            return _re.sub(r'(!\[[^\]]*\]\()([^)]*)(\))', repl, md)
+            md = _re.sub(r'(!\[[^\]]*\]\()([^)]*)(\))', repl, md)
+            if confine_root:
+                # Raw HTML images are embedded by --self-contained too
+                def html_repl(m: Any) -> str:
+                    return f"{m.group(1)}{_confine(m.group(2))}{m.group(3)}"
+                md = _re.sub(r'(<img\b[^>]*?\bsrc\s*=\s*["\'])([^"\']*)(["\'])', html_repl, md, flags=_re.IGNORECASE)
+            return md
 
         # Ensure markdown_text is a string
         incoming_text = request.markdown_text or ""
@@ -131,12 +192,12 @@ async def preview_markdown(request: PreviewRequest):
         
         try:
             # Run pandoc with working directory if project path is provided
-            if request.project_path and os.path.exists(request.project_path):
+            if project_root:
                 result = subprocess.run(
                     cmd + [temp_file_path],
                     text=True,
                     capture_output=True,
-                    cwd=request.project_path,
+                    cwd=project_root,
                     env=os.environ
                 )
             else:
