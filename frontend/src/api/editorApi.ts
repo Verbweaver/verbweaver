@@ -17,17 +17,40 @@ export interface FileCreate {
 }
 
 export const editorApi = {
-  previewMarkdown: async (markdown: string, projectPath?: string, filePath?: string): Promise<string> => {
+  /**
+   * Render a preview. The desktop app sends its project folder (`projectPath`); the web
+   * version sends `projectId` and the server finds the folder, so images can show.
+   */
+  previewMarkdown: async (markdown: string, projectPath?: string, filePath?: string, projectId?: string): Promise<string> => {
     const requestBody = {
       markdown_text: typeof markdown === 'string' ? markdown : (markdown ?? ''),
       project_path: projectPath,
-      file_path: filePath
+      file_path: filePath,
+      project_id: projectId
     }
     
     const response = await apiClient.post('/preview', requestBody, {
       responseType: 'text',
     })
     return sanitizePreviewHtml(response.data as string)
+  },
+
+  /** Save files into the project's uploads/ folder (web version). Returns project-relative paths. */
+  uploadFiles: async (projectId: string, files: File[]): Promise<Array<{ path: string; name: string; originalName: string }>> => {
+    const form = new FormData()
+    for (const f of files) form.append('files', f, f.name)
+    const response = await apiClient.post(`/editor/${projectId}/uploads`, form, {
+      // Overrides the client's JSON default; axios leaves the boundary to the browser
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return response.data?.files || []
+  },
+
+  /** A project file's bytes (web version), e.g. for image thumbnails. */
+  getRawFile: async (projectId: string, path: string): Promise<Blob> => {
+    const encodePath = (p: string) => p.replace(/\\/g, '/').split('/').map(seg => encodeURIComponent(seg)).join('/')
+    const response = await apiClient.get(`/editor/${projectId}/raw/${encodePath(path)}`, { responseType: 'blob' })
+    return response.data as Blob
   },
 
   getFileTree: async (projectId: string, path: string = ''): Promise<FileNode[]> => {

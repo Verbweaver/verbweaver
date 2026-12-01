@@ -13,6 +13,7 @@ import shutil
 
 from app.models import Project
 from app.services.git_service import GitService
+from app.services.project_paths import resolve_in_project
 
 
 class NodeService:
@@ -22,6 +23,10 @@ class NodeService:
         self.project = project
         self.git_service = GitService(project)
         self.project_path = self.git_service.repo_path
+
+    def _abs(self, *parts: str) -> str:
+        """Absolute path for project-relative parts; raises PathOutsideProjectError if it leaves the project."""
+        return resolve_in_project(self.project_path, *parts)
     
     @staticmethod
     def generate_id() -> str:
@@ -90,14 +95,14 @@ class NodeService:
     
     async def read_node(self, path: str) -> Optional[Dict[str, Any]]:
         """Read a node from a file path."""
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         if not os.path.exists(full_path):
             # Fallback: attempt to resolve common mismatches (case, spaces vs hyphens/underscores)
             try:
                 dir_rel = os.path.dirname(path)
                 base = os.path.basename(path)
-                dir_abs = os.path.join(self.project_path, dir_rel)
+                dir_abs = self._abs(dir_rel)
                 if os.path.isdir(dir_abs):
                     name_no_ext, req_ext = os.path.splitext(base)
                     def normalize_name(n: str) -> str:
@@ -199,10 +204,10 @@ class NodeService:
         
         if parent_path:
             path = os.path.join(parent_path, filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, filename)
+            full_path = self._abs(parent_path, filename)
         else:
             path = filename
-            full_path = os.path.join(self.project_path, filename)
+            full_path = self._abs(filename)
         
         # Ensure parent directory exists
         parent_dir = os.path.dirname(full_path)
@@ -251,7 +256,7 @@ class NodeService:
         if not node:
             raise FileNotFoundError(f"Node not found: {path}")
         
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         # Update metadata
         updated_metadata = node['metadata'].copy()
@@ -287,7 +292,7 @@ class NodeService:
     
     async def delete_node(self, path: str) -> None:
         """Delete a node (file or directory)."""
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"Node not found: {path}")
@@ -417,7 +422,7 @@ class NodeService:
             directory = "nodes"
 
         nodes: List[Dict[str, Any]] = []
-        start_path = os.path.join(self.project_path, directory)
+        start_path = self._abs(directory)
         
         for root, dirs, files in os.walk(start_path):
             # Prune directories we never want to enter ( hidden folders like .git )
@@ -496,7 +501,7 @@ class NodeService:
     
     async def list_templates(self) -> List[Dict[str, Any]]:
         """List all templates in the project."""
-        templates_dir = os.path.join(self.project_path, 'templates')
+        templates_dir = self._abs('templates')
         if not os.path.exists(templates_dir):
             return []
         
@@ -543,7 +548,7 @@ class NodeService:
             }
         
         # Create template
-        templates_dir = os.path.join(self.project_path, 'templates')
+        templates_dir = self._abs('templates')
         os.makedirs(templates_dir, exist_ok=True)
         
         sanitized_name = self.sanitize_filename(template_name)
@@ -593,10 +598,10 @@ class NodeService:
         
         if parent_path:
             path = os.path.join(parent_path, filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, filename)
+            full_path = self._abs(parent_path, filename)
         else:
             path = os.path.join('nodes', filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, 'nodes', filename)
+            full_path = self._abs('nodes', filename)
         
         # Ensure parent directory exists
         parent_dir = os.path.dirname(full_path)
@@ -625,10 +630,10 @@ class NodeService:
         
         if parent_path:
             folder_path = os.path.join(parent_path, sanitized_name).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, sanitized_name)
+            full_path = self._abs(parent_path, sanitized_name)
         else:
             folder_path = sanitized_name
-            full_path = os.path.join(self.project_path, sanitized_name)
+            full_path = self._abs(sanitized_name)
         
         # Create the directory
         os.makedirs(full_path, exist_ok=True)

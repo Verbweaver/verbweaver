@@ -1214,6 +1214,16 @@ function setupIpcHandlers() {
     }
   });
 
+  // Bytes of a project file, e.g. for image thumbnails in the Editor (#178)
+  ipc.handle('fs:readFileBinary', async (_event, filePath: string) => {
+    const projectPath = store.get('currentProjectPath');
+    const fullPath = path.isAbsolute(filePath)
+      ? filePath
+      : (projectPath ? path.join(projectPath as string, filePath) : filePath);
+    const data = await fs.readFile(fullPath);
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  });
+
   ipc.handle('fs:writeFileBinary', async (_event, filePath: string, uint8Array: Uint8Array) => {
     try {
       const projectPath = store.get('currentProjectPath');

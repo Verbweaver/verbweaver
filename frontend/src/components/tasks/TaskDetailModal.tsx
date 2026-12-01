@@ -79,7 +79,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewHtml, setPreviewHtml] = useState<string>('')
   const [previewError, setPreviewError] = useState<string>('')
-  const { currentProjectPath } = useProjectStore()
+  const { currentProject, currentProjectPath } = useProjectStore()
 
   // Resolve the staged links (IDs) to nodes for display
   const linkedNodes = useMemo(
@@ -160,7 +160,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
       try {
         setPreviewLoading(true)
         setPreviewError('')
-        const html = await editorApi.previewMarkdown(node.content || '', currentProjectPath || undefined, node.path)
+        const html = await editorApi.previewMarkdown(node.content || '', currentProjectPath || undefined, node.path, currentProject?.id)
         setPreviewHtml(html)
       } catch (e) {
         setPreviewError('Failed to load preview')
@@ -169,7 +169,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
       }
     }
     fetchPreview()
-  }, [previewOpen, node, currentProjectPath])
+  }, [previewOpen, node, currentProjectPath, currentProject?.id])
 
   const handleSave = async () => {
     const saved = currentNode()

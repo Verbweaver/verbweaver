@@ -27,7 +27,7 @@ import CustomNode from '../components/graph/CustomNode'
 import NodeContextMenu from '../components/graph/NodeContextMenu'
 import RemoveLinksModal from '../components/common/RemoveLinksModal'
 import SharedCreateLinkModal from '../components/common/CreateLinkModal'
-import { FileStorage, StoredFile } from '../utils/fileStorage'
+import { saveUploads } from '../utils/imageUpload'
 import { getLinkedNodes } from '../utils/nodeLinks'
 import { attachFilesToNode } from '../utils/nodeAttachments'
 import { ListTree, Loader2, LineChart, Network, Layers, HelpCircle, ImageDown } from 'lucide-react'
@@ -2275,22 +2275,8 @@ function GraphView() {
           const files = e.target.files
           if (!files) return
           try {
-            const uploaded: StoredFile[] = []
-            for (const f of Array.from(files)) {
-              const sf = await FileStorage.uploadFile(f, 'upload')
-              if (sf) uploaded.push(sf)
-            }
-            const { currentProjectPath } = useProjectStore.getState()
-            if (isElectron() && window.electronAPI && currentProjectPath) {
-              for (const sf of uploaded) {
-                const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
-                  ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)
-                  : sf.path
-                const absMeta = `${currentProjectPath}/${rel}.metadata.md`
-                const meta = `---\nid: upload-${Date.now()}-${Math.random().toString(36).slice(2)}\ntitle: ${sf.originalName}\ntype: file\ntask:\n  tracked: false\n---\n`
-                await window.electronAPI.writeFile(absMeta, meta)
-              }
-            }
+            // Saves to uploads/ with a .metadata.md per file, on desktop and web (#178)
+            await saveUploads(Array.from(files))
             await loadNodes()
             toast.success('File(s) uploaded')
           } catch (err) {
