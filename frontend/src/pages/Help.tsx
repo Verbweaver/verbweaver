@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTabStore } from '../store/tabStore';
 import { FileText } from 'lucide-react';
@@ -390,9 +390,73 @@ export default function Help() {
         pos = nextPos;
       }
       // Restore focus to input (typing should continue seamlessly)
-      try { findInputRef.current?.focus() } catch {}
+      try { findInputRef.current?.focus({ preventScroll: true }) } catch {}
     } catch {}
   };
+
+  // The page itself, kept between renders: rebuilding it (e.g. on every find-bar keystroke) made
+  // React remount its headings, links and images, which moved the find hit mid-scroll.
+  const renderedDoc = useMemo(() => (
+    <ReactMarkdown
+      remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+      rehypePlugins={[rehypeUniqueHeadingIds, rehypeHighlight]}
+      components={{ 
+        ...headingComponents,
+        img: ({ src, alt, title }) => <DocImage src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />,
+        pre: ({ children, ...props }: any) => (
+          <pre {...props} className="bg-muted p-4 rounded-lg overflow-x-auto text-sm">
+            {children}
+          </pre>
+        ),
+        a: ({ node, href, children, ...props }) => {
+          if (href && href.startsWith('#')) {
+            return (
+              <a
+                {...props}
+                href={href}
+                onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                  e.preventDefault();
+                  scrollToSection(decodeURIComponent(href.slice(1)));
+                }}
+                className="text-primary hover:underline cursor-pointer"
+              >
+                {children}
+              </a>
+            );
+          }
+          if (href && !href.startsWith('http') && !href.startsWith('#')) {
+            const [docHref, anchor = ''] = href.split('#');
+            const cleanedHref = docHref.replace(/^\.?\//, '');
+            const targetFile = docFiles.find(f => f.path.toLowerCase() === cleanedHref.toLowerCase());
+            if (targetFile) {
+              return (
+                <a
+                  {...props}
+                  href={targetFile.path}
+                  onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                    e.preventDefault();
+                    openDoc(targetFile.path, decodeURIComponent(anchor));
+                  }}
+                  className="text-primary hover:underline cursor-pointer"
+                >
+                  {children}
+                </a>
+              );
+            }
+            // e.g. a doc that isn't shown on this platform: keep the words, drop the link
+            return <span>{children}</span>;
+          }
+          return (
+            <a {...props} href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+              {children}
+            </a>
+          );
+        },
+      }}
+    >
+      {docContent}
+    </ReactMarkdown>
+  ), [docContent, docFiles, openDoc]);
 
   if (isLoading && docFiles.length === 0 && !error) {
     return <div className="p-6 text-center">Loading documentation...</div>;
@@ -443,7 +507,9 @@ export default function Help() {
         </div>
       </div>
 
-      <div className="flex-1 p-6 overflow-y-auto relative" id="help-doc-container" onScroll={handleDocScroll}>
+      {/* The find bar sits outside the scrolling page: inside it, focusing the box scrolled the
+          page back to the top, and its own text was searched along with the page */}
+      <div className="flex-1 relative min-w-0">
         {showFind && (
           <div className="absolute top-2 right-2 z-10 bg-background border border-border rounded shadow p-2 flex items-center gap-2">
             <input
@@ -470,6 +536,7 @@ export default function Help() {
             <button className="text-xs px-2 py-1 border rounded hover:bg-accent" onClick={()=> setShowFind(false)}>Close</button>
           </div>
         )}
+      <div className="h-full p-6 overflow-y-auto" id="help-doc-container" onScroll={handleDocScroll}>
         {isLoading && !docContent && (
           <div className="flex justify-center items-center h-full">
             <p className="text-muted-foreground">Loading content...</p>
@@ -483,65 +550,7 @@ export default function Help() {
         )}
         {!isLoading && !error && docContent && (
           <div className="prose prose-slate dark:prose-invert max-w-none prose-sm md:prose-base">
-            <ReactMarkdown
-              remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-              rehypePlugins={[rehypeUniqueHeadingIds, rehypeHighlight]}
-              components={{ 
-                ...headingComponents,
-                img: ({ src, alt, title }) => <DocImage src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />,
-                pre: ({ children, ...props }: any) => (
-                  <pre {...props} className="bg-muted p-4 rounded-lg overflow-x-auto text-sm">
-                    {children}
-                  </pre>
-                ),
-                a: ({ node, href, children, ...props }) => {
-                  if (href && href.startsWith('#')) {
-                    return (
-                      <a
-                        {...props}
-                        href={href}
-                        onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                          e.preventDefault();
-                          scrollToSection(decodeURIComponent(href.slice(1)));
-                        }}
-                        className="text-primary hover:underline cursor-pointer"
-                      >
-                        {children}
-                      </a>
-                    );
-                  }
-                  if (href && !href.startsWith('http') && !href.startsWith('#')) {
-                    const [docHref, anchor = ''] = href.split('#');
-                    const cleanedHref = docHref.replace(/^\.?\//, '');
-                    const targetFile = docFiles.find(f => f.path.toLowerCase() === cleanedHref.toLowerCase());
-                    if (targetFile) {
-                      return (
-                        <a
-                          {...props}
-                          href={targetFile.path}
-                          onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                            e.preventDefault();
-                            openDoc(targetFile.path, decodeURIComponent(anchor));
-                          }}
-                          className="text-primary hover:underline cursor-pointer"
-                        >
-                          {children}
-                        </a>
-                      );
-                    }
-                    // e.g. a doc that isn't shown on this platform: keep the words, drop the link
-                    return <span>{children}</span>;
-                  }
-                  return (
-                    <a {...props} href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                      {children}
-                    </a>
-                  );
-                },
-              }}
-            >
-              {docContent}
-            </ReactMarkdown>
+            {renderedDoc}
           </div>
         )}
         {!isLoading && !error && !docContent && (
@@ -549,6 +558,7 @@ export default function Help() {
                 <p className="text-muted-foreground">Select a document to view its content, or no content available.</p>
             </div>
         )}
+      </div>
       </div>
     </div>
   );
