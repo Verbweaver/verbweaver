@@ -137,6 +137,32 @@ test.describe('Tabs', () => {
     await expect(editorSections.getByRole('button', { name: 'Characters', exact: true })).toHaveCount(0);
   });
 
+  test('the Help sidebar highlights the section you have scrolled to', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await openProject(win, projectPath);
+    await openNav(win, 'Help');
+    await win.getByRole('button', { name: 'Graph View', exact: true }).click();
+    await expect(win.locator('#help-doc-container h1').first()).toHaveText('Graph View');
+    const sections = win.getByRole('navigation', { name: 'Sections of Graph View' });
+    const current = sections.locator('[aria-current="location"]');
+    // Scroll the page itself (not through the sidebar or the URL)
+    const scrollTo = (id) => win.locator(`#help-doc-container #${id}`).evaluate((h) => h.scrollIntoView({ block: 'start' }));
+
+    // At the top of the page, before any section, nothing is highlighted
+    await expect(current).toHaveCount(0);
+
+    await scrollTo('outline');
+    await expect(current).toHaveText('Outline');
+    await scrollTo('group');
+    await expect(current).toHaveText('Group');
+
+    // A sub-section lights up when its section is open, else its section does
+    await scrollTo('arranging-cards');
+    await expect(current).toHaveText('Mind Map');
+    await sections.getByRole('button', { name: 'Show sub-sections of Mind Map' }).click();
+    await expect(current).toHaveText('Arranging cards');
+  });
+
   test('an Editor tab with no file can be switched to (#164)', async ({ tabs }) => {
     const { win, projectPath } = tabs;
     // Opening a project seeds README.md, so remove it afterwards

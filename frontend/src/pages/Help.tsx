@@ -353,11 +353,56 @@ export default function Help() {
     else openDoc(docPath, id);
   };
 
+  // The section you're reading: the last listed heading at or above the top of the page view.
+  // At the very bottom, short last sections can't reach the top, so the one you asked for wins
+  // if it's on screen, else the last heading.
+  const [scrolledSection, setScrolledSection] = useState<string | null>(null);
+  useEffect(() => {
+    const container = document.getElementById('help-doc-container');
+    const ids = sections.flatMap((s) => [s.id, ...s.children.map((c) => c.id)]);
+    if (!container || ids.length === 0) { setScrolledSection(null); return; }
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const view = container.getBoundingClientRect();
+      const headings = ids
+        .map((id) => document.getElementById(id))
+        .filter((h): h is HTMLElement => h !== null);
+      let current: string | null = null;
+      for (const h of headings) {
+        if (h.getBoundingClientRect().top <= view.top + 24) current = h.id;
+        else break;
+      }
+      if (container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
+        const asked = requestedSection ? document.getElementById(requestedSection) : null;
+        const askedTop = asked?.getBoundingClientRect().top;
+        current = asked && askedTop !== undefined && askedTop >= view.top - 24 && askedTop < view.bottom && ids.includes(asked.id)
+          ? asked.id
+          : headings[headings.length - 1]?.id ?? current;
+      }
+      setScrolledSection(current);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update();
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      container.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [sections, requestedSection]);
+  // A sub-section hidden in a closed section lights up its section instead
+  const highlightedSection = (() => {
+    if (!scrolledSection) return null;
+    const parent = sections.find((s) => s.children.some((c) => c.id === scrolledSection));
+    return parent && !expanded.has(parent.id) ? parent.id : scrolledSection;
+  })();
+
   const sectionButton = (docPath: string, section: DocSection) => (
     <button
       onClick={() => openSection(docPath, section.id)}
+      aria-current={highlightedSection === section.id ? 'location' : undefined}
       className={`block flex-1 min-w-0 w-full text-left text-xs py-1 px-2 rounded hover:bg-accent truncate ${
-        requestedSection === section.id ? 'text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
+        highlightedSection === section.id ? 'text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
       }`}
       title={section.title}
     >
