@@ -6,6 +6,7 @@ from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 import logging
 import os
 import yaml
@@ -16,6 +17,7 @@ from app.db.session import get_db
 from app.models import Project
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse # GitConfigBase removed as initialize_project returns it
 from app.services.git_service import GitService
+from app.services.project_readme import write_project_readme
 from app.core.config import settings
 # from app.services.node_service import NodeService # No longer needed
 from app.core.security import get_current_user
@@ -103,6 +105,8 @@ async def create_project(
 
     # 4. Instantiate GitService with the persisted project model (which now has an ID)
     git_service = GitService(project=db_project)
+    # initialize_project edits git_config in place, so keep a copy to tell whether it changed
+    git_config_before = dict(db_project.git_config or {})
     
     # 5. Initialize the project repository. This creates files/folders and may update git_config 
     #    (e.g., resolve to an absolute path, or set a default path if none was provided).
@@ -111,9 +115,10 @@ async def create_project(
     
     # 6. If git_config was changed by the service (e.g. path resolved or defaulted),
     #    update the project in the database.
-    if db_project.git_config != updated_git_config_schema.dict():
-        logger.info(f"Git config changed during initialization. Old: {db_project.git_config}, New: {updated_git_config_schema.dict()}")
+    if git_config_before != updated_git_config_schema.dict():
+        logger.info(f"Git config changed during initialization. Old: {git_config_before}, New: {updated_git_config_schema.dict()}")
         db_project.git_config = updated_git_config_schema.dict()
+        flag_modified(db_project, 'git_config')
         await db.commit()
         await db.refresh(db_project) # Refresh again after update
         logger.info(f"Project '{db_project.name}' (ID: {db_project.id}) git_config updated in DB.")
@@ -123,7 +128,7 @@ async def create_project(
     # NodeService calls for creating initial folders/templates are removed 
     # as GitService.initialize_project() now handles this.
     
-    # 7. Seed project with global templates (templates tree + README copied as-is) if available
+    # 7. Seed project with global templates (node and compiler templates) if available; GitService wrote the README
     try:
         project_path = db_project.git_config.get('path') or ''
         if project_path and os.path.isdir(settings.GLOBAL_TEMPLATES_DIR or ''):
@@ -325,18 +330,11 @@ async def reseed_project_templates(
 
     try:
         import shutil
-        # README: copy from global templates if present (prefer projects/ then project/), overwrite existing
+        # README: write it only if the project has none, with the name and description filled in
         try:
-            candidates = [
-                os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'projects', 'README.md'),
-                os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'project', 'README.md'),
-            ]
-            for c in candidates:
-                if os.path.exists(c):
-                    shutil.copy2(c, os.path.join(project_path, 'README.md'))
-                    break
+            write_project_readme(project_path, project.name, project.description)
         except Exception as e:
-            logger.warning(f"Failed to copy README during reseed: {e}")
+            logger.warning(f"Failed to write README during reseed: {e}")
 
         # templates tree from global store
         src_templates = os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'templates')

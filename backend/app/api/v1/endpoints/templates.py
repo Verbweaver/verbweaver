@@ -13,6 +13,7 @@ from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models import User, Project
 from app.services.node_service import NodeService
+from app.services.project_readme import default_project_readme
 from app.schemas.template import TemplateResponse, CreateTemplateData, CreateNodeFromTemplateData
 
 router = APIRouter()
@@ -31,34 +32,10 @@ def _seed_defaults() -> None:
     root = Path(settings.GLOBAL_TEMPLATES_DIR)
     _ensure_dirs()
 
-    # Project README template
+    # Project README template (from assets/templates/projects/README.md)
     readme_path = root / 'project' / 'README.md'
     if not readme_path.exists():
-        readme_path.write_text(
-            """# {{ PROJECT_NAME }}
-
-Welcome to your Verbweaver project.
-
-## Getting Started
-
-Project description: {{ PROJECT_DESCRIPTION }}
-
-Verbweaver organizes ideas and tasks as Markdown files under the `nodes/` folder. Each node can be a task; task fields live in YAML frontmatter.
-
-### Project Structure
-
-- `nodes/` — content and task nodes (Markdown)
-- `uploads/` — files you attach to nodes
-- `templates/` — templates for new nodes and compiler exports
-- `.verbweaver/` — project settings and internal data
-
-### Views
-
-- Graph, Tasks (Board/Calendar/To‑Do), Editor, Version Control, Compiler
-
-""",
-            encoding='utf-8'
-        )
+        readme_path.write_text(default_project_readme(), encoding='utf-8')
 
     # Node template: copy from repository assets
     empty_nodes_dir = root / 'templates' / 'nodes'
