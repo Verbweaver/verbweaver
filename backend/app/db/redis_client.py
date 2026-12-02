@@ -1,5 +1,5 @@
 import redis.asyncio as redis
-from typing import Optional, Union, Any, Dict
+from typing import Optional, Any, Dict
 import json
 
 from app.core.config import settings

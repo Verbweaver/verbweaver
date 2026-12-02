@@ -1,16 +1,21 @@
 import { useState, useEffect, useCallback } from 'react'
-import { FileDown, FileText, Book, Package, Globe, Code, Loader2, FileType, AlertTriangle } from 'lucide-react'
+import { FileDown, FileText, Book, Globe, Code, Loader2, AlertTriangle } from 'lucide-react'
 import { useProjectStore } from '../store/projectStore'
 import { useTabStore } from '../store/tabStore'
-import { EXPORT_FORMATS } from '@verbweaver/shared'
+import { HELP_DOCS, isElectron, type DependencyStatus } from '@verbweaver/shared'
+import HelpButton from '../components/HelpButton'
+import { useOpenHelp } from '../hooks/useOpenHelp'
 import toast from 'react-hot-toast'
 import { api } from '../services/auth'
-import { compilerApi } from '../api/compilerApi'
+import { compilerApi, type InstalledFonts } from '../api/compilerApi'
+import FontSelect from '../components/FontSelect'
 import NodeSelector, { NodeFilterState } from '../components/NodeSelector'
+import { normalizeFilters } from '../utils/nodeFilters'
 import NodeOrderingPanel from '../components/NodeOrderingPanel'
 import { editorApi } from '../api/editorApi'
 import Tooltip from '../components/ui/Tooltip'
 import TableEditorDialog from '../components/TableEditorDialog'
+import { getDependencyStatus, openInstallUrl } from '../utils/dependencies'
 
 interface ExportFormat {
   id: string
@@ -65,16 +70,33 @@ const exportFormats: ExportFormat[] = [
   }
 ]
 
+type LayoutPageSize = 'default' | 'a4' | 'letter' | 'a5'
+type LayoutFontSize = 'default' | 'small' | 'medium' | 'large'
+type LayoutMargins = 'default' | 'narrow' | 'normal' | 'wide'
+type LayoutLineSpacing = 'default' | 'single' | '1.5' | 'double'
+
+// Formats whose Pandoc output reads the layout settings
+const LAYOUT_FORMATS = ['pdf', 'html']
+// Formats that can carry fonts (#52). Markdown output is plain text.
+const FONT_FORMATS = ['pdf', 'html', 'epub', 'docx', 'odt']
+
 interface CompileOptions {
   includeMetadata: boolean
   includeToc: boolean
   includeIndex: boolean
   includeBibliography: boolean
   embedUploadedFiles: boolean
-  pageSize: 'A4' | 'Letter' | 'A5'
-  fontSize: 'small' | 'medium' | 'large'
-  margins: 'narrow' | 'normal' | 'wide'
-  lineSpacing: 'single' | '1.5' | 'double'
+  // Layout (PDF and HTML only). 'default' leaves the template's or Pandoc's own setting.
+  // New key names (#143): the old pageSize/fontSize/margins/lineSpacing keys were never
+  // shown or used, so configurations saved with them must not suddenly change output.
+  layoutPageSize: LayoutPageSize
+  layoutFontSize: LayoutFontSize
+  layoutMargins: LayoutMargins
+  layoutLineSpacing: LayoutLineSpacing
+  // Document font (#52). '' keeps the template's `mainfont`, or the format's default.
+  layoutFont: string
+  // Font for the page details ("Metadata") sections. '' = same as the main font.
+  metadataFont: string
   // Advanced
   maxVariablePasses?: number
   reprocessNodesInPasses?: boolean
@@ -98,15 +120,9 @@ function CompilerView() {
   const [author, setAuthor] = useState('')
   const [selectedNodes, setSelectedNodes] = useState<string[]>([])
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
-  const [filters, setFilters] = useState<NodeFilterState | undefined>(undefined)
-  const [dependencies, setDependencies] = useState<Array<{
-    name: string;
-    available: boolean;
-    version?: string;
-    installUrl?: string;
-    installInstructions?: string;
-  }>>([])
-  const [checkingDependencies, setCheckingDependencies] = useState(false)
+  // Several filters (#167); older saves hold a single object, see normalizeFilters
+  const [filters, setFilters] = useState<NodeFilterState[] | undefined>(undefined)
+  const [dependencies, setDependencies] = useState<DependencyStatus[]>([])
   const [orderedNodes, setOrderedNodes] = useState<string[]>([])
   const [selectedFormat, setSelectedFormat] = useState<string>('markdown')
   const [selectedTemplate, setSelectedTemplate] = useState<string>('')
@@ -120,6 +136,9 @@ function CompilerView() {
   const [docVarErrors, setDocVarErrors] = useState<Record<string, string>>({})
   const [openTableVar, setOpenTableVar] = useState<string | null>(null)
   const [templateMessages, setTemplateMessages] = useState<string[]>([])
+  // Fonts installed where exports run; null until loaded (or if loading failed)
+  const [installedFonts, setInstalledFonts] = useState<InstalledFonts | null>(null)
+  const openHelp = useOpenHelp()
   const [isCompiling, setIsCompiling] = useState(false)
   const [compileProgress, setCompileProgress] = useState(0)
   const [options, setOptions] = useState<CompileOptions>({
@@ -128,10 +147,12 @@ function CompilerView() {
     includeIndex: false,
     includeBibliography: false,
     embedUploadedFiles: true,
-    pageSize: 'A4',
-    fontSize: 'medium',
-    margins: 'normal',
-    lineSpacing: '1.5',
+    layoutPageSize: 'default',
+    layoutFontSize: 'default',
+    layoutMargins: 'default',
+    layoutLineSpacing: 'default',
+    layoutFont: '',
+    metadataFont: '',
     maxVariablePasses: 5,
     reprocessNodesInPasses: true,
     showUnresolvedMarkers: false
@@ -145,7 +166,6 @@ function CompilerView() {
   // Flag to prevent saving state during restoration
   const [isRestoring, setIsRestoring] = useState(false)
   // Flag to track if we've attempted restoration
-  const [hasAttemptedRestoration, setHasAttemptedRestoration] = useState(false)
   // Flag to prevent initial save when component first mounts
   const [hasInitialized, setHasInitialized] = useState(false)
 
@@ -203,7 +223,7 @@ function CompilerView() {
         if (state.docVars) setDocVars(state.docVars)
         if (state.options) setOptions(prev => ({ ...prev, ...state.options }))
         if (state.expandedDirs) setExpandedDirs(new Set(state.expandedDirs))
-        if ((state as any).filters) setFilters((state as any).filters as NodeFilterState)
+        if ((state as any).filters) setFilters(normalizeFilters((state as any).filters))
         setHasRestoredState(true)
         console.log('[Compiler] State restored, setting hasRestoredState to true')
         
@@ -286,20 +306,22 @@ function CompilerView() {
     }
   }, [currentProject, selectedFormat])
 
+  // Load installed fonts for the Font setting (#52)
+  useEffect(() => {
+    let cancelled = false
+    compilerApi.getFonts()
+      .then((fonts) => { if (!cancelled) setInstalledFonts(fonts) })
+      .catch((error) => console.error('Failed to load installed fonts:', error))
+    return () => { cancelled = true }
+  }, [])
+
   // Check dependencies on mount (desktop only)
   useEffect(() => {
     const checkDependencies = async () => {
-      const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
-      if (isElectron) {
-        try {
-          setCheckingDependencies(true);
-          const deps = await (window as any).electronAPI.checkDependencies();
-          setDependencies(deps);
-        } catch (error) {
-          console.error('Failed to check dependencies:', error);
-        } finally {
-          setCheckingDependencies(false);
-        }
+      try {
+        setDependencies(await getDependencyStatus());
+      } catch (error) {
+        console.error('Failed to check dependencies:', error);
       }
     };
     
@@ -354,6 +376,7 @@ function CompilerView() {
       setTemplateMessages([])
       setNodeVariables({})
       setDocVars({})
+      setOptions(prev => ({ ...prev, layoutFont: '', metadataFont: '' }))
     }
   }
 
@@ -364,6 +387,11 @@ function CompilerView() {
     const schema = (templateContent && (templateContent as any).schema) || null
     setTemplateSchema(schema)
     setTemplateMessages(Array.isArray((templateContent as any).messages) ? (templateContent as any).messages : [])
+    // Pre-fill the Font with the template's own font (#52)
+    if (!preserveExisting) {
+      const defaults = templateContent?.layout_defaults || {}
+      setOptions(prev => ({ ...prev, layoutFont: defaults.mainfont || '', metadataFont: defaults.metadatafont || '' }))
+    }
 
     // Merge/initialize custom variables by name
     const names: string[] = (templateContent.custom_variables || []).filter((name: string) => !(name === 'it' || String(name).startsWith('it.')))
@@ -736,6 +764,8 @@ function CompilerView() {
       // 1) Schema variables: normalize by type
       if (templateSchema && templateSchema.variables) {
         Object.entries<any>(templateSchema.variables).forEach(([key, def]) => {
+          // Computed variables are calculated by the compiler; sending the form's value would override them
+          if (def?.compute) return
           let v = docVars[key]
           if (def?.type === 'number' && v !== '' && v !== undefined) {
             const n = Number(v); if (!Number.isNaN(n)) v = n
@@ -805,11 +835,11 @@ function CompilerView() {
         }
 
         // Classify and surface helpful guidance
-        if (/Pandoc conversion failed:.*rerunfilecheck\.sty/i.test(detail)) {
+        if (/Pandoc (PDF )?conversion failed:.*rerunfilecheck\.sty/i.test(detail)) {
           toast.error('PDF export failed: LaTeX package rerunfilecheck.sty is missing. Enable "Install missing packages on-the-fly" in MiKTeX Console (Settings → General → Always), then retry.')
-        } else if (/Pandoc conversion failed:.*xelatex/i.test(detail)) {
+        } else if (/Pandoc (PDF )?conversion failed:.*xelatex/i.test(detail)) {
           toast.error('PDF export failed: xelatex not found. Install a LaTeX distribution (MiKTeX/TeX Live) and ensure it is on PATH.')
-        } else if (/Pandoc conversion failed:.*pdflatex/i.test(detail)) {
+        } else if (/Pandoc (PDF )?conversion failed:.*pdflatex/i.test(detail)) {
           toast.error('PDF export failed: pdflatex not found. Install a LaTeX distribution (MiKTeX/TeX Live) and ensure it is on PATH.')
         } else if (/Template not found/i.test(detail)) {
           toast.error('Template not found. Please reselect a template or reseed templates in project settings.')
@@ -872,7 +902,10 @@ function CompilerView() {
       <div className="flex-1 flex flex-col">
         <div className="p-6 space-y-6 overflow-y-auto h-full">
           <div>
-            <h1 className="text-2xl font-bold mb-2">Export Document</h1>
+            <div className="flex items-center gap-1 mb-2">
+              <h1 className="text-2xl font-bold">Export Document</h1>
+              <HelpButton doc={HELP_DOCS.COMPILER} label="Compiler" />
+            </div>
             <p className="text-muted-foreground">
               Configure and export your project as a document
             </p>
@@ -897,12 +930,7 @@ function CompilerView() {
                         {dep.installUrl && (
                           <button
                             onClick={() => {
-                              const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
-                              if (isElectron) {
-                                (window as any).electronAPI.openInstallUrl(dep.installUrl!);
-                              } else {
-                                window.open(dep.installUrl, '_blank');
-                              }
+                              void openInstallUrl(dep.installUrl!);
                             }}
                             className="text-xs text-amber-700 dark:text-amber-300 hover:underline"
                           >
@@ -1013,7 +1041,9 @@ function CompilerView() {
                         <div className="text-xs font-medium flex items-center">
                           <span>{def?.label || key}</span><Badges def={def} />
                         </div>
-                        {def?.type === 'number' ? (
+                        {def?.compute ? (
+                          <div className="text-xs text-muted-foreground">Calculated when you export</div>
+                        ) : def?.type === 'number' ? (
                           <div>
                             <input type="number" className={`w-full px-2 py-1 border rounded bg-background text-sm ${docVarErrors[key] ? 'border-destructive' : 'border-input'}`} value={docVars[key] ?? ''} onChange={(e)=>setDocVars(prev=>({ ...prev, [key]: e.target.value }))} />
                             {docVarErrors[key] && <div className="text-[10px] text-destructive mt-1">{docVarErrors[key]}</div>}
@@ -1079,7 +1109,7 @@ function CompilerView() {
                               value={docVars[key] || { columns: Array.isArray(def?.columnsDefault)? def.columnsDefault : ['Task'], rows: [] }}
                               onChange={(val)=>setDocVars(prev=>({ ...prev, [key]: val }))}
                               onClose={()=>setOpenTableVar(null)}
-                              isElectron={typeof window !== 'undefined' && (window as any).electronAPI !== undefined}
+                              isElectron={isElectron()}
                             />
                           </div>
                         ) : (
@@ -1212,6 +1242,107 @@ function CompilerView() {
             </label>
           </div>
 
+          {/* Fonts (#52) */}
+          {FONT_FORMATS.includes(selectedFormat) && (
+            <div className="space-y-2" data-testid="compiler-font">
+              <h3 className="font-semibold">Font</h3>
+              <FontSelect
+                label="Main font"
+                ariaLabel="Font"
+                value={options.layoutFont ?? ''}
+                onChange={(font) => updateOption('layoutFont', font)}
+                fonts={installedFonts}
+                emptyLabel="Template default"
+                forPdf={selectedFormat === 'pdf'}
+                onOpenHelp={() => openHelp(HELP_DOCS.FONTS)}
+              />
+              {options.includeMetadata && (
+                <FontSelect
+                  label="Metadata font"
+                  ariaLabel="Metadata font"
+                  value={options.metadataFont ?? ''}
+                  onChange={(font) => updateOption('metadataFont', font)}
+                  fonts={installedFonts}
+                  emptyLabel="Same as main font"
+                  forPdf={selectedFormat === 'pdf'}
+                  onOpenHelp={() => openHelp(HELP_DOCS.FONTS)}
+                />
+              )}
+              <p className="text-xs text-muted-foreground">
+                "Template default" keeps the template's font.
+                {options.includeMetadata && ' The metadata font is used for each page\'s Metadata section.'}
+              </p>
+            </div>
+          )}
+
+          {/* Layout (PDF and HTML) */}
+          {LAYOUT_FORMATS.includes(selectedFormat) && (
+            <div className="space-y-3" data-testid="compiler-layout">
+              <h3 className="font-semibold">Layout</h3>
+              <p className="text-xs text-muted-foreground">
+                "Template default" keeps whatever the template sets.
+              </p>
+              {selectedFormat === 'pdf' && (
+                <label className="flex items-center gap-3">
+                  <span className="text-sm w-28">Page size</span>
+                  <select
+                    aria-label="Page size"
+                    className="px-2 py-1 border border-input rounded bg-background text-sm"
+                    value={options.layoutPageSize ?? 'default'}
+                    onChange={(e) => updateOption('layoutPageSize', e.target.value as LayoutPageSize)}
+                  >
+                    <option value="default">Template default</option>
+                    <option value="a4">A4</option>
+                    <option value="letter">Letter</option>
+                    <option value="a5">A5</option>
+                  </select>
+                </label>
+              )}
+              <label className="flex items-center gap-3">
+                <span className="text-sm w-28">Font size</span>
+                <select
+                  aria-label="Font size"
+                  className="px-2 py-1 border border-input rounded bg-background text-sm"
+                  value={options.layoutFontSize ?? 'default'}
+                  onChange={(e) => updateOption('layoutFontSize', e.target.value as LayoutFontSize)}
+                >
+                  <option value="default">Template default</option>
+                  <option value="small">Small</option>
+                  <option value="medium">Medium</option>
+                  <option value="large">Large</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-3">
+                <span className="text-sm w-28">Margins</span>
+                <select
+                  aria-label="Margins"
+                  className="px-2 py-1 border border-input rounded bg-background text-sm"
+                  value={options.layoutMargins ?? 'default'}
+                  onChange={(e) => updateOption('layoutMargins', e.target.value as LayoutMargins)}
+                >
+                  <option value="default">Template default</option>
+                  <option value="narrow">Narrow</option>
+                  <option value="normal">Normal</option>
+                  <option value="wide">Wide</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-3">
+                <span className="text-sm w-28">Line spacing</span>
+                <select
+                  aria-label="Line spacing"
+                  className="px-2 py-1 border border-input rounded bg-background text-sm"
+                  value={options.layoutLineSpacing ?? 'default'}
+                  onChange={(e) => updateOption('layoutLineSpacing', e.target.value as LayoutLineSpacing)}
+                >
+                  <option value="default">Template default</option>
+                  <option value="single">Single</option>
+                  <option value="1.5">1.5</option>
+                  <option value="double">Double</option>
+                </select>
+              </label>
+            </div>
+          )}
+
           {/* Advanced options */}
           <details className="space-y-3 border rounded p-3">
             <summary className="cursor-pointer font-semibold">Advanced</summary>
@@ -1289,7 +1420,6 @@ function CompilerView() {
                     try {
                       const text = await file.text()
                       const cfg = JSON.parse(text)
-                      const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
                       // Normalize template path separators
                       let normalizedTemplate = typeof cfg.selectedTemplate === 'string' ? String(cfg.selectedTemplate).replace(/\\/g, '/') : undefined
@@ -1323,7 +1453,7 @@ function CompilerView() {
                       let safeDocVars = (cfg.docVars && typeof cfg.docVars === 'object') ? { ...cfg.docVars } : undefined
                       try {
                         if (safeDocVars) {
-                          const isWebLimited = !isElectron
+                          const isWebLimited = !isElectron()
                           const MAX_WEB_COLUMNS = 256
                           const MAX_WEB_CELL_LEN = 2000
                           Object.keys(safeDocVars).forEach((k) => {

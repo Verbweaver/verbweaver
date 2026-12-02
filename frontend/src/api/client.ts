@@ -1,9 +1,6 @@
 import axios, { AxiosInstance } from 'axios'
-import { getApiUrl, configManager } from '@verbweaver/shared'
+import { getApiUrl, configManager, isElectron } from '@verbweaver/shared'
 import { useAuthStore } from '../services/auth'
-
-// Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 // Create axios instance
 export const apiClient: AxiosInstance = axios.create({
@@ -17,7 +14,7 @@ export const apiClient: AxiosInstance = axios.create({
 // Update base URL dynamically (for Electron)
 if (typeof window !== 'undefined') {
   // For Electron, wait for ConfigManager to initialize and then update the base URL
-  if (isElectron && window.electronAPI) {
+  if (isElectron() && window.electronAPI) {
     // Initialize ConfigManager and update base URL
     configManager.initializeForElectron().then(() => {
       const electronApiUrl = configManager.getApiBaseUrl();
@@ -25,10 +22,6 @@ if (typeof window !== 'undefined') {
         console.log('[API Client] Updating base URL for Electron:', electronApiUrl);
         apiClient.defaults.baseURL = electronApiUrl;
       }
-    }).catch(error => {
-      console.error('[API Client] Failed to initialize Electron backend URL:', error);
-      // Fallback to default URL
-      apiClient.defaults.baseURL = 'http://127.0.0.1:8000/api/v1';
     });
   }
   
@@ -55,7 +48,7 @@ apiClient.interceptors.request.use(
     const token = useAuthStore.getState().accessToken
     
     // For desktop app, use desktop-token
-    if (isElectron) {
+    if (isElectron()) {
       config.headers.Authorization = 'Bearer desktop-token'
     } else if (token) {
       config.headers.Authorization = `Bearer ${token}`
@@ -73,7 +66,7 @@ apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
     // Don't redirect desktop users to login
-    if (error.response?.status === 401 && !isElectron) {
+    if (error.response?.status === 401 && !isElectron()) {
       // Only redirect if user was previously authenticated (has a token) and we're not already on login page
       const { accessToken, isAuthenticated } = useAuthStore.getState()
       const currentPath = window.location.pathname
@@ -81,7 +74,6 @@ apiClient.interceptors.response.use(
       if (accessToken && isAuthenticated && currentPath !== '/login') {
         console.log('[API Client] 401 error with valid token, redirecting to login');
         // Token expired or invalid for web users only
-        localStorage.removeItem('verbweaver_token')
         window.location.href = '/login'
       } else {
         console.log('[API Client] 401 error but not redirecting - no token or already on login page');

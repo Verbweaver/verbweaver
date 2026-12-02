@@ -4,10 +4,9 @@ Git service for repository operations
 
 import os
 import subprocess
-from typing import Dict, Any, List, Optional
+from typing import List, Optional
 from pathlib import Path
 import aiofiles
-import asyncio
 import shutil # Added for directory deletion
 
 from app.schemas.project import GitConfigBase
@@ -65,7 +64,7 @@ class GitService:
                 subprocess.run(['git', 'init', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
             except subprocess.CalledProcessError:
                 # Fallback for older Git versions: legacy init, then create main branch
-                init_result = subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
+                subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
                 # Best-effort branch switch/creation to main; ignore errors so we don't block project creation
                 try:
                     subprocess.run(['git', 'checkout', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
@@ -249,8 +248,3 @@ Thumbs.db
             print(f"Error deleting repository at {self.repo_path}: {e}")
             # Potentially raise an exception or handle more gracefully
     
-    async def delete_repository(self, git_config: Dict[str, Any]):
-        """Delete a git repository"""
-        # TODO: Implement repository deletion if needed
-        pass 
-

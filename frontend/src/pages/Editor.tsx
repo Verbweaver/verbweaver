@@ -1,48 +1,59 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
-import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo } from 'lucide-react'
+import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
 import { editorApi } from '../api/editorApi'
 import { useProjectStore } from '../store/projectStore'
 import { useEditorStore } from '../store/editorStore'
 import { useThemeStore } from '../store/themeStore'
-import { useTabStore } from '../store/tabStore'
+import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabStore'
 import EditorSidebar from '../components/editor/EditorSidebar'
+import PageDetailsPanel from '../components/editor/PageDetailsPanel'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
-import { EDITOR_DEFAULT_FONT_SIZE, STORAGE_KEYS } from '@verbweaver/shared'
+import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useNodeStore } from '../store/nodeStore'
-import { FileStorage, StoredFile } from '../utils/fileStorage'
+import { getLinkedNodes } from '../utils/nodeLinks'
+import { attachFilesToNode, deleteAttachedFile, findNodesReferencingFile, getNodeFiles, unattachFileFromNode } from '../utils/nodeAttachments'
+import { StoredFile } from '../utils/fileStorage'
+import { useOpenHelp } from '../hooks/useOpenHelp'
+import { imageMarkdown, isImageFile, renamePastedImage, saveUploads } from '../utils/imageUpload'
+import { attachImageThumbnails, mimeForPath } from '../utils/imageThumbnails'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import SharedCreateLinkModal from '../components/common/CreateLinkModal'
 import RemoveLinksModal from '../components/common/RemoveLinksModal'
+import MarkdownPreview from '../components/editor/MarkdownPreview'
+import LinksPane, { NOT_A_NODE_TITLE } from '../components/editor/LinksPane'
+import AttachmentsPane from '../components/editor/AttachmentsPane'
+import { resolveRelativePath } from '../utils/relativeLinks'
+import { usePersistedExpanded } from '../hooks/usePersistedExpanded'
 
-// Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
+// Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
+// they reload the file from disk, which would discard the edits (#87)
+const SAVE_FIRST_TITLE = 'Save your changes first'
 
 function EditorView() {
-  const { nodeId, filePath } = useParams()
+  const { filePath } = useParams()
   const navigate = useNavigate()
+  const openHelp = useOpenHelp()
   const { currentProject, currentProjectPath } = useProjectStore()
   const { theme } = useThemeStore()
   const { deleteNode } = useNodeStore()
   const { 
     currentFile, 
-    openFiles, 
     loadFile, 
     saveFile, 
     closeFile,
     updateFileContent 
   } = useEditorStore()
-  const { updateTab, findEditorTab } = useTabStore()
+  const { updateTab, findEditorTab } = useTabStore.getState()
   
   const [content, setContent] = useState('')
   const [isModified, setIsModified] = useState(false)
   const [fontSize, setFontSize] = useState(EDITOR_DEFAULT_FONT_SIZE)
   const [isPreview, setIsPreview] = useState(false)
-  const [previewHtml, setPreviewHtml] = useState<string>('')
   const [localFilePath, setLocalFilePath] = useState<string | null>(null)
   const [localFileName, setLocalFileName] = useState<string | null>(null)
   const [confirmState, setConfirmState] = useState<{ open: boolean }>({ open: false })
@@ -53,8 +64,14 @@ function EditorView() {
   const [removeLinkOpen, setRemoveLinkOpen] = useState(false)
   const [removeLinkTarget, setRemoveLinkTarget] = useState<string | null>(null)
   const [removeLinksOpen, setRemoveLinksOpen] = useState(false)
-  const [removeLinksSelected, setRemoveLinksSelected] = useState<Set<string>>(new Set())
   const editorRef = useRef<any>(null)
+  // Cursor, selection and scroll per file, kept in the file's tab so switching away and back (or
+  // restarting) puts you where you were (#169). loadedKey names the file whose content is in `content`.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null)
+  const viewStateKeyRef = useRef<string | null>(null)
+  const pendingRestoreRef = useRef<string | null>(null)
+  const viewStateSnapshotRef = useRef<{ key: string; state: unknown } | null>(null)
+  const viewStateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const monacoRef = useRef<any>(null)
   const decorationIdsRef = useRef<string[]>([])
   const decorationHrefMapRef = useRef<Map<string, string>>(new Map())
@@ -66,21 +83,9 @@ function EditorView() {
   const pendingAnchorRef = useRef<string | null>(null)
   // Defer assignments to avoid temporal dead zone; effects below are defined after variables
   const navigateToRelRef = useRef<(p: string) => void>()
-  const scheduleDecorationRefresh = useCallback(() => {
-    // Immediate attempt
-    try { updateLinkDecorationsRef.current?.() } catch {}
-    // Re-attempt on next tick
-    setTimeout(() => {
-      try { updateLinkDecorationsRef.current?.() } catch {}
-    }, 50)
-  }, [])
-  const [linksExpanded, setLinksExpanded] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED)
-      return raw === 'true'
-    } catch { return false }
-  })
   const [createLinkOpen, setCreateLinkOpen] = useState(false)
+  const [unattachTarget, setUnattachTarget] = useState<StoredFile | null>(null)
+  const [deleteFileTarget, setDeleteFileTarget] = useState<{ file: StoredFile; others: string[] } | null>(null)
 
   // Robust YAML frontmatter detection (handles BOM and leading blank lines)
   const FRONTMATTER_RE = /^\uFEFF?(?:\s*\r?\n)*---\s*[\r\n][\s\S]*?[\r\n]---\s*(?:[\r\n]|$)/
@@ -97,7 +102,7 @@ function EditorView() {
 
   // Resolve current node path (project-relative in Electron; API path in web)
   const resolvedNodePath = useMemo(() => {
-    if (isElectron) {
+    if (isElectron()) {
       const abs = localFilePath || (filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null)
       if (!abs) return null
       if (currentProjectPath && abs.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')) {
@@ -109,7 +114,7 @@ function EditorView() {
       return (currentFile as any).path || currentFile.id
     }
     return null
-  }, [isElectron, localFilePath, filePath, currentProjectPath, currentFile])
+  }, [localFilePath, filePath, currentProjectPath, currentFile])
 
   // Get live tracked state from store
   const trackedState = useNodeStore((s) => {
@@ -119,27 +124,35 @@ function EditorView() {
     return (n.metadata as any)?.task?.tracked !== false
   })
 
+  // Whether the open file is a node (e.g. a root README or an upload without a .metadata.md
+  // sidecar is not); node-only actions are disabled otherwise.
+  const isNode = useNodeStore((s) => {
+    if (!resolvedNodePath) return false
+    const n = s.nodes.get(resolvedNodePath)
+    return !!n && !n.isDirectory
+  })
+  const isNodeRef = useRef(false)
+
   // Resolve linked nodes (soft links) for the current node
   const linkedNodes = useNodeStore((s) => {
     if (!resolvedNodePath) return [] as Array<{ path: string; name: string; title: string; id: string }>
-    const node = s.nodes.get(resolvedNodePath)
-    if (!node) return []
-    const linkIds: string[] = Array.isArray(node.softLinks) ? node.softLinks : []
-    const results: Array<{ path: string; name: string; title: string; id: string }> = []
-    if (linkIds.length === 0) return results
-    for (const other of s.nodes.values()) {
-      if (!other.isDirectory && linkIds.includes(other.metadata?.id)) {
-        results.push({ path: other.path, name: other.name, title: other.metadata?.title || other.name, id: other.metadata?.id })
-      }
-    }
-    // De-duplicate by path
-    const uniq = new Map<string, { path: string; name: string; title: string; id: string }>()
-    results.forEach(r => uniq.set(r.path, r))
-    return Array.from(uniq.values()).sort((a, b) => a.title.localeCompare(b.title))
+    return getLinkedNodes(s.nodes.get(resolvedNodePath), s.nodes)
+      .map(other => ({ path: other.path, name: other.name, title: other.metadata?.title || other.name, id: other.metadata?.id }))
   })
+
+  // Files attached to the current node (task.files)
+  const currentNode = useNodeStore((s) => (resolvedNodePath ? s.nodes.get(resolvedNodePath) : undefined))
+  const attachedFiles = useMemo(() => getNodeFiles(currentNode), [currentNode])
+  const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, linkedNodes.length)
+  const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, attachedFiles.length)
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()
+  // Every page's details, for name suggestions in the Details bar (#177)
+  const otherPageDetails = useMemo(
+    () => Array.from(allNodes?.values?.() || []).map((n) => n?.metadata as Record<string, unknown> | undefined),
+    [allNodes]
+  )
   useEffect(() => {
     const ensureNodes = async () => {
       try {
@@ -152,16 +165,15 @@ function EditorView() {
   }, [loadNodes])
 
   const openEditorForPath = useCallback((projectRelativePath: string) => {
-    if (isElectron && currentProjectPath) {
-      const abs = `${currentProjectPath.replace(/\\/g,'/')}/${projectRelativePath.replace(/\\/g,'/')}`
-      navigate(`/editor/${encodeURIComponent(abs)}`)
-    } else {
-      navigate(`/editor/${encodeURIComponent(projectRelativePath)}`)
-    }
+    const target = isElectron() && currentProjectPath
+      ? `${currentProjectPath.replace(/\\/g,'/')}/${projectRelativePath.replace(/\\/g,'/')}`
+      : projectRelativePath
+    navigate(useTabStore.getState().openFileInTab(target))
   }, [navigate, currentProjectPath])
 
   // Now that dependencies exist, wire ref-updaters
   useEffect(() => { resolvedNodePathRef.current = resolvedNodePath }, [resolvedNodePath])
+  useEffect(() => { isNodeRef.current = isNode }, [isNode])
   useEffect(() => { isModifiedRef.current = isModified }, [isModified])
   useEffect(() => {
     const navigateFn = (projectRelativePath: string) => {
@@ -175,45 +187,9 @@ function EditorView() {
     navigateToRelRef.current = navigateFn
   }, [openEditorForPath])
 
-  // Default expand Links when there are links and no saved preference yet
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED)
-      if (raw === null && linkedNodes.length > 0) {
-        setLinksExpanded(true)
-        localStorage.setItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, 'true')
-      }
-    } catch {}
-  }, [linkedNodes.length])
-
-  const resolveRelativePath = useCallback((baseProjectRelativePath: string, rawHref: string) => {
-    // Split anchor if present
-    const [hrefPathRaw, anchorRaw] = rawHref.split('#', 2)
-    const hrefPath = hrefPathRaw || ''
-    const normalize = (baseFileRel: string, rel: string) => {
-      const base = baseFileRel.replace(/\\/g,'/').replace(/\/$/, '')
-      const parts = base.split('/')
-      // remove filename
-      parts.pop()
-      const segs = rel.replace(/\\/g,'/').split('/')
-      for (const s of segs) {
-        if (s === '' || s === '.') continue
-        if (s === '..') { if (parts.length > 0) parts.pop(); continue }
-        parts.push(s)
-      }
-      return parts.join('/')
-    }
-    let projectRel: string
-    if (hrefPath.startsWith('/')) {
-      projectRel = hrefPath.replace(/^\/+/, '') // absolute repo-relative
-    } else if (hrefPath === '' && anchorRaw) {
-      // pure anchor link
-      projectRel = baseProjectRelativePath
-    } else {
-      projectRel = normalize(baseProjectRelativePath, hrefPath)
-    }
-    return { path: projectRel, anchor: anchorRaw || null }
-  }, [])
+  // Actions that rewrite this node's front-matter need a node and no unsaved edits
+  const metadataActionDisabled = !isNode || isModified
+  const metadataActionTitle = (title: string) => (!isNode ? NOT_A_NODE_TITLE : isModified ? SAVE_FIRST_TITLE : title)
 
   const requestNavigateTo = useCallback((projectRelativePath: string) => {
     if (isModified) {
@@ -227,16 +203,16 @@ function EditorView() {
   // Refresh the current editor content from source-of-truth (after metadata changes like links)
   const refreshCurrentEditorContent = useCallback(async () => {
     try {
-      if (isElectron && (localFilePath || filePath) && window.electronAPI) {
+      if (isElectron() && (localFilePath || filePath) && window.electronAPI) {
         const abs = localFilePath || (filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null)
         if (abs) {
           const latest = await window.electronAPI.readFile(abs)
           setContent(latest)
           setIsModified(false)
         }
-      } else if (!isElectron && currentProject && resolvedNodePath) {
+      } else if (!isElectron() && currentProject && resolvedNodePath) {
         try {
-          const file = await editorApi.getFile(currentProject.id, resolvedNodePath)
+          const file = await editorApi.getFile(currentProject.id, resolvedNodePath, { raw: true })
           if (file?.content !== undefined) {
             setContent(file.content)
             setIsModified(false)
@@ -244,31 +220,13 @@ function EditorView() {
         } catch {}
       }
     } catch {}
-  }, [isElectron, localFilePath, filePath, currentProject, resolvedNodePath])
+  }, [localFilePath, filePath, currentProject, resolvedNodePath])
 
-  // Handle clicks on links inside preview HTML
-  const handlePreviewClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    let el = e.target as HTMLElement | null
-    while (el && el.tagName !== 'A') {
-      el = el.parentElement
-    }
-    if (!el || el.tagName !== 'A') return
-    const anchor = el as HTMLAnchorElement
-    const rawHref = anchor.getAttribute('href') || ''
-    if (!rawHref) return
-    // External or hash/mailto links: allow default
-    const lower = rawHref.toLowerCase()
-    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('mailto:')) {
-      return
-    }
-    // For pure anchor (#section) in preview, let browser handle default scrolling
-    if (rawHref.startsWith('#')) return
-    e.preventDefault()
-    if (!resolvedNodePath) return
-    const { path: projectRel, anchor: anchorName } = resolveRelativePath(resolvedNodePath, rawHref)
+  // A link in the preview was clicked
+  const handlePreviewNavigate = useCallback((projectRel: string, anchorName: string | null) => {
     pendingAnchorRef.current = anchorName
     requestNavigateTo(projectRel)
-  }, [resolvedNodePath, resolveRelativePath, requestNavigateTo])
+  }, [requestNavigateTo])
 
   // Persisted preference: hide YAML frontmatter in editor and preview
   interface EditorPrefsState { hideMetadata: boolean; setHideMetadata: (v: boolean) => void }
@@ -294,7 +252,7 @@ function EditorView() {
   // Load file when filePath changes (web) or in Electron
   useEffect(() => {
     const loadContent = async () => {
-      if (isElectron && filePath && window.electronAPI) {
+      if (isElectron() && filePath && window.electronAPI) {
         // For Electron, load file directly from filesystem
         try {
           const decodedPath = decodeURIComponent(filePath)
@@ -306,6 +264,7 @@ function EditorView() {
           if (hasUnsavedContent && tab.metadata?.unsavedContent) {
             // Restore unsaved content
             setContent(tab.metadata.unsavedContent)
+            setLoadedKey(decodedPath)
             setLocalFilePath(decodedPath)
             setLocalFileName(decodedPath.split(/[/\\]/).pop() || 'Unknown')
             setIsModified(true)
@@ -313,6 +272,7 @@ function EditorView() {
             // Load from file
             const fileContent = await window.electronAPI.readFile(decodedPath)
             setContent(fileContent)
+            setLoadedKey(decodedPath)
             setLocalFilePath(decodedPath)
             setLocalFileName(decodedPath.split(/[/\\]/).pop() || 'Unknown')
             setIsModified(false)
@@ -326,7 +286,7 @@ function EditorView() {
           toast.error('Failed to load file')
           navigate('/editor')
         }
-      } else if (!isElectron && filePath && currentProject) {
+      } else if (!isElectron() && filePath && currentProject) {
         // For web version, use the API with path from route
         const decoded = decodeURIComponent(filePath)
         
@@ -337,12 +297,14 @@ function EditorView() {
         if (hasUnsavedContent && tab.metadata?.unsavedContent) {
           // Restore unsaved content
           setContent(tab.metadata.unsavedContent)
+          setLoadedKey(decoded)
           setIsModified(true)
         } else {
           // Load from API
           loadFile(currentProject.id, decoded)
             .then((file) => {
               setContent(file.content)
+              setLoadedKey(decoded)
               setIsModified(false)
               try { console.debug('[Editor] loaded content (web), scheduling decoration refresh') } catch {}
               setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
@@ -359,32 +321,129 @@ function EditorView() {
     loadContent()
   }, [filePath, currentProject, loadFile, navigate, findEditorTab])
 
-  // Default open: if no file specified, try to open README.md in project root
+  // Live refresh (#172): when the open file changes outside the app, reload it if it has no
+  // unsaved edits; otherwise keep the edits and say so. diskTextRef is the file's text as last
+  // loaded or saved, so the app's own saves (which the watcher also reports) are ignored.
+  const lastExternalChange = useNodeStore(s => s.lastExternalChange)
+  const diskTextRef = useRef<string | null>(null)
+  // Files whose text changed on disk while they had unsaved edits, with the new disk text. Shown as
+  // a banner above the page until the edits are saved, reloaded from disk or dismissed, so a
+  // missed toast doesn't hide the conflict. Keyed by file so it survives switching tabs.
+  const [diskConflicts, setDiskConflicts] = useState<Record<string, string>>({})
+  const clearDiskConflict = useCallback((key: string) => {
+    setDiskConflicts(prev => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }, [])
   useEffect(() => {
+    if (!isModified) diskTextRef.current = content
+  }, [content, isModified, loadedKey])
+  // Saving (or otherwise ending up with no unsaved edits) resolves the conflict
+  useEffect(() => {
+    if (!isModified && loadedKey) clearDiskConflict(loadedKey)
+  }, [isModified, loadedKey, clearDiskConflict])
+  useEffect(() => {
+    const key = loadedKey
+    if (!lastExternalChange || !key) return
+    const norm = key.replace(/\\/g, '/')
+    const root = (currentProjectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const rel = isElectron() && root && norm.startsWith(root + '/') ? norm.slice(root.length + 1) : norm
+    const { paths } = lastExternalChange
+    if (paths.length > 0 && !paths.includes(rel)) return
+    let cancelled = false
+    ;(async () => {
+      let latest: string | undefined
+      try {
+        if (isElectron() && window.electronAPI) {
+          latest = await window.electronAPI.readFile(key)
+        } else if (currentProject) {
+          latest = (await editorApi.getFile(currentProject.id, key, { raw: true }))?.content
+        }
+      } catch {
+        return // deleted or unreadable: keep what is on screen
+      }
+      if (cancelled || latest === undefined || latest === diskTextRef.current) return
+      diskTextRef.current = latest
+      if (isModifiedRef.current) {
+        toast('This file changed on disk. Your unsaved edits are kept.', { id: `disk-change:${key}` })
+        setDiskConflicts(prev => ({ ...prev, [key]: latest as string }))
+        return
+      }
+      setContent(latest)
+      setIsModified(false)
+      if (!isElectron()) {
+        const file = useEditorStore.getState().currentFile
+        if (file) useEditorStore.getState().updateFileContent(file.id, latest)
+      }
+      setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+    })()
+    return () => { cancelled = true }
+    // Run only for new change batches, not when the file or content changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastExternalChange])
+
+  const diskConflictText = loadedKey ? diskConflicts[loadedKey] : undefined
+  // Banner action: drop the unsaved edits and show the version on disk
+  const reloadFromDisk = useCallback(() => {
+    if (!loadedKey || diskConflictText === undefined) return
+    setContent(diskConflictText)
+    setIsModified(false)
+    if (!isElectron()) {
+      const file = useEditorStore.getState().currentFile
+      if (file) useEditorStore.getState().updateFileContent(file.id, diskConflictText)
+    }
+    clearDiskConflict(loadedKey)
+    setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+  }, [loadedKey, diskConflictText, clearDiskConflict])
+
+  // An Editor tab without a file must not keep showing the file from the tab you came from:
+  // the same Editor stays mounted for /editor and /editor/<file> (#164)
+  useEffect(() => {
+    if (filePath) return
+    setLoadedKey(null)
+    setLocalFilePath(null)
+    setLocalFileName(null)
+    setContent('')
+    setIsModified(false)
+    if (!isElectron() && useEditorStore.getState().currentFile) useEditorStore.setState({ currentFile: null })
+  }, [filePath])
+
+  // Default open: with no file, open README.md from the project root in this tab (an empty
+  // Editor tab becomes the README tab). Without a README the tab shows "No File Open".
+  useEffect(() => {
+    let cancelled = false
+    const openReadme = (path: string, name: string) => {
+      const { tabs, activeTabId, openFileInTab, removeTab } = useTabStore.getState()
+      const emptyTab = tabs.find(t => t.id === activeTabId && isEmptyEditorTab(t))
+      const url = openFileInTab(path, name)
+      // README already had its own tab: switch to it and drop the empty one
+      if (emptyTab && emptyTab.id !== useTabStore.getState().activeTabId) removeTab(emptyTab.id)
+      navigate(url)
+      // Schedule decoration refresh post-navigation
+      setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
+      setTimeout(() => updateLinkDecorationsRef.current?.(), 50)
+    }
     const tryOpenReadme = async () => {
       if (!currentProject) return
       // Only when no file is open/targeted
       const noTarget = !filePath && !currentFile && !localFilePath
       if (!noTarget) return
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           const items = await window.electronAPI.readDirectory(currentProjectPath)
           const readme = (items || []).find((it: any) => it.type === 'file' && it.name?.toLowerCase() === 'readme.md')
-          if (readme) {
-            const abs = `${currentProjectPath}/${readme.name}`.replace(/\\/g, '/').replace(/\//g, '/')
-            navigate(`/editor/${encodeURIComponent(abs)}`)
-            // Schedule decoration refresh post-navigation
-            setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
-            setTimeout(() => updateLinkDecorationsRef.current?.(), 50)
+          if (readme && !cancelled) {
+            openReadme(`${currentProjectPath}/${readme.name}`.replace(/\\/g, '/'), readme.name)
           }
-        } else if (!isElectron && currentProject) {
+        } else if (!isElectron() && currentProject) {
           // Fetch root listing via editor API
           const tree = await editorApi.getFileTree(currentProject.id)
           const readme = (Array.isArray(tree) ? tree : []).find((n: any) => n?.name?.toLowerCase?.() === 'readme.md')
-          if (readme && readme.path) {
-            navigate(`/editor/${encodeURIComponent(readme.path)}`)
-            setTimeout(() => updateLinkDecorationsRef.current?.(), 0)
-            setTimeout(() => updateLinkDecorationsRef.current?.(), 50)
+          if (readme && readme.path && !cancelled) {
+            openReadme(readme.path, readme.name)
           }
         }
       } catch (e) {
@@ -392,7 +451,85 @@ function EditorView() {
       }
     }
     tryOpenReadme()
+    return () => { cancelled = true }
   }, [currentProject, currentProjectPath, filePath, currentFile, localFilePath, navigate])
+
+  // --- Cursor/scroll restore (#169) ---
+  // Write the latest view state into its file's tab (tab metadata is saved per project, so it
+  // also survives a restart).
+  const flushViewState = useCallback(() => {
+    if (viewStateTimerRef.current) {
+      clearTimeout(viewStateTimerRef.current)
+      viewStateTimerRef.current = null
+    }
+    const snap = viewStateSnapshotRef.current
+    if (!snap) return
+    viewStateSnapshotRef.current = null
+    const { findEditorTab: findTab, updateTabMetadata } = useTabStore.getState()
+    const tab = findTab(snap.key)
+    if (tab) updateTabMetadata(tab.id, (prev) => ({ ...prev, editorViewState: snap.state }))
+  }, [])
+
+  // Called on cursor/selection/scroll changes. Snapshot now (the model may hold another file's
+  // text by the time a debounced write runs); write after a pause.
+  const recordViewState = useCallback(() => {
+    const ed = editorRef.current
+    const key = viewStateKeyRef.current
+    // While a file is being swapped in, Monaco's own edits move the cursor: don't record those.
+    if (!ed || !key || pendingRestoreRef.current) return
+    try {
+      const state = ed.saveViewState?.()
+      if (!state) return
+      viewStateSnapshotRef.current = { key, state }
+    } catch { return }
+    if (viewStateTimerRef.current) clearTimeout(viewStateTimerRef.current)
+    viewStateTimerRef.current = setTimeout(flushViewState, 300)
+  }, [flushViewState])
+
+  // Put the cursor back once the editor holds the file's text.
+  const tryRestoreViewState = useCallback(() => {
+    const key = pendingRestoreRef.current
+    const ed = editorRef.current
+    if (!key || !ed || key !== loadedKey || isPreview) return
+    // A disposed editor (after Preview) has no model; wait for the new one's onMount
+    if (!ed.getModel?.()) return
+    pendingRestoreRef.current = null
+    const saved = useTabStore.getState().findEditorTab(key)?.metadata?.editorViewState
+    if (!saved) return
+    try { ed.restoreViewState(saved) } catch { /* stale or incompatible state: leave the cursor */ }
+    // Focus so the cursor shows (and typing goes) where you left it
+    try { ed.focus() } catch { /* editor gone */ }
+  }, [loadedKey, isPreview])
+  const tryRestoreViewStateRef = useRef(tryRestoreViewState)
+  useEffect(() => { tryRestoreViewStateRef.current = tryRestoreViewState }, [tryRestoreViewState])
+
+  // A new file (or the first one after mounting): save the old file's position, restore the new one's
+  useEffect(() => {
+    flushViewState()
+    const key = filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null
+    viewStateKeyRef.current = key
+    pendingRestoreRef.current = key
+  }, [filePath, flushViewState])
+
+  // Preview unmounts Monaco; restore again when the editor comes back
+  useEffect(() => {
+    if (!isPreview) return
+    flushViewState()
+    pendingRestoreRef.current = viewStateKeyRef.current
+  }, [isPreview, flushViewState])
+
+  // Monaco is a child, so its value update has run by the time this effect does
+  useEffect(() => { tryRestoreViewState() }, [tryRestoreViewState, content, hideMetadata])
+
+  // Clicking the Editor tab you're already on focuses the editor (TabBar sends this)
+  useEffect(() => {
+    const onFocusEditor = () => { try { editorRef.current?.focus?.() } catch { /* editor gone */ } }
+    window.addEventListener(FOCUS_EDITOR_EVENT, onFocusEditor)
+    return () => window.removeEventListener(FOCUS_EDITOR_EVENT, onFocusEditor)
+  }, [])
+
+  // Leaving the Editor view (e.g. for Graph) unmounts it: keep the last position
+  useEffect(() => () => flushViewState(), [flushViewState])
 
   // Update tab modified state and save unsaved content
   useEffect(() => {
@@ -415,8 +552,7 @@ function EditorView() {
     if (value !== undefined) {
       setContent(value)
       setIsModified(true)
-      if (isPreview) setPreviewHtml('')
-      if (!isElectron && currentFile) {
+      if (!isElectron() && currentFile) {
         updateFileContent(currentFile.id, value)
       }
     }
@@ -460,11 +596,47 @@ function EditorView() {
     editor.focus()
   }, [])
 
+  // Save images to uploads/ and put an ![](...) line for each at the cursor (#178)
+  const insertImages = useCallback(async (files: File[], at?: { lineNumber: number; column: number } | null) => {
+    const images = files.filter(isImageFile)
+    if (images.length === 0) return
+    const editor = editorRef.current
+    let saved
+    try {
+      saved = await saveUploads(images)
+    } catch (err) {
+      console.error('Image upload failed', err)
+      toast.error(`Couldn't save the image${images.length > 1 ? 's' : ''}`)
+      return
+    }
+    if (!editor || saved.length === 0) return
+    const model = editor.getModel?.()
+    if (!model) return
+    if (at) editor.setPosition(at)
+    const sel = editor.getSelection?.()
+    if (!sel) return
+    // Each image gets a paragraph of its own (blank line around it), so exports show it as a figure
+    const text = saved.map(f => imageMarkdown(f.path, f.name)).join('\n\n')
+    const start = sel.getStartPosition()
+    const end = sel.getEndPosition()
+    const blank = (n: number) => n < 1 || n > model.getLineCount() || !model.getLineContent(n).trim()
+    const textBefore = model.getLineContent(start.lineNumber).slice(0, start.column - 1).trim()
+    const textAfter = model.getLineContent(end.lineNumber).slice(end.column - 1).trim()
+    const before = textBefore ? '\n\n' : (blank(start.lineNumber - 1) ? '' : '\n')
+    const after = textAfter ? '\n\n' : (blank(end.lineNumber + 1) ? '' : '\n')
+    editor.executeEdits('insert-image', [{ range: sel, text: `${before}${text}${after}`, forceMoveMarkers: true }])
+    editor.focus()
+    try { useNodeStore.getState().loadNodes() } catch { /* graph refresh is best effort */ }
+  }, [])
+  const insertImagesRef = useRef(insertImages)
+  useEffect(() => { insertImagesRef.current = insertImages }, [insertImages])
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+
   // Save file
   const handleSave = useCallback(async () => {
     if (isModified) {
       try {
-        if (isElectron && localFilePath && window.electronAPI) {
+        if (isElectron() && localFilePath && window.electronAPI) {
           // For Electron, save directly to filesystem
           await window.electronAPI.writeFile(localFilePath, content)
           setIsModified(false)
@@ -508,14 +680,14 @@ function EditorView() {
       // Resolve project-relative node path and absolute path
       let projectRel: string | null = null
       let absPath: string | null = null
-      if (isElectron && (filePath || localFilePath) && currentProjectPath) {
+      if (isElectron() && (filePath || localFilePath) && currentProjectPath) {
         const abs = (localFilePath || (filePath ? decodeURIComponent(filePath) : null)) as string | null
         if (!abs) return
         absPath = abs
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
         const normFile = abs.replace(/\\/g, '/')
         projectRel = normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : normFile
-      } else if (!isElectron && currentFile && currentProject) {
+      } else if (!isElectron() && currentFile && currentProject) {
         projectRel = (currentFile as any).path || currentFile.id
       }
       if (!projectRel) {
@@ -552,10 +724,10 @@ function EditorView() {
       // Read original content from disk/API
       let originalContent = content
       try {
-        if (isElectron && absPath && window.electronAPI) {
+        if (isElectron() && absPath && window.electronAPI) {
           originalContent = await window.electronAPI.readFile(absPath)
-        } else if (!isElectron && currentProject) {
-          const file = await editorApi.getFile(currentProject.id, projectRel)
+        } else if (!isElectron() && currentProject) {
+          const file = await editorApi.getFile(currentProject.id, projectRel, { raw: true })
           originalContent = file.content
         }
       } catch {}
@@ -580,13 +752,14 @@ function EditorView() {
       })()
 
       // Write new file
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         const newAbs = `${currentProjectPath.replace(/\\/g,'/')}/${newProjectRel}`
         const parentDir = newAbs.split('/').slice(0, -1).join('/')
         try { await window.electronAPI.createDirectory(parentDir) } catch {}
         await window.electronAPI.writeFile(newAbs, updatedContent)
-      } else if (!isElectron && currentProject) {
-        await editorApi.createFile(currentProject.id, newProjectRel, updatedContent)
+      } else if (!isElectron() && currentProject) {
+        // Raw: updatedContent already holds the details block, like the desktop copy
+        await editorApi.createFile(currentProject.id, newProjectRel, updatedContent, { raw: true })
       }
 
       // Refresh nodes and file tree, open new file
@@ -655,32 +828,18 @@ function EditorView() {
     return () => clearTimeout(id)
   }, [content, isPreview])
 
-  // Fetch preview when in preview mode
-  useEffect(() => {
-    const fetchPreview = async () => {
-      if (!isPreview) return
-      const filename = localFileName || currentFile?.name || ''
-      if (!filename.endsWith('.md')) return
-             try {
-         const source = hideMetadata ? (content || '').replace(FRONTMATTER_RE, '') : content
-         // Compute project-relative file path for resource resolution
-         let projectRel: string | undefined
-         if (isElectron && localFilePath && currentProjectPath) {
-           const normProject = currentProjectPath.replace(/\\/g,'/').replace(/\/$/, '')
-           const normFile = localFilePath.replace(/\\/g,'/')
-           projectRel = normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : undefined
-         } else if (!isElectron && currentFile) {
-           projectRel = (currentFile as any).path || currentFile.id
-         }
-         const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel)
-         setPreviewHtml(html)
-       } catch (e) {
-         console.error('preview failed', e)
-       }
+  // Which page's folded tables (#187) and chosen tabs (#188) the preview remembers
+  const tablesPageKey = resolvedNodePath ? `${currentProject?.id || currentProjectPath || ''}::${resolvedNodePath}` : null
+  // Project-relative path of the open page, so the preview resolves images and links
+  const previewProjectRel = useMemo(() => {
+    if (isElectron() && localFilePath && currentProjectPath) {
+      const normProject = currentProjectPath.replace(/\\/g,'/').replace(/\/$/, '')
+      const normFile = localFilePath.replace(/\\/g,'/')
+      return normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : undefined
     }
-    const id = setTimeout(fetchPreview, 400)
-    return () => clearTimeout(id)
-  }, [isPreview, content, localFileName, currentFile, hideMetadata])
+    if (!isElectron() && currentFile) return (currentFile as any).path || currentFile.id
+    return undefined
+  }, [localFilePath, currentProjectPath, currentFile])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -695,18 +854,25 @@ function EditorView() {
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [handleSave])
 
-  // Close file
-  const handleCloseFile = useCallback(() => {
-    if (currentFile) {
-      closeFile(currentFile.id)
-      const remainingFiles = openFiles.filter(f => f.id !== currentFile.id)
-      if (remainingFiles.length > 0) {
-        navigate(`/editor/${remainingFiles[0].id}`)
-      } else {
-        navigate('/editor')
-      }
+  // Close the open file's tab and show the tab that takes its place. When it is the only
+  // tab, it becomes an empty Editor tab instead.
+  const closeFileTab = useCallback((opts?: { confirmUnsaved?: boolean }) => {
+    const routePath = filePath ? (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })() : null
+    const path = localFilePath || routePath || currentFile?.id || null
+    const { tabs, findEditorTab: findTab, removeTab, updateTab: patchTab, getActiveTab } = useTabStore.getState()
+    const tab = path ? findTab(path) : undefined
+    if (opts?.confirmUnsaved && isModified && !confirm(`"${tab?.title || path}" has unsaved changes. Close anyway?`)) return
+    if (currentFile) closeFile(currentFile.id)
+    if (tab && tabs.length > 1) {
+      removeTab(tab.id)
+      navigate(getActiveTab()?.path || '/editor')
+    } else {
+      if (tab) patchTab(tab.id, { path: '/editor', title: 'Editor', metadata: {} })
+      navigate('/editor')
     }
-  }, [currentFile, openFiles, closeFile, navigate])
+  }, [filePath, localFilePath, currentFile, isModified, closeFile, navigate])
+
+  const handleCloseFile = useCallback(() => closeFileTab({ confirmUnsaved: true }), [closeFileTab])
 
   const increaseFontSize = () => {
     setFontSize((prev: number) => Math.min(prev + 2, 32))
@@ -729,7 +895,7 @@ function EditorView() {
     )
   }
 
-  if (!isElectron && !currentFile && !filePath) {
+  if (!filePath && !(isElectron() ? localFilePath : currentFile)) {
     return (
       <div className="h-full flex">
         <EditorSidebar />
@@ -746,38 +912,16 @@ function EditorView() {
     )
   }
 
-  const copyNodeIdTag = async (id: string) => {
-    const core = String(id || '').replace(/^node-/, '')
-    const tag = `node-${core}`
-    try {
-      if ((navigator as any)?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(tag)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = tag
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.focus()
-        ta.select()
-        try { document.execCommand('copy') } catch {}
-        document.body.removeChild(ta)
-      }
-      toast.success('Copied node ID tag')
-    } catch {
-      toast.error('Copy failed')
-    }
-  }
+  const displayFileName = isElectron() ? localFileName : currentFile?.name
+  const isMarkdownPage = (localFileName || currentFile?.name || '').toLowerCase().endsWith('.md')
 
-  const displayFileName = isElectron ? localFileName : currentFile?.name
-
-  const handleRequestDelete = useCallback(() => {
+  const handleRequestDelete = () => {
     setConfirmState({ open: true })
-  }, [])
+  }
 
   const resolveDeletePath = (): string | null => {
     // Electron: use route filePath if present; compute relative to project if possible
-    if (isElectron && filePath) {
+    if (isElectron() && filePath) {
       const decoded = (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })()
       if (currentProjectPath) {
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
@@ -789,7 +933,7 @@ function EditorView() {
       return decoded
     }
     // Electron: fallback to localFilePath if set
-    if (isElectron && localFilePath) {
+    if (isElectron() && localFilePath) {
       if (currentProjectPath) {
         const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
         const normFile = localFilePath.replace(/\\/g, '/')
@@ -800,26 +944,26 @@ function EditorView() {
       return localFilePath
     }
     // Web: prefer API-provided path, else route param, else id
-    if (!isElectron && currentFile && (currentFile as any).path) {
+    if (!isElectron() && currentFile && (currentFile as any).path) {
       return (currentFile as any).path as string
     }
-    if (!isElectron && filePath) {
+    if (!isElectron() && filePath) {
       try {
         return decodeURIComponent(filePath)
       } catch {
         return filePath
       }
     }
-    if (!isElectron && currentFile) {
+    if (!isElectron() && currentFile) {
       return (currentFile.id || '').toString()
     }
     return null
   }
 
-  const handleConfirmDelete = useCallback(async () => {
+  const handleConfirmDelete = async () => {
     const path = resolveDeletePath()
     console.log('[Editor] Delete requested. Resolved path =', path, {
-      isElectron,
+      isElectron: isElectron(),
       routeFilePath: filePath,
       editorCurrentFile: currentFile,
       localFilePath,
@@ -835,19 +979,15 @@ function EditorView() {
       await deleteNode(path)
       // Notify the file tree to refresh
       window.dispatchEvent(new Event('refresh-file-tree'))
-      // Close the file/tab and navigate away
-      if (currentFile) {
-        handleCloseFile()
-      } else {
-        navigate('/editor')
-      }
+      // Close the deleted file's tab and show the tab that takes its place
+      closeFileTab()
     } catch (e) {
       // Error toast handled by store
       console.error('[Editor] deleteNode failed:', e)
     } finally {
       setConfirmState({ open: false })
     }
-  }, [deleteNode, currentFile, handleCloseFile, navigate])
+  }
 
   return (
     <div className="h-full flex flex-col">
@@ -871,10 +1011,7 @@ function EditorView() {
 
             {/* Editor user guide in Help view */}
             <button
-              onClick={() => {
-                // Route to Help with doc filter to open Editor guide
-                navigate('/help?doc=editor.md')
-              }}
+              onClick={() => openHelp(HELP_DOCS.EDITOR)}
               className="p-1.5 rounded hover:bg-accent"
               title="Open Editor User Guide"
             >
@@ -886,18 +1023,18 @@ function EditorView() {
             {/* Create Link */}
             <button
               onClick={() => setCreateLinkOpen(true)}
-              className="p-1.5 rounded hover:bg-accent"
-              title="Create link (Ctrl+Shift+L)"
-              disabled={!resolvedNodePath}
+              className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+              title={metadataActionTitle('Create link (Ctrl+Shift+L)')}
+              disabled={metadataActionDisabled}
             >
               <LinkIcon className="w-4 h-4" />
             </button>
             {/* Remove Link(s) – adjacent to Create */}
             <button
               onClick={() => setRemoveLinksOpen(true)}
-              className="p-1.5 rounded hover:bg-accent"
-              title="Remove link(s)"
-              disabled={!resolvedNodePath}
+              className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+              title={metadataActionTitle('Remove link(s)')}
+              disabled={metadataActionDisabled}
             >
               <Unlink className="w-4 h-4" />
             </button>
@@ -906,11 +1043,11 @@ function EditorView() {
             <button
               onClick={() => {
                 const current = resolvedNodePathRef.current
-                if (current) navigate(`/tasks/${encodeURIComponent(current)}`)
+                if (current) navigate(useTabStore.getState().openViewTab('tasks', `/tasks/${encodeURIComponent(current)}`, 'Tasks', { override: true }))
               }}
-              className="p-1.5 rounded hover:bg-accent"
-              title="See Task"
-              disabled={!resolvedNodePath}
+              className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+              title={isNode ? 'See Task' : NOT_A_NODE_TITLE}
+              disabled={!isNode}
             >
               <ListTodo className="w-4 h-4" />
             </button>
@@ -929,11 +1066,34 @@ function EditorView() {
 
           <button
             onClick={() => setAttachOpen(true)}
-            className="p-1.5 rounded hover:bg-accent"
-            title="Attach files"
+            className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+            title={metadataActionTitle('Attach files')}
+            disabled={metadataActionDisabled}
           >
             <Paperclip className="w-4 h-4" />
           </button>
+
+          <button
+            onClick={() => imageInputRef.current?.click()}
+            className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+            title={isPreview ? 'Insert image (turn off preview first)' : 'Insert image'}
+            disabled={isPreview}
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            data-testid="insert-image-input"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || [])
+              e.target.value = ''
+              void insertImagesRef.current(files)
+            }}
+          />
 
           {/* Toggle task tracking */}
           <button
@@ -943,7 +1103,7 @@ function EditorView() {
               try {
                 // Resolve project-relative node path
                 let nodePath: string | null = null
-                if (isElectron) {
+                if (isElectron()) {
                   const abs = localFilePath || (filePath ? decodeURIComponent(filePath) : null)
                   if (!abs) return
                   if (currentProjectPath && abs.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')) {
@@ -972,7 +1132,7 @@ function EditorView() {
                 toast.success(nextTracked ? 'Tracking as Task' : 'Stopped tracking as Task')
 
                 // If content shown is this file in Electron, refresh editor to reflect frontmatter change
-                if (isElectron && window.electronAPI) {
+                if (isElectron() && window.electronAPI) {
                   const abs = localFilePath || (filePath ? decodeURIComponent(filePath) : null)
                   if (abs) {
                     try {
@@ -986,8 +1146,9 @@ function EditorView() {
                 setTrackingBusy(false)
               }
             }}
-            className={`p-1.5 rounded hover:bg-accent ${trackingBusy ? 'opacity-60 pointer-events-none' : ''}`}
-            title="Toggle tracking as Task"
+            className={`p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed ${trackingBusy ? 'opacity-60 pointer-events-none' : ''}`}
+            title={metadataActionTitle('Toggle tracking as Task')}
+            disabled={metadataActionDisabled}
           >
             <span className="inline-flex items-center gap-1 text-xs">
               <svg
@@ -1071,6 +1232,30 @@ function EditorView() {
         </div>
       </div>
 
+      {diskConflictText !== undefined && loadedKey && (
+        <div
+          role="alert"
+          className="flex items-center gap-3 px-4 py-2 text-sm border-b bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950 dark:border-amber-800 dark:text-amber-100"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span className="flex-1">
+            This file changed on disk while you had unsaved edits. Saving will replace the version on disk.
+          </span>
+          <button
+            onClick={reloadFromDisk}
+            className="px-2 py-1 rounded border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900"
+          >
+            Reload from disk
+          </button>
+          <button
+            onClick={() => clearDiskConflict(loadedKey)}
+            className="px-2 py-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900"
+          >
+            Keep my edits
+          </button>
+        </div>
+      )}
+
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
@@ -1080,12 +1265,23 @@ function EditorView() {
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
         
         <Panel defaultSize={80}>
+          <div className="h-full flex flex-col">
+          {isMarkdownPage && (
+            <PageDetailsPanel content={content} onChange={handleEditorChange} otherPages={otherPageDetails} />
+          )}
+          <div className="flex-1 min-h-0">
           {isPreview ? (
-            <div
-              className="h-full w-full overflow-auto bg-background p-4"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-              onClick={handlePreviewClick}
-            />
+            isMarkdownPage ? (
+              <MarkdownPreview
+                source={content}
+                projectRel={previewProjectRel}
+                basePath={resolvedNodePath}
+                pageKey={tablesPageKey}
+                projectPath={currentProjectPath || undefined}
+                projectId={currentProject?.id}
+                onNavigate={handlePreviewNavigate}
+              />
+            ) : <div className="h-full w-full bg-background" />
           ) : (
             <Editor
             value={hideMetadata ? ((content || '').replace(FRONTMATTER_RE, '')) : content}
@@ -1115,6 +1311,12 @@ function EditorView() {
               onMount={(editorInstance, monaco) => {
                 editorRef.current = editorInstance
                 monacoRef.current = monaco
+                // Remember the cursor/scroll per file and restore it on return (#169)
+                try {
+                  editorInstance.onDidChangeCursorSelection(() => recordViewState())
+                  editorInstance.onDidScrollChange(() => recordViewState())
+                } catch { /* editor without these events: no restore */ }
+                tryRestoreViewStateRef.current()
                 // Avoid Ctrl/Cmd creating multi-cursors so we can use it for link navigation
                 try { editorInstance.updateOptions({ multiCursorModifier: 'alt' }) } catch {}
                 // Register Monaco-level keybindings to ensure shortcuts work when editor has focus
@@ -1143,7 +1345,11 @@ function EditorView() {
                     keybindings: [
                       (monaco as any).KeyMod.CtrlCmd | (monaco as any).KeyMod.Shift | (monaco as any).KeyCode.KeyL,
                     ],
-                    run: () => setCreateLinkOpen(true),
+                    run: () => {
+                      if (!isNodeRef.current) return
+                      if (isModifiedRef.current) { toast.error('Save your changes before creating a link'); return }
+                      setCreateLinkOpen(true)
+                    },
                   })
                   editorInstance.addAction({
                     id: 'vw-toggle-preview',
@@ -1270,8 +1476,102 @@ function EditorView() {
                 // Re-attach handler on model changes (some Monaco flows detach listeners)
                 editorInstance.onDidChangeModel(() => attachLinkHandler())
 
+                // Paste or drop images: save to uploads/ and insert ![](...) (#178)
+                const dom: HTMLElement | null = editorInstance.getDomNode?.() || null
+                const imagesIn = (list: FileList | null | undefined) => Array.from(list || []).filter(isImageFile)
+                // Paste is caught on window: Monaco handles (and stops) paste before it reaches its DOM node
+                const onPaste = (ev: ClipboardEvent) => {
+                  if (!dom || !(ev.target instanceof Node) || !dom.contains(ev.target)) return
+                  const files = imagesIn(ev.clipboardData?.files)
+                  if (files.length === 0) return
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  void insertImagesRef.current(files.map(f => renamePastedImage(f)))
+                }
+                // Drop is caught on window too: a real drop from the file manager lands on Monaco's inner
+                // elements, and on Linux it can carry only file:// links instead of files
+                const container: HTMLElement | null = editorInstance.getContainerDomNode?.() || dom
+                const overEditor = (ev: DragEvent) => {
+                  if (!container) return false
+                  const r = container.getBoundingClientRect()
+                  return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom
+                }
+                const droppedImagePaths = (dt: DataTransfer | null) => {
+                  const list = (dt?.getData('text/uri-list') || '').split(/\r?\n/)
+                  return list
+                    .map(u => u.trim())
+                    .filter(u => u.toLowerCase().startsWith('file://'))
+                    .map(u => { try { return decodeURIComponent(new URL(u).pathname) } catch { return '' } })
+                    .map(p => (/^\/[a-zA-Z]:\//.test(p) ? p.slice(1) : p)) // file:///C:/x on Windows
+                    .filter(p => p && isImageFile(new File([], p.split('/').pop() || '')))
+                }
+                const onDragOver = (ev: DragEvent) => {
+                  if (!overEditor(ev)) return
+                  const types = Array.from(ev.dataTransfer?.types || [])
+                  if (types.includes('Files') || types.includes('text/uri-list')) {
+                    ev.preventDefault()
+                    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+                  }
+                }
+                const onDrop = (ev: DragEvent) => {
+                  if (!overEditor(ev)) return
+                  const target = editorInstance.getTargetAtClientPoint?.(ev.clientX, ev.clientY)
+                  const at = target?.position || null
+                  const files = imagesIn(ev.dataTransfer?.files)
+                  if (files.length > 0) {
+                    ev.preventDefault()
+                    ev.stopPropagation()
+                    void insertImagesRef.current(files, at)
+                    return
+                  }
+                  // Desktop: read file:// links ourselves
+                  const paths = isElectron() && window.electronAPI?.readFileBinary ? droppedImagePaths(ev.dataTransfer) : []
+                  if (paths.length === 0) {
+                    console.warn('[editor] drop had no image files', Array.from(ev.dataTransfer?.types || []), ev.dataTransfer?.files?.length ?? 0)
+                    return
+                  }
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  void (async () => {
+                    const read: File[] = []
+                    for (const p of paths) {
+                      try {
+                        const bytes = await window.electronAPI!.readFileBinary(p)
+                        const name = p.split('/').pop() || 'image'
+                        read.push(new File([bytes as BlobPart], name, { type: mimeForPath(name) }))
+                      } catch (err) {
+                        console.error('Could not read dropped file', p, err)
+                      }
+                    }
+                    if (read.length === 0) { toast.error("Couldn't read the dropped image"); return }
+                    await insertImagesRef.current(read, at)
+                  })()
+                }
+                window.addEventListener('paste', onPaste, true)
+                window.addEventListener('dragover', onDragOver, true)
+                window.addEventListener('drop', onDrop, true)
+
+                // Thumbnails under image lines
+                const disposeThumbs = attachImageThumbnails(editorInstance, {
+                  getPagePath: () => resolvedNodePathRef.current,
+                  loadFile: async (rel) => {
+                    if (isElectron() && window.electronAPI?.readFileBinary) {
+                      const root = (useProjectStore.getState().currentProjectPath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+                      if (!root) return null
+                      const bytes = await window.electronAPI.readFileBinary(`${root}/${rel}`)
+                      return new Blob([bytes as BlobPart], { type: mimeForPath(rel) })
+                    }
+                    const project = useProjectStore.getState().currentProject
+                    return project ? editorApi.getRawFile(project.id, rel) : null
+                  },
+                })
+
                 // Clean up
                 editorInstance.onDidDispose(() => {
+                  try { window.removeEventListener('paste', onPaste, true) } catch { /* editor gone */ }
+                  try { window.removeEventListener('dragover', onDragOver, true) } catch { /* editor gone */ }
+                  try { window.removeEventListener('drop', onDrop, true) } catch { /* editor gone */ }
+                  try { disposeThumbs() } catch { /* editor gone */ }
                   try { editorInstance.deltaDecorations(decorationIdsRef.current, []) } catch {}
                   try { linkMouseHandlerRef.current?.dispose?.() } catch {}
                   try { subContent?.dispose?.() } catch {}
@@ -1280,66 +1580,36 @@ function EditorView() {
               }}
             />
           )}
+          </div>
+          </div>
         </Panel>
       </PanelGroup>
       {/* Linked nodes list */}
-      <div className="border-t border-border px-4 py-2 bg-muted/40">
-        <button
-          className="flex items-center gap-1 text-xs hover:underline"
-          onClick={() => setLinksExpanded(v => { const next = !v; try { localStorage.setItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, String(next)) } catch {}; return next })}
-        >
-          {linksExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          Links ({linkedNodes.length})
-        </button>
-        {linksExpanded && linkedNodes.length > 0 && (
-          <ul className="mt-2 space-y-2">
-            {linkedNodes.map((ln) => (
-              <li key={ln.path} className="flex items-center justify-between border border-border rounded px-2 py-1 bg-background">
-                <div className="flex-1 flex items-center gap-2 min-w-0">
-                  <button
-                    className="text-xs text-primary hover:underline inline-flex items-center gap-1 min-w-0 truncate"
-                    onClick={() => openEditorForPath(ln.path)}
-                    title={ln.path}
-                  >
-                    <LinkIcon className="w-3 h-3" />
-                    {ln.title}
-                  </button>
-                  {ln.id && (
-                    <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-muted-foreground whitespace-nowrap"
-                      onClick={() => copyNodeIdTag(ln.id)}
-                      title={`Copy node ID tag (${String(ln.id).replace(/^node-/, '')})`}
-                    >
-                      {String(ln.id).replace(/^node-/, '')}
-                    </button>
-                  )}
-                </div>
-                <div className="ml-2 flex items-center gap-1">
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent"
-                    onClick={() => navigate(`/tasks/${encodeURIComponent(ln.path)}`)}
-                    title="Open Task"
-                  >Open Task</button>
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent"
-                    onClick={() => navigate(`/graph?focus=${encodeURIComponent(ln.path)}`)}
-                    title="Open Graph"
-                  >Open Graph</button>
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-destructive"
-                    onClick={() => { setRemoveLinkTarget(ln.path); setRemoveLinkOpen(true) }}
-                    title="Remove Link"
-                  >Remove</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {linksExpanded && linkedNodes.length === 0 && (
-          <div className="text-xs text-muted-foreground mt-2">No links</div>
-        )}
-      </div>
-      {createLinkOpen && resolvedNodePath && (
+      <LinksPane
+        links={linkedNodes}
+        isNode={isNode}
+        expanded={linksExpanded}
+        onToggle={() => setLinksExpanded(v => !v)}
+        onOpenNode={openEditorForPath}
+        onRemove={(path) => { setRemoveLinkTarget(path); setRemoveLinkOpen(true) }}
+        removeDisabled={metadataActionDisabled}
+        removeTitle={metadataActionTitle('Remove Link')}
+      />
+      {/* Attached files list (#87): visible even when metadata is hidden */}
+      <AttachmentsPane
+        files={attachedFiles}
+        isNode={isNode}
+        expanded={attachmentsExpanded}
+        onToggle={() => setAttachmentsExpanded(v => !v)}
+        onUnattach={(file) => setUnattachTarget(file)}
+        onDelete={(file) => {
+          const others = findNodesReferencingFile(file.path, useNodeStore.getState().nodes.values(), resolvedNodePath || undefined)
+          setDeleteFileTarget({ file, others })
+        }}
+        actionDisabled={metadataActionDisabled}
+        actionTitle={metadataActionTitle}
+      />
+      {createLinkOpen && isNode && resolvedNodePath && (
         <SharedCreateLinkModal
           currentNodePath={resolvedNodePath}
           onClose={() => setCreateLinkOpen(false)}
@@ -1412,7 +1682,7 @@ function EditorView() {
       <RemoveLinksModal
         isOpen={removeLinksOpen}
         linkedNodes={linkedNodes.map(ln => ({ path: ln.path, title: ln.title }))}
-        onClose={() => { setRemoveLinksOpen(false); setRemoveLinksSelected(new Set()) }}
+        onClose={() => setRemoveLinksOpen(false)}
         onRemoveSelected={async (paths) => {
           try {
             const store = useNodeStore.getState()
@@ -1426,9 +1696,63 @@ function EditorView() {
             await refreshCurrentEditorContent()
           } finally {
             setRemoveLinksOpen(false)
-            setRemoveLinksSelected(new Set())
           }
         }}
+      />
+
+      {/* Unattach file confirmation */}
+      <ConfirmDialog
+        isOpen={!!unattachTarget}
+        title="Unattach file"
+        message={`Remove "${unattachTarget?.originalName || unattachTarget?.name || 'this file'}" from this node? The file stays in the uploads folder.`}
+        confirmLabel="Unattach"
+        onConfirm={async () => {
+          const file = unattachTarget
+          const current = resolvedNodePathRef.current
+          setUnattachTarget(null)
+          if (!file || !current) return
+          try {
+            await unattachFileFromNode(current, file)
+            try { await useNodeStore.getState().loadNodes() } catch { /* list refreshes on the next load */ }
+            await refreshCurrentEditorContent()
+            toast.success('File unattached')
+          } catch (err) {
+            console.error('Unattach file failed', err)
+            toast.error('Failed to unattach file')
+          }
+        }}
+        onCancel={() => setUnattachTarget(null)}
+      />
+
+      {/* Delete attached file confirmation */}
+      <ConfirmDialog
+        isOpen={!!deleteFileTarget}
+        title="Delete file"
+        message={
+          `Delete "${deleteFileTarget?.file.originalName || deleteFileTarget?.file.name || 'this file'}" from disk? This can't be undone.` +
+          (deleteFileTarget?.others.length ? ' It is also attached to the nodes below, and will be removed from them too.' : '')
+        }
+        items={deleteFileTarget?.others.map((p) => {
+          const n = useNodeStore.getState().nodes.get(p)
+          return { label: n?.metadata?.title || n?.name || p, subLabel: p }
+        })}
+        confirmLabel="Delete"
+        onConfirm={async () => {
+          const target = deleteFileTarget
+          const current = resolvedNodePathRef.current
+          setDeleteFileTarget(null)
+          if (!target || !current) return
+          try {
+            await deleteAttachedFile(current, target.file)
+            try { await useNodeStore.getState().loadNodes() } catch { /* list refreshes on the next load */ }
+            await refreshCurrentEditorContent()
+            toast.success('File deleted')
+          } catch (err) {
+            console.error('Delete attached file failed', err)
+            toast.error('Failed to delete file. If it no longer exists, use Unattach instead.')
+          }
+        }}
+        onCancel={() => setDeleteFileTarget(null)}
       />
 
       {/* Hidden file input for attachments */}
@@ -1443,7 +1767,7 @@ function EditorView() {
           try {
             // Determine the node path in project-relative form
             let nodePath: string | null = null
-            if (isElectron && filePath) {
+            if (isElectron() && filePath) {
               const decoded = (() => { try { return decodeURIComponent(filePath) } catch { return filePath } })()
               if (currentProjectPath) {
                 const normProject = currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')
@@ -1456,7 +1780,7 @@ function EditorView() {
               } else {
                 nodePath = decoded
               }
-            } else if (!isElectron && currentFile) {
+            } else if (!isElectron() && currentFile) {
               nodePath = (currentFile as any).path || currentFile.id
             }
             if (!nodePath) return
@@ -1473,27 +1797,11 @@ function EditorView() {
               return
             }
 
-            const uploaded: StoredFile[] = []
-            for (const f of Array.from(files)) {
-              const sf = await FileStorage.uploadFile(f, nodePath)
-              if (sf) uploaded.push(sf)
-            }
-
-            await store.updateNode(nodePath, {
-              metadata: {
-                task: {
-                  ...((store.nodes.get(nodePath)?.metadata as any)?.task || {}),
-                  files: [
-                    ...((((store.nodes.get(nodePath)?.metadata as any)?.task || {}).files) || []),
-                    ...uploaded,
-                  ],
-                } as any,
-              },
-            })
+            await attachFilesToNode(nodePath, files)
             toast.success('Files attached')
 
             // Refresh Editor content so updated frontmatter is visible immediately
-            if (isElectron && window.electronAPI) {
+            if (isElectron() && window.electronAPI) {
               try {
                 // Prefer the already-known absolute localFilePath if available
                 let absolute: string | null = localFilePath

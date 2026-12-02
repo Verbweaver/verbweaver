@@ -1,15 +1,15 @@
 // File storage utility for handling uploads within Git repository
 import { useProjectStore } from '../store/projectStore'
+import { isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 export interface StoredFile {
   id: string
   name: string
   originalName: string
   size: number
-  uploadedAt: Date
+  uploadedAt: string // ISO 8601; front-matter is parsed with JSON_SCHEMA, so this stays a string at rest
   uploadedBy: string
   path: string // Path within the project repository
   mimeType: string
@@ -17,7 +17,7 @@ export interface StoredFile {
 
 export class FileStorage {
   private static getProjectPath(): string | null {
-    if (!isElectron || !window.electronAPI) return null
+    if (!isElectron() || !window.electronAPI) return null
     
     const { currentProjectPath } = useProjectStore.getState()
     return currentProjectPath || null
@@ -32,7 +32,7 @@ export class FileStorage {
 
   private static async ensureUploadsDirectory(): Promise<string | null> {
     const uploadsPath = this.getUploadsPath()
-    if (!uploadsPath || !isElectron || !window.electronAPI) return null
+    if (!uploadsPath || !isElectron() || !window.electronAPI) return null
 
     try {
       // Check if uploads directory exists
@@ -51,8 +51,49 @@ export class FileStorage {
     return uploadsPath
   }
 
+  /**
+   * If `filePath` is inside `dirPath` (at any depth), the part of it below `dirPath` with forward
+   * slashes; otherwise null. Windows-style paths compare case-insensitively.
+   */
+  static relativePathInside(filePath: string, dirPath: string): string | null {
+    if (!filePath || !dirPath) return null
+    const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '')
+    const file = norm(filePath)
+    const dir = norm(dirPath)
+    const windows = /^[a-zA-Z]:\//.test(dir) || dirPath.includes('\\')
+    const fileCmp = windows ? file.toLowerCase() : file
+    const dirCmp = windows ? dir.toLowerCase() : dir
+    if (!fileCmp.startsWith(dirCmp + '/')) return null
+    const rel = file.slice(dir.length + 1)
+    if (!rel || rel.split('/').some((seg) => seg === '..' || seg === '.')) return null
+    return rel
+  }
+
+  /**
+   * A record for `file` if it is already inside the project's uploads folder (picked from there),
+   * so it can be attached where it is instead of being copied again as "name (1)". Otherwise null.
+   */
+  static findInUploads(file: File, taskId: string): StoredFile | null {
+    if (!isElectron() || !window.electronAPI) return null
+    const uploadsPath = this.getUploadsPath()
+    if (!uploadsPath) return null
+    const rel = this.relativePathInside(window.electronAPI.getPathForFile?.(file) || '', uploadsPath)
+    if (!rel) return null
+    const name = rel.split('/').pop() || rel
+    return {
+      id: `${taskId}_${Date.now()}`,
+      name,
+      originalName: name,
+      size: file.size,
+      uploadedAt: new Date().toISOString(),
+      uploadedBy: 'Current User', // TODO: Get from auth context
+      path: `${uploadsPath}/${rel}`,
+      mimeType: file.type || 'application/octet-stream'
+    }
+  }
+
   static async uploadFile(file: File, taskId: string): Promise<StoredFile | null> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File upload only supported in Electron mode')
       return null
     }
@@ -105,7 +146,7 @@ export class FileStorage {
         name: candidateName,
         originalName: sanitizedOriginal,
         size: file.size,
-        uploadedAt: new Date(),
+        uploadedAt: new Date().toISOString(),
         uploadedBy: 'Current User', // TODO: Get from auth context
         path: candidatePath,
         mimeType: file.type || 'application/octet-stream'
@@ -119,7 +160,7 @@ export class FileStorage {
   }
 
   static async downloadFile(storedFile: StoredFile): Promise<void> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File download only supported in Electron mode')
       return
     }
@@ -169,7 +210,7 @@ export class FileStorage {
   }
 
   static async deleteFile(storedFile: StoredFile): Promise<boolean> {
-    if (!isElectron || !window.electronAPI) {
+    if (!isElectron() || !window.electronAPI) {
       console.error('File deletion only supported in Electron mode')
       return false
     }
@@ -191,7 +232,7 @@ export class FileStorage {
   }
 
   static getFileUrl(storedFile: StoredFile): string | null {
-    if (!isElectron || !window.electronAPI) return null
+    if (!isElectron() || !window.electronAPI) return null
     
     // Return a file:// URL for Electron
     return `file://${storedFile.path}`
@@ -203,6 +244,13 @@ export class FileStorage {
     const sizes = ['Bytes', 'KB', 'MB', 'GB']
     const i = Math.floor(Math.log(bytes) / Math.log(k))
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+  }
+
+  /** Locale date for a stored file's upload time; '' if missing or not a valid date. */
+  static formatUploadDate(value: unknown): string {
+    if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) return ''
+    const d = new Date(value)
+    return isNaN(d.getTime()) ? '' : d.toLocaleDateString()
   }
 
   // Helper method to migrate old file format to new format

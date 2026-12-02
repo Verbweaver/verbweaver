@@ -16,7 +16,8 @@ def test_config_import():
 
 def test_database_import():
     """Test that database components can be imported"""
-    from app.db.base import Base, engine
+    from app.db.base import Base
+    from app.db.session import engine
     assert Base is not None
     assert engine is not None
 

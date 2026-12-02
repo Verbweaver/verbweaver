@@ -18,12 +18,13 @@ import { Plus, CalendarDays, ListChecks, Settings, ChevronLeft, ChevronRight, Fi
 import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { Draggable } from '@fullcalendar/interaction'
-import { formatISO, startOfWeek } from 'date-fns'
+import { startOfWeek } from 'date-fns'
 import { useProjectStore } from '../store/projectStore'
 import { useNodeStore } from '../store/nodeStore'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { projectsApi } from '../api/projects'
-import { TaskState } from '@verbweaver/shared'
+import { HELP_DOCS, TaskState } from '@verbweaver/shared'
+import HelpButton from '../components/HelpButton'
 import TaskCard from '../components/tasks/TaskCard'
 import CreateTaskModal from '../components/tasks/CreateTaskModal'
 import TaskDetailModal from '../components/tasks/TaskDetailModal'
@@ -131,7 +132,6 @@ function TasksView() {
   const [uncompleteDialog, setUncompleteDialog] = useState<{ open: boolean; nodePath?: string }>({ open: false })
   const [showCompleted, setShowCompleted] = useState<boolean>(false)
   const [uncompleteTarget, setUncompleteTarget] = useState<string>('')
-  const calendarElRef = useRef<HTMLDivElement | null>(null)
   const ganttCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const burndownCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -144,7 +144,6 @@ function TasksView() {
   const [columns, setColumns] = useState<KanbanColumn[]>(defaultColumns)
   const [defaultColumnId, setDefaultColumnId] = useState<string>(defaultColumns[0].id)
   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
-  const [isLoadingColumns, setIsLoadingColumns] = useState(true)
   const [confirmState, setConfirmState] = useState<{ open: boolean; nodePath?: string; nodeName?: string }>({ open: false })
   const [optimisticCompleted, setOptimisticCompleted] = useState<Set<string>>(new Set())
   const effectiveCompletedId = useMemo(() => {
@@ -255,7 +254,6 @@ function TasksView() {
     if (!currentProject) return
 
     try {
-      setIsLoadingColumns(true)
       const threadsSettings = await projectsApi.getTasksSettings(currentProject.id)
       if (threadsSettings.columns && threadsSettings.columns.length > 0) {
         setColumns(threadsSettings.columns)
@@ -272,8 +270,6 @@ function TasksView() {
     } catch (error) {
       console.error('Failed to load column configuration:', error)
       // Keep using default columns
-    } finally {
-      setIsLoadingColumns(false)
     }
   }
 
@@ -733,6 +729,21 @@ function TasksView() {
     setIsDetailModalOpen(true)
   }
 
+  /** Remove a task's due date (used when it is dragged onto the Unscheduled list). */
+  const clearDueDate = async (path: string) => {
+    const node = useNodeStore.getState().nodes.get(path)
+    const task = node?.metadata?.task
+    if (!node || !task?.dueDate) return
+    const updated = { ...task }
+    delete updated.dueDate
+    await useNodeStore.getState().updateNode(path, { metadata: { task: updated } })
+  }
+
+  const isOverUnscheduled = (x: number, y: number) => {
+    const rect = document.getElementById('vw-unscheduled')?.getBoundingClientRect()
+    return !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+  }
+
   const handleRequestDelete = (node: VerbweaverNode) => {
     const name = node.metadata?.title || node.name
     setConfirmState({ open: true, nodePath: node.path, nodeName: name })
@@ -764,7 +775,10 @@ function TasksView() {
       <div className="px-6 py-4 border-b border-border">
         <div className="grid items-start gap-2 md:grid-cols-[1fr_auto]">
           <div>
-            <h1 className="text-2xl font-bold">Tasks</h1>
+            <div className="flex items-center gap-1">
+              <h1 className="text-2xl font-bold">Tasks</h1>
+              <HelpButton doc={HELP_DOCS.TASKS} label="Tasks" />
+            </div>
             <p className="text-sm text-muted-foreground mt-1">
               Manage your project tasks and track progress. Every node in your project is a task.
             </p>
@@ -1026,6 +1040,13 @@ function TasksView() {
                     }
                   }
                 }}
+                eventDragStop={async (info) => {
+                  // Dragged out of the calendar onto the Unscheduled list: remove the due date
+                  const { clientX, clientY } = info.jsEvent as MouseEvent
+                  if (isOverUnscheduled(clientX, clientY)) {
+                    await clearDueDate(info.event.id)
+                  }
+                }}
                 eventReceive={async (info) => {
                   // External drop from Unscheduled list
                   const nodePath = info.event.id
@@ -1071,14 +1092,9 @@ function TasksView() {
                   {/* Overdue */}
                   <div className="border border-border rounded p-2 flex flex-col overflow-hidden">
                     <h3 className="text-sm font-medium mb-2">Overdue Tasks</h3>
-                    <div className="flex-1 overflow-auto space-y-2" onDragOver={(e)=>e.preventDefault()} onDrop={(e)=>{
-                      const path = e.dataTransfer.getData('text/task-path');
-                      if (path) {
-                        // Clear due date when dropped into overdue panel? Keep as is; do nothing
-                      }
-                    }}>
+                    <div className="flex-1 overflow-auto space-y-2">
                       {overdueTasks.map(t => (
-                        <div key={t.path} className={clsx("p-2 rounded border border-border flex items-center justify-between", isTaskCompleted(t) && "opacity-60") }>
+                        <div key={t.path} className={clsx("p-2 rounded border border-border flex items-center justify-between", isTaskCompleted(t) && "opacity-60") } draggable onDragStart={(e)=>{ e.dataTransfer.setData('text/task-path', t.path) }}>
                           <label className="inline-flex items-center gap-2 text-sm">
                             <input
                               type="checkbox"
@@ -1117,7 +1133,7 @@ function TasksView() {
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 text-xs text-muted-foreground">Drag from Unscheduled to add to selected day. Drag a task out to Unscheduled to remove date.</div>
+                    <div className="mt-2 text-xs text-muted-foreground">Drag a task here to schedule it for this day. Drag a task onto Unscheduled to remove its due date.</div>
                   </div>
                 </div>
               </div>
@@ -1170,7 +1186,18 @@ function TasksView() {
               </div>
             )}
             {showUnscheduled && (
-              <div className="w-80 border-l border-border p-3 overflow-y-auto" id="vw-unscheduled">
+              <div
+                className="w-80 border-l border-border p-3 overflow-y-auto"
+                id="vw-unscheduled"
+                onDragOver={(e)=>{ if (e.dataTransfer.types.includes('text/task-path')) e.preventDefault() }}
+                onDrop={async (e)=>{
+                  const path = e.dataTransfer.getData('text/task-path')
+                  if (path) {
+                    e.preventDefault()
+                    await clearDueDate(path)
+                  }
+                }}
+              >
                 <h3 className="text-sm font-medium mb-2">Unscheduled</h3>
                 <div className="space-y-2">
                   {Array.from(nodes.values()).filter(n => !n.isDirectory && n.hasTask && !n.metadata?.task?.dueDate && !n.path.startsWith('uploads/nodes/'))

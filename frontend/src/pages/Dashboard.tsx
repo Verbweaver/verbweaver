@@ -5,9 +5,9 @@ import { useNavigate } from 'react-router-dom';
 import NewProjectDialog from '../components/NewProjectDialog';
 import ProjectList from '../components/ProjectList';
 import toast from 'react-hot-toast';
+import { isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
 export default function Dashboard() {
   const { projects, currentProject, loadProjects, setCurrentProjectPath, currentProjectPath } = useProjectStore();
@@ -19,13 +19,13 @@ export default function Dashboard() {
     // Load projects and recent projects
     loadProjects();
     
-    if (isElectron && window.electronAPI) {
+    if (isElectron() && window.electronAPI) {
       loadRecentProjects();
     }
   }, [loadProjects]);
 
   const loadRecentProjects = async () => {
-    if (!isElectron || !window.electronAPI) return;
+    if (!isElectron() || !window.electronAPI) return;
     
     try {
       // Prune invalid entries first
@@ -38,7 +38,7 @@ export default function Dashboard() {
   };
 
   const handleOpenProject = async (projectPath?: string) => {
-    if (!isElectron || !window.electronAPI) return;
+    if (!isElectron() || !window.electronAPI) return;
     
     try {
       if (projectPath) {
@@ -77,7 +77,7 @@ export default function Dashboard() {
   };
 
   const handleOpenProjectFolder = async () => {
-    if (!isElectron || !window.electronAPI || !currentProjectPath) return;
+    if (!isElectron() || !window.electronAPI || !currentProjectPath) return;
     const api = window.electronAPI as any;
     try {
       if (api?.openPath) { await api.openPath(currentProjectPath); return; }
@@ -92,7 +92,7 @@ export default function Dashboard() {
   }
 
   // For web version, show the project list
-  if (!isElectron) {
+  if (!isElectron()) {
     return <ProjectList />;
   }
 

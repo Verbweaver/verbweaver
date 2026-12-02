@@ -6,20 +6,30 @@ from fastapi import APIRouter, HTTPException, Depends, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
+import asyncio
 import io
+from urllib.parse import quote, unquote
 import os
 import re
 import yaml
-from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.database import get_db
+from app.db.session import get_db
 from app.models.project import Project
 from app.models.user import User
 from app.core.security import get_current_user
-from app.services.git_service import GitService
 from app.services.template_service import TemplateService
+from app.services.font_service import front_matter_font, front_matter_mainfont, list_installed_fonts, variable_only_fonts
+
+
+def content_disposition(filename: str) -> str:
+    """An attachment header for any title. Headers must be Latin-1, so titles such as
+    "Writer\u2019s Draft" or non-Latin text go in the RFC 5987 filename* form, with an ASCII
+    fallback; before, they failed the export after Pandoc had finished (#182)."""
+    fallback = re.sub(r'[^A-Za-z0-9 ._()-]+', '_', filename).strip() or "document"
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename, safe="")}'
+
 
 router = APIRouter()
 
@@ -31,10 +41,25 @@ class CompileRequest(BaseModel):
     node_variables: Optional[Dict[str, Dict[str, Any]]] = None
     options: Dict[str, Any]
 
-class CompileResponse(BaseModel):
-    success: bool
-    message: str
-    filename: str
+def _coerce_to_type(value: Any, var_def: Any) -> Any:
+    """Convert a text value to the type a schema variable declares (boolean or number)."""
+    t = var_def.get('type') if isinstance(var_def, dict) else None
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if t == 'boolean':
+        if text.lower() in ('true', 'yes', '1', 'on'):
+            return True
+        if text.lower() in ('false', 'no', '0', 'off', ''):
+            return False
+    if t == 'number' and text:
+        try:
+            num = float(text)
+            return int(num) if num.is_integer() and '.' not in text else num
+        except ValueError:
+            return value
+    return value
+
 
 class ContentAggregator:
     """Reusable content aggregation logic"""
@@ -79,7 +104,7 @@ class ContentAggregator:
         # Validate template and get schema (variables + nodeVariables) from the final template
         is_valid, custom_vars, schema, validation_messages = self.template_service.validate_template(final_template_content)
         if not is_valid:
-            raise ValueError(f"Invalid template: {custom_vars}")
+            raise ValueError(f"Invalid template {template_path}: " + "; ".join(validation_messages))
 
         # --- Compute helpers (safe, minimal) ---
         def resolve_path(root: Dict[str, Any], path: str):
@@ -116,7 +141,6 @@ class ContentAggregator:
             try:
                 # Parse simple CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H
                 parts = {kv.split(':')[0]: kv.split(':')[1] for kv in vector.split('/') if ':' in kv}
-                ver = vector.split('/')[0]
                 scope = parts.get('S', 'U')
                 AV = {'N':0.85,'A':0.62,'L':0.55,'P':0.2}.get(parts.get('AV','N'),0.85)
                 AC = {'L':0.77,'H':0.44}.get(parts.get('AC','L'),0.77)
@@ -140,11 +164,11 @@ class ContentAggregator:
                     base = min(impact_score + exploitability, 10.0)
                     if scope == 'C':
                         base = min(1.08 * (impact_score + exploitability), 10.0)
-                # round up to one decimal as per CVSS (round up, not half-even)
-                def round_up(x: float) -> float:
-                    return float(f"{((int(x*10 + (0 if x*10 == int(x*10) else 1))) / 10):.1f}") if x>0 else 0.0
-                # Simpler: use conventional rounding to one decimal
-                return round(base + 1e-7, 1)
+                # CVSS v3.1 Roundup: the smallest one-decimal number >= base (spec Appendix A)
+                int_input = int(round(base * 100000))
+                if int_input % 10000 == 0:
+                    return int_input / 100000.0
+                return (int_input // 10000 + 1) / 10.0
             except Exception:
                 return None
 
@@ -208,8 +232,8 @@ class ContentAggregator:
                 except Exception:
                     return None
             if fn == 'date.now':
-                from datetime import datetime
-                return datetime.utcnow().isoformat()
+                from datetime import datetime, timezone
+                return datetime.now(timezone.utc).isoformat()
             if fn == 'date.today':
                 from datetime import date
                 return date.today().isoformat()
@@ -230,7 +254,7 @@ class ContentAggregator:
         data = {
             'title': options.get('title', 'Document'),
             'author': options.get('author', 'Unknown'),
-            'date': options.get('date', ''),
+            'date': options.get('date') or __import__('datetime').date.today().isoformat(),
             # Support both includeTOC and includeToc from clients
             'toc': bool(options.get('includeTOC') or options.get('includeToc')),
             'includeMetadata': bool(options.get('includeMetadata', True)),
@@ -240,6 +264,15 @@ class ContentAggregator:
         # Add custom variables
         if custom_variables:
             data.update(custom_variables)
+            # Lists edited as grids or imported from CSV hold text; use the field types the schema declares
+            for var_name, var_def in ((schema or {}).get('variables') or {}).items():
+                fields = ((var_def or {}).get('item') or {}).get('fields') if isinstance(var_def, dict) else None
+                rows = data.get(var_name)
+                if isinstance(fields, dict) and isinstance(rows, list):
+                    data[var_name] = [
+                        {k: _coerce_to_type(v, fields.get(k)) for k, v in row.items()} if isinstance(row, dict) else row
+                        for row in rows
+                    ]
         
         # Process each selected node
         id_to_node: Dict[str, Dict[str, Any]] = {}
@@ -247,7 +280,8 @@ class ContentAggregator:
             try:
                 full_path = os.path.normpath(os.path.join(self.project_path, path))
                 if os.path.exists(full_path):
-                    with open(full_path, 'r', encoding='utf-8') as f:
+                    # utf-8-sig: a byte-order mark would otherwise hide the details block (#182)
+                    with open(full_path, 'r', encoding='utf-8-sig') as f:
                         content = f.read()
                     
                     # Extract metadata first so we can prefer frontmatter title
@@ -298,9 +332,9 @@ class ContentAggregator:
                         node_schema = (schema or {}).get('nodeVariables', {})
                         if isinstance(node_schema, dict):
                             for var_name, var_def in node_schema.items():
-                                # override from request
+                                # override from request (the Compiler page's grid sends text; use the declared type)
                                 if node_variables and path in node_variables and var_name in (node_variables[path] or {}):
-                                    resolved_vars[var_name] = node_variables[path][var_name]
+                                    resolved_vars[var_name] = _coerce_to_type(node_variables[path][var_name], var_def)
                                     continue
                                 # fallback from metadata via dotted path
                                 path_expr = (var_def or {}).get('path')
@@ -326,7 +360,8 @@ class ContentAggregator:
                     if isinstance(node_schema, dict):
                         for var_name, var_def in node_schema.items():
                             if (resolved_vars.get(var_name) in (None, '')) and var_def and isinstance(var_def, dict) and var_def.get('compute'):
-                                val = compute_value(var_def, { 'nodes': [], **node_data })
+                                # Earlier variables are visible as ${vars.x}, so computed values can chain
+                                val = compute_value(var_def, { 'nodes': [], **node_data, 'vars': resolved_vars })
                                 if val is not None:
                                     resolved_vars[var_name] = val
 
@@ -381,6 +416,7 @@ class ContentAggregator:
                         val = compute_value(var_def, data)
                         if val is not None:
                             doc_vars[var_name] = val
+                            data[var_name] = val  # later computes can use it (e.g. round(${avgCvss}))
             if doc_vars:
                 data.update(doc_vars)
         except Exception:
@@ -492,6 +528,9 @@ class ContentAggregator:
         # First-pass full template processing (includes + all normal rules)
         rendered = self.template_service.process_template(template_content, data, template_path)
 
+        # Names the template itself uses as $name$; in node text, other $...$ (maths, prices) is left alone
+        template_names = set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)\$", final_template_content))
+
         # Multi-pass inline evaluation to support variables/logic inside node bodies and referenced nodes
         max_passes = int(options.get('maxVariablePasses', 5) or 5)
         reprocess_nodes = bool(options.get('reprocessNodesInPasses', True))
@@ -530,7 +569,7 @@ class ContentAggregator:
                                 continue
                             fpath = os.path.join(root_dir, fname)
                             try:
-                                with open(fpath, 'r', encoding='utf-8') as fp:
+                                with open(fpath, 'r', encoding='utf-8-sig') as fp:
                                     raw = fp.read()
                                 meta = self._extract_metadata(raw)
                                 if isinstance(meta, dict) and meta.get('id') == node_id:
@@ -582,7 +621,7 @@ class ContentAggregator:
                                         if isinstance(node_schema, dict):
                                             for var_name, var_def in node_schema.items():
                                                 if (resolved_vars.get(var_name) in (None, '')) and var_def and isinstance(var_def, dict) and var_def.get('compute'):
-                                                    val = compute_value(var_def, { 'nodes': [], **node_obj })
+                                                    val = compute_value(var_def, { 'nodes': [], **node_obj, 'vars': resolved_vars })
                                                     if val is not None:
                                                         resolved_vars[var_name] = val
                                         if resolved_vars:
@@ -624,7 +663,8 @@ class ContentAggregator:
                 data,
                 {
                     'reprocessNodesInPasses': reprocess_nodes,
-                    'showUnresolvedMarkers': show_markers
+                    'showUnresolvedMarkers': show_markers,
+                    'knownNames': template_names,
                 }
             )
 
@@ -636,7 +676,7 @@ class ContentAggregator:
             import re as _re
             rendered = _re.sub(r"\$if\([^)]+\)\$", '', rendered)
             rendered = _re.sub(r"\$ifnot\([^)]+\)\$", '', rendered)
-            rendered = rendered.replace('$endif$', '')
+            rendered = rendered.replace('$endif$', '').replace('$else$', '')
         except Exception:
             pass
 
@@ -716,22 +756,28 @@ class ContentAggregator:
         in_front_matter = False
         front_matter_lines = []
         
-        for line in lines:
-            # Handle front matter
-            if line.strip() == '---':
+        for index, line in enumerate(lines):
+            # Front matter is only the block opened by '---' on the first line; later '---' lines
+            # are horizontal rules in the page body
+            if line.strip() == '---' and (index == 0 or in_front_matter):
                 if not in_front_matter:
                     in_front_matter = True
                     front_matter_lines = []
+                    continue
                 else:
                     # End of front matter
                     in_front_matter = False
                     # Format the front matter nicely only if metadata should be included
                     if front_matter_lines and include_metadata:
+                        # Wrapped in a `metadata` div so the Compiler's Metadata font can
+                        # find it (#52); Markdown exports drop the wrapper again
+                        cleaned_lines.append("::: {.metadata}")
                         cleaned_lines.append("### Metadata")
                         cleaned_lines.append("")
                         cleaned_lines.append("```yaml")
                         cleaned_lines.extend(front_matter_lines)
                         cleaned_lines.append("```")
+                        cleaned_lines.append(":::")
                         cleaned_lines.append("")
                     continue
             
@@ -747,77 +793,6 @@ class ContentAggregator:
             cleaned_lines.append(line)
         
         return '\n'.join(cleaned_lines).strip()
-    
-    def _add_embedded_files(self, content: str, node_path: str, include_metadata: bool = True) -> Optional[str]:
-        """Add embedded files section if task has uploaded files"""
-        try:
-            # Parse front matter to get task metadata
-            
-            # Extract YAML front matter
-            yaml_match = re.match(r'^---\s*\n(.*?)\n---\s*\n', content, re.DOTALL)
-            if not yaml_match:
-                return None
-            
-            yaml_content = yaml_match.group(1)
-            metadata = yaml.safe_load(yaml_content) if yaml_content else {}
-            
-            # Check for task metadata and files
-            task_metadata = metadata.get('task', {})
-            files = task_metadata.get('files', [])
-            
-            if not files:
-                return None
-            
-            # Filter out empty or invalid file entries
-            valid_files = []
-            for file_info in files:
-                if file_info and isinstance(file_info, dict):
-                    file_name = file_info.get('originalName') or file_info.get('name')
-                    if file_name and file_name.strip():  # Only include files with valid names
-                        valid_files.append(file_info)
-            
-            if not valid_files:
-                return None
-            
-            # Create embedded files section only if metadata should be included
-            if not include_metadata:
-                return None
-                
-            sections = []
-            sections.append("### Attachments\n\n")
-            
-            for file_info in valid_files:
-                file_name = file_info.get('originalName') or file_info.get('name', 'Unknown File')
-                file_size = file_info.get('size', 0)
-                uploaded_at = file_info.get('uploadedAt', '')
-                
-                # Format file size
-                size_str = self._format_file_size(file_size)
-                
-                # Create the attachment line
-                attachment_line = f"- **{file_name}** ({size_str})"
-                if uploaded_at:
-                    # Format the date nicely
-                    try:
-                        from datetime import datetime
-                        dt = datetime.fromisoformat(uploaded_at.replace('Z', '+00:00'))
-                        formatted_date = dt.strftime('%Y-%m-%d %H:%M')
-                        attachment_line += f" - Uploaded: {formatted_date}"
-                    except:
-                        attachment_line += f" - Uploaded: {uploaded_at}"
-                
-                sections.append(attachment_line)
-                sections.append("")  # Add empty line between list items
-            
-            # Remove the last empty line if we have attachments
-            if valid_files and sections[-1] == "":
-                sections.pop()
-            
-            return '\n'.join(sections)
-            
-        except Exception as e:
-            print(f"Error processing embedded files for {node_path}: {e}")
-            return None
     
     def _format_file_size(self, bytes: int) -> str:
         """Format file size in human readable format"""
@@ -891,26 +866,34 @@ class ContentAggregator:
         
         # Process existing image references to ensure they're relative to project root
         def fix_image_paths(match):
-            img_path = match.group(2)
+            raw_path = match.group(2)
             alt_text = match.group(1)
-            title = match.group(3) if match.group(3) else ""
-            
-            # If it's already an absolute path or URL, leave it as is
-            if img_path.startswith(('http://', 'https://', '/')):
+            # <path with spaces> and %20-style escapes name the same file (#182)
+            img_path = unquote(raw_path[1:-1] if raw_path.startswith('<') else raw_path)
+            title = f' "{match.group(3)}"' if match.group(3) else ""
+
+            # Leave URLs (incl. protocol-relative //host) as they are
+            if img_path.startswith(('http://', 'https://', '//', 'data:')):
                 return match.group(0)
-            
-            # Make path relative to project root
-            full_img_path = os.path.normpath(os.path.join(node_dir, img_path))
+
+            # A leading "/" means the project root, as in the Editor preview (#137);
+            # anything else is relative to the page's folder
+            if img_path.startswith('/'):
+                full_img_path = os.path.normpath(os.path.join(self.project_path, img_path.lstrip('/')))
+            else:
+                full_img_path = os.path.normpath(os.path.join(node_dir, img_path))
             if os.path.exists(full_img_path):
                 # Convert to relative path from project root
-                rel_path = os.path.relpath(full_img_path, self.project_path)
+                rel_path = os.path.relpath(full_img_path, self.project_path).replace('\\', '/')
+                if any(c in rel_path for c in ' ()<>'):
+                    rel_path = f"<{rel_path}>"
                 return f"![{alt_text}]({rel_path}{title})"
             
             return match.group(0)
         
         # Fix existing image references
         import re
-        content = re.sub(r'!\[([^\]]*)\]\(([^)]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
+        content = re.sub(r'!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(?:\s+"([^"]*)")?\)', fix_image_paths, content)
         
         # Add image references for image attachments
         image_attachments = [att for att in attachments if att.get('mimeType', '').startswith('image/')]
@@ -924,9 +907,10 @@ class ContentAggregator:
                 file_name = attachment.get('name', 'Unknown')
                 file_path = attachment.get('path', '')
                 
-                if file_path and os.path.exists(file_path):
+                abs_path = os.path.normpath(os.path.join(self.project_path, file_path)) if file_path else ''
+                if file_path and os.path.exists(abs_path):
                     # Make path relative to project root
-                    rel_path = os.path.relpath(file_path, self.project_path)
+                    rel_path = os.path.relpath(abs_path, self.project_path).replace('\\', '/')
                     # Add image reference
                     content += f"\n![{file_name}]({rel_path})\n"
         
@@ -967,7 +951,7 @@ class PandocExporter:
             print(f"PandocExporter: Conversion result - Success: {success}, Message: {message}")
             
             if not success:
-                raise ValueError(f"Pandoc conversion failed: {message}")
+                raise ValueError(message)  # already says what failed
             
             # Read the converted file
             with open(output_file, 'rb') as f:
@@ -1068,10 +1052,12 @@ async def compile_document(
         print("Exporting content...")
         if isinstance(exporter, PandocExporter):
             # Pandoc exporter needs format parameter
-            exported_content = exporter.export(content, request.options, request.format)
+            # In a worker thread: a long Pandoc/LaTeX run must not hold up other requests,
+            # such as the Editor's Preview, while it works (#182)
+            exported_content = await asyncio.to_thread(exporter.export, content, request.options, request.format)
         else:
             # Standard exporters (Markdown, HTML)
-            exported_content = exporter.export(content, request.options)
+            exported_content = await asyncio.to_thread(exporter.export, content, request.options)
         
         # Generate filename
         title = request.options.get('title', 'document')
@@ -1083,7 +1069,7 @@ async def compile_document(
         return StreamingResponse(
             io.BytesIO(exported_content),
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f"attachment; filename={filename}"}
+            headers={"Content-Disposition": content_disposition(filename)}
         )
         
     except ValueError as e:
@@ -1108,6 +1094,14 @@ async def get_supported_formats():
             {"id": "epub", "name": "EPUB", "description": "Electronic publication"},
         ]
     }
+
+@router.get("/fonts")
+async def get_installed_fonts(refresh: bool = False, current_user: User = Depends(get_current_user)):
+    """Fonts installed on the machine that runs exports (#52), for the Compiler and Settings."""
+    fonts = await asyncio.to_thread(list_installed_fonts, refresh)
+    # Fonts installed only as variable fonts, which PDF export may not be able to use
+    variable_only = await asyncio.to_thread(variable_only_fonts)
+    return {"fonts": fonts, "variable_only": [f for f in variable_only if f in set(fonts)]}
 
 @router.get("/{project_id}/templates")
 async def get_templates(
@@ -1216,5 +1210,10 @@ async def get_template_content(
         "is_valid": is_valid,
         "custom_variables": custom_variables,
         "schema": schema,
-        "messages": validation_messages
+        "messages": validation_messages,
+        # Layout values the Compiler pre-fills from the template's front matter (#52)
+        "layout_defaults": {
+            "mainfont": front_matter_mainfont(final_content),
+            "metadatafont": front_matter_font(final_content, "metadatafont"),
+        },
     } 

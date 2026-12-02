@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import ReactFlow, {
+import {
+  ReactFlow,
   Node,
   Edge,
-  addEdge,
   Background,
   Controls,
   MiniMap,
@@ -14,48 +14,42 @@ import ReactFlow, {
   MarkerType,
   ReactFlowProvider,
   useReactFlow,
-} from 'react-flow-renderer'
+  type OnSelectionChangeParams,
+} from '@xyflow/react'
 import { useProjectStore } from '../store/projectStore'
 import { useNodeStore } from '../store/nodeStore'
-import { useWebSocket } from '../services/websocket'
 import { useTabStore } from '../store/tabStore'
 import { TemplateSelectionDialog } from '../components/TemplateSelectionDialog'
 import { FolderCreateDialog } from '../components/FolderCreateDialog'
-import { templatesApi, Template as ApiTemplate } from '../api/templates';
+import { templatesApi } from '../api/templates';
 import { apiClient } from '../api/client'
 import CustomNode from '../components/graph/CustomNode'
 import NodeContextMenu from '../components/graph/NodeContextMenu'
 import RemoveLinksModal from '../components/common/RemoveLinksModal'
-import { FileStorage, StoredFile } from '../utils/fileStorage'
-import { Paperclip, Filter, ListTree, Loader2, LineChart, Network, Layers } from 'lucide-react'
-import NodeFiltersDialog, { NodeFilterState, DEFAULT_FILTERS } from '../components/NodeFiltersDialog'
+import SharedCreateLinkModal from '../components/common/CreateLinkModal'
+import { saveUploads } from '../utils/imageUpload'
+import { getLinkedNodes } from '../utils/nodeLinks'
+import { attachFilesToNode } from '../utils/nodeAttachments'
+import { ListTree, Loader2, LineChart, Network, Layers, HelpCircle, ImageDown } from 'lucide-react'
+import type { NodeFilterState } from '../components/NodeFiltersDialog'
+import FilterList from '../components/FilterList'
+import { filterEntries, matchesFilterSet, normalizeFilters } from '../utils/nodeFilters'
 // @ts-ignore: type stub provided in global.d.ts; package installed at runtime
 import * as htmlToImage from 'html-to-image'
 import clsx from 'clsx'
-import { STORAGE_KEYS } from '@verbweaver/shared'
+import { HELP_DOCS, HELP_GRAPH_SECTIONS, STORAGE_KEYS, isElectron, NODE_TYPES } from '@verbweaver/shared'
+import { useOpenHelp } from '../hooks/useOpenHelp'
 import LayoutControls from '../components/graph/LayoutControls'
 import { editorApi } from '../api/editorApi'
 import { projectsApi } from '../api/projects'
 import yaml from 'js-yaml'
 import ConfirmDialog from '../components/ConfirmDialog'
-import { NODE_TYPES } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { createNodeFromTemplateDesktop } from '../api/desktop-templates';
 import ProgressionPanel from '../components/progression/ProgressionPanel'
 import GroupView from '../views/GroupView'
 import GroupManagerPanel from '../components/GroupManagerPanel'
 import GroupOptionsTray from '../components/GroupOptionsTray'
-// DnD for Outline
-import {
-  DndContext,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  DragOverlay,
-  closestCenter,
-  useDraggable,
-  useDroppable,
-} from '@dnd-kit/core'
 import { getLayoutedElements, getExpandedLayout, LayoutDirection } from '../utils/graphLayout'
 
 // Define custom node types
@@ -64,7 +58,11 @@ const nodeTypes: NodeTypes = {
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
+// Absolute path of a project's outline/positions file
+const outlineAbsPath = (projectPath: string) =>
+  `${projectPath}/.verbweaver/outline.yaml`.replace(/\\/g, '/').replace(/\/\//g, '/')
+// Any of these held while clicking a node toggles it in/out of the selection
+const MULTI_SELECT_KEYS = ['Shift', 'Control', 'Meta']
 
 function GraphView() {
   const navigate = useNavigate()
@@ -72,29 +70,36 @@ function GraphView() {
   const reactFlow = useReactFlow()
   const focusAppliedRef = useRef<string | null>(null)
   const { currentProject, currentProjectPath } = useProjectStore()
-  const { nodes: verbweaverNodes, loadNodes, updateNode, createNode, deleteNode, createSoftLink, removeSoftLink } = useNodeStore()
-  const { addEditorTab } = useTabStore()
-  // Tab selectors for persistence/restore
-  const activeTabId = useTabStore(s => s.activeTabId)
-  const tabs = useTabStore(s => s.tabs)
+  const { nodes: verbweaverNodes, loadNodes, updateNode, deleteNode, createSoftLink, removeSoftLink } = useNodeStore()
+  // The Graph tab this view is showing. Filters, sub-view and title are kept per Graph tab, and
+  // the same Graph stays mounted when you switch between two Graph tabs.
+  const activeGraphTabId = useTabStore(s => {
+    const tab = s.tabs.find(t => t.id === s.activeTabId)
+    return tab && tab.type === 'graph' ? tab.id : undefined
+  })
+  // The Graph tab whose state is on screen. Saving waits until it matches activeGraphTabId, so
+  // one tab's filters or sub-view are never written into another tab while switching.
+  const [restoredTabId, setRestoredTabId] = useState<string | undefined>(undefined)
   
-  const [nodes, setNodes, onNodesChange] = useNodesState([])
-  const [edges, setEdges, onEdgesChange] = useEdgesState([])
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string; edgeId?: string; isFolder?: boolean; hasTask?: boolean } | null>(null)
-  const [selectedNode, setSelectedNode] = useState<string | null>(null)
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false)
+  // Template picked from the canvas menu's "From Template" list, preselected in the dialog
+  const [initialTemplatePath, setInitialTemplatePath] = useState<string | undefined>()
   const [folderDialogOpen, setFolderDialogOpen] = useState(false)
   const [pendingNodePosition, setPendingNodePosition] = useState<{ x: number; y: number } | undefined>()
   const [parentPathForNewNode, setParentPathForNewNode] = useState<string>('')
   const [confirmState, setConfirmState] = useState<{ open: boolean; nodeId?: string; nodeName?: string }>({ open: false })
-  const [attachTarget, setAttachTarget] = useState<string | null>(null)
+  // Object (not string) so re-attaching to the same node after a cancelled picker re-opens it
+  const [attachTarget, setAttachTarget] = useState<{ path: string } | null>(null)
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set())
   const [multiDeleteOpen, setMultiDeleteOpen] = useState(false)
-  const [isShiftMarquee, setIsShiftMarquee] = useState(false)
-  const [selectionBase, setSelectionBase] = useState<Set<string> | null>(null)
-  const [ctrlMetaPressed, setCtrlMetaPressed] = useState(false)
+  // Selection that existed when a Shift+drag selection box started; the box adds to it
+  const boxSelectionBaseRef = useRef<Set<string> | null>(null)
   const [removeLinksOpen, setRemoveLinksOpen] = useState(false)
   const [removeLinksNodePath, setRemoveLinksNodePath] = useState<string | null>(null)
+  const [createLinkNodePath, setCreateLinkNodePath] = useState<string | null>(null)
   const reactFlowWrapperRef = useRef<HTMLDivElement | null>(null)
   // Stable fallback positions for nodes without saved positions (prevents re-randomizing)
   const fallbackPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map())
@@ -119,10 +124,9 @@ function GraphView() {
     }
   })
   // Hide completed tasks (Mind Map)
-  const HIDE_COMPLETED_LOCAL_KEY = 'verbweaver_graph_hide_completed_tasks'
   const [hideCompletedTasks, setHideCompletedTasks] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(HIDE_COMPLETED_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_HIDE_COMPLETED_TASKS)
       return raw === 'true'
     } catch {
       return false
@@ -130,10 +134,9 @@ function GraphView() {
   })
 
   // Display one-way links (Mind Map)
-  const SHOW_ONE_WAY_LOCAL_KEY = 'verbweaver_graph_show_one_way_links'
   const [showOneWayLinks, setShowOneWayLinks] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(SHOW_ONE_WAY_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_SHOW_ONE_WAY_LINKS)
       if (raw === null) return true
       return raw === 'true'
     } catch {
@@ -142,10 +145,9 @@ function GraphView() {
   })
 
   // Collapsible Options tray (Mind Map)
-  const OPTIONS_OPEN_LOCAL_KEY = 'verbweaver_graph_options_open'
   const [optionsOpen, setOptionsOpen] = useState<boolean>(() => {
     try {
-      const raw = localStorage.getItem(OPTIONS_OPEN_LOCAL_KEY)
+      const raw = localStorage.getItem(STORAGE_KEYS.GRAPH_OPTIONS_OPEN)
       if (raw === null) return true
       return raw === 'true'
     } catch {
@@ -154,38 +156,15 @@ function GraphView() {
   })
 
   // Filters state
-  const [filters, setFilters] = useState<NodeFilterState>(DEFAULT_FILTERS)
-  const [filtersOpen, setFiltersOpen] = useState(false)
+  // Several filters (#167): pages show if they match any Include filter and no Exclude filter
+  const [filters, setFilters] = useState<NodeFilterState[]>(() => normalizeFilters(null))
 
   // Persist filters per tab so they survive tab switches
   useEffect(() => {
-    try {
-      const tab = useTabStore.getState().getActiveTab()
-      if (tab) {
-        useTabStore.getState().updateTabMetadata(tab.id, (prev: any) => ({ ...(prev || {}), graphFilters: filters } as any))
-      }
-    } catch {}
-  }, [filters])
-
-  // Restore filters when mounting/when active tab changes
-  const lastRestoredForTabRef = useRef<string | null>(null)
-  useEffect(() => {
-    try {
-      const tab = tabs.find(t => t.id === activeTabId)
-      if (!tab) return
-      const saved = (tab.metadata as any)?.graphFilters as NodeFilterState | undefined
-      if (saved && typeof saved === 'object') {
-        const curr = filters
-        const same = (() => {
-          try { return JSON.stringify(curr) === JSON.stringify(saved) } catch { return false }
-        })()
-        if (!same || lastRestoredForTabRef.current !== tab.id) {
-          setFilters(prev => ({ ...prev, ...saved }))
-          lastRestoredForTabRef.current = tab.id
-        }
-      }
-    } catch {}
-  }, [activeTabId, tabs])
+    if (!activeGraphTabId || restoredTabId !== activeGraphTabId) return
+    useTabStore.getState().updateTabMetadata(activeGraphTabId, (prev: any) => ({ ...(prev || {}), graphFilters: filters } as any))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters, restoredTabId])
 
   // Task columns config (to determine completed status per project)
   const [taskColumns, setTaskColumns] = useState<any[]>([])
@@ -233,23 +212,27 @@ function GraphView() {
   
   // Flag to trigger initial rebuild after positions are loaded
   const [positionsReady, setPositionsReady] = useState<boolean>(false)
+  // Latest positions/collapsed state, for saves made from callbacks
+  const graphPositionsRef = useRef(graphPositions)
+  graphPositionsRef.current = graphPositions
+  const graphCollapsedRef = useRef(graphCollapsed)
+  graphCollapsedRef.current = graphCollapsed
+  // Where positions are stored for the open project (desktop: project folder; web: project id).
+  // Saves are only allowed once the saved state for this key has been read (#111, #112).
+  const storageKey = isElectron() ? (currentProjectPath || null) : (currentProject?.id ? String(currentProject.id) : null)
+  const loadedForRef = useRef<string | null>(null)
+  const lastSavedRef = useRef<string>('')
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve())
 
   // Outline subview state
   type GraphSubView = 'mindmap' | 'outline' | 'progression' | 'group'
-  const { getActiveTab, updateTab, updateTabMetadata } = useTabStore()
-  const activeGraphTabId = useMemo(() => {
-    const t = tabs.find(t => t.id === activeTabId)
-    return t && t.type === 'graph' ? t.id : undefined
-  }, [activeTabId, tabs])
-  const [subView, setSubView] = useState<GraphSubView>(() => {
-    try {
-      const tab = useTabStore.getState().getActiveTab()
-      const saved = (tab?.metadata as any)?.graphSubView as GraphSubView | undefined
-      if (saved === 'outline' || saved === 'mindmap' || saved === 'progression' || saved === 'group') return saved
-    } catch {}
-    return 'mindmap'
-  })
-  const subViewLoadedRef = useRef(false)
+  const openHelp = useOpenHelp()
+  const savedSubView = (tabId?: string): GraphSubView => {
+    const tab = tabId ? useTabStore.getState().getTabById(tabId) : undefined
+    const saved = (tab?.metadata as any)?.graphSubView as GraphSubView | undefined
+    return saved === 'outline' || saved === 'mindmap' || saved === 'progression' || saved === 'group' ? saved : 'mindmap'
+  }
+  const [subView, setSubView] = useState<GraphSubView>(() => savedSubView(activeGraphTabId))
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['nodes']))
   const [outlineOrder, setOutlineOrder] = useState<Record<string, string[]>>({}) // parent -> ordered child ids
   const outlineFilePath = '.verbweaver/outline.yaml'
@@ -261,45 +244,59 @@ function GraphView() {
     setExpanded(expandAll ? parents : new Set())
   }
 
-  // Load outline order (web: project settings; electron: local file if present)
+  // Load outline order, folder positions and collapsed state for the open project
+  // (web: project settings; electron: .verbweaver/outline.yaml). Nothing is saved until this
+  // has finished for the current project, so defaults can't overwrite saved positions (#111, #112).
   useEffect(() => {
-    const loadOutline = async () => {
-      if (!currentProject?.id) return
+    let cancelled = false
+    setPositionsReady(false)
+    loadedForRef.current = null
+    setGraphPositions({})
+    setGraphCollapsed({})
+    setOutlineOrder({})
+    const key = storageKey
+    if (!currentProject?.id || !key) return
+    ;(async () => {
+      let outline: Record<string, string[]> = {}
+      let positions: Record<string, { x: number; y: number }> = {}
+      let collapsed: Record<string, boolean> = {}
+      // False when stored state exists but couldn't be read: show defaults, but don't save over it
+      let canSave = true
       try {
-        if (!isElectron) {
-          const settings = await projectsApi.getProjectSettings(currentProject.id)
-          if (settings && typeof (settings as any).outlineMap === 'object') {
-            setOutlineOrder((settings as any).outlineMap as Record<string, string[]>)
+        if (!isElectron()) {
+          const settings: any = await projectsApi.getProjectSettings(currentProject.id)
+          if (settings && typeof settings.outlineMap === 'object') outline = settings.outlineMap
+          if (settings && typeof settings.graphPositions === 'object') positions = settings.graphPositions
+          if (settings && typeof settings.graphCollapsed === 'object') collapsed = settings.graphCollapsed
+        } else if (window.electronAPI) {
+          let content = ''
+          try {
+            content = await window.electronAPI.readFile(outlineAbsPath(key))
+          } catch (e) {
+            // A missing file just means nothing has been saved yet
+            if (!/ENOENT/.test(String(e))) throw e
           }
-          if (settings && typeof (settings as any).graphPositions === 'object') {
-            setGraphPositions((settings as any).graphPositions as Record<string, { x: number; y: number }>)
-          }
-          if (settings && typeof (settings as any).graphCollapsed === 'object') {
-            setGraphCollapsed((settings as any).graphCollapsed as Record<string, boolean>)
-          }
-          // Ensure positionsReady flips even if no positions exist
-          setPositionsReady(true)
-          return
-        } else {
-          // Electron: try local file if exists
-          if (window.electronAPI && currentProjectPath) {
-            const abs = `${currentProjectPath}/.verbweaver/outline.yaml`.replace(/\\/g, '/').replace(/\/\//g, '/')
-            try {
-              const content = await window.electronAPI.readFile(abs)
-              const parsed: any = yaml.load(content || '') || {}
-              if (parsed && typeof parsed === 'object') setOutlineOrder(parsed.outline || {})
-              if (parsed && typeof parsed.graph_positions === 'object') setGraphPositions(parsed.graph_positions)
-              if (parsed && typeof parsed.graph_collapsed === 'object') setGraphCollapsed(parsed.graph_collapsed)
-              setPositionsReady(true)
-            } catch {}
-          }
+          const parsed: any = yaml.load(content || '') || {}
+          if (parsed && typeof parsed.outline === 'object') outline = parsed.outline || {}
+          if (parsed && typeof parsed.graph_positions === 'object') positions = parsed.graph_positions || {}
+          if (parsed && typeof parsed.graph_collapsed === 'object') collapsed = parsed.graph_collapsed || {}
         }
-      } catch {}
-      // If web and settings didn't contain outlineMap, still mark ready to avoid blocking
+      } catch (e) {
+        console.warn('[Graph] Failed to load saved outline/positions; changes will not be saved', e)
+        canSave = false
+      }
+      if (cancelled) return
+      setOutlineOrder(outline)
+      setGraphPositions(positions)
+      setGraphCollapsed(collapsed)
+      graphPositionsRef.current = positions
+      graphCollapsedRef.current = collapsed
+      lastSavedRef.current = JSON.stringify([positions, collapsed])
+      loadedForRef.current = canSave ? key : null
       setPositionsReady(true)
-    }
-    loadOutline()
-  }, [currentProject?.id, currentProjectPath])
+    })()
+    return () => { cancelled = true }
+  }, [currentProject?.id, storageKey])
 
   // Load per-project Tasks settings (columns + completed column)
   useEffect(() => {
@@ -320,28 +317,11 @@ function GraphView() {
     loadTasksSettings()
   }, [currentProject?.id])
 
-  // Initialize subview from active tab metadata
+  // Persist the sub-view per Graph tab and name the tab after it
   useEffect(() => {
-    const tab = getActiveTab()
-    const saved = (tab?.metadata as any)?.graphSubView as GraphSubView | undefined
-    if (saved === 'outline' || saved === 'mindmap' || saved === 'progression' || saved === 'group') setSubView(saved)
-    subViewLoadedRef.current = true
-  }, [getActiveTab])
-
-  // Persist subview per tab (after initial load)
-  useEffect(() => {
-    if (!subViewLoadedRef.current) return
-    const tab = getActiveTab()
-    if (tab) {
-      console.log('[Graph] Persisting subView to tab metadata', { tabId: tab.id, subView })
-      updateTabMetadata(tab.id, (prev) => ({ ...(prev || {}), graphSubView: subView } as any))
-    }
-  }, [subView, getActiveTab, updateTab])
-
-  // Update tab title based on active subview
-  useEffect(() => {
-    const tab = getActiveTab()
-    if (!tab) return
+    if (!activeGraphTabId || restoredTabId !== activeGraphTabId) return
+    const { updateTabMetadata, updateTab, getTabById } = useTabStore.getState()
+    updateTabMetadata(activeGraphTabId, (prev) => ({ ...(prev || {}), graphSubView: subView } as any))
     const title = subView === 'mindmap'
       ? 'Graph - Mind Map'
       : subView === 'outline'
@@ -349,47 +329,58 @@ function GraphView() {
       : subView === 'progression'
       ? 'Graph - Progression'
       : 'Graph - Group'
-    console.log('[Graph] Updating tab title', { tabId: tab.id, title })
-    updateTab(tab.id, { title })
-  }, [subView, getActiveTab, updateTab])
+    if (getTabById(activeGraphTabId)?.title !== title) updateTab(activeGraphTabId, { title })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subView, restoredTabId])
 
+  // Show the saved filters and sub-view of the Graph tab you switch to. Declared after the
+  // saving effects so, on a switch, those run first and skip (restoredTabId is still the old tab).
+  useEffect(() => {
+    if (!activeGraphTabId) return
+    // Tabs saved before #167 hold a single filter object
+    setFilters(normalizeFilters((useTabStore.getState().getTabById(activeGraphTabId)?.metadata as any)?.graphFilters))
+    setSubView(savedSubView(activeGraphTabId))
+    setRestoredTabId(activeGraphTabId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGraphTabId])
+
+  // Save the Outline order, leaving the other stored keys (positions, collapsed) as they are
   const saveOutline = async (map: Record<string, string[]>) => {
     if (!currentProject?.id) return
-    // Web: store in project settings to avoid file API constraints
-    if (!isElectron) {
+    const run = async () => {
       try {
-        const settings = await projectsApi.getProjectSettings(currentProject.id)
-        const next = { ...(settings || {}), outlineMap: map, graphPositions, graphCollapsed }
-        await projectsApi.updateProjectSettings(currentProject.id, next)
+        if (!isElectron()) {
+          // Web: store in project settings to avoid file API constraints
+          const settings = await projectsApi.getProjectSettings(currentProject.id)
+          await projectsApi.updateProjectSettings(currentProject.id, { ...(settings || {}), outlineMap: map })
+        } else if (window.electronAPI && currentProjectPath) {
+          const abs = outlineAbsPath(currentProjectPath)
+          let parsed: any = {}
+          try { parsed = yaml.load(await window.electronAPI.readFile(abs) || '') || {} } catch {}
+          parsed.outline = map
+          await window.electronAPI.writeFile(abs, yaml.dump(parsed))
+        } else {
+          await editorApi.writeFile(currentProject.id, outlineFilePath, yaml.dump({ outline: map }))
+        }
       } catch (e) {
-        console.warn('Failed to save outline in project settings', e)
+        console.warn('Failed to save outline', e)
       }
-      return
     }
-    // Electron: persist to file alongside project
-    try {
-      const content = yaml.dump({ outline: map, graph_positions: graphPositions, graph_collapsed: graphCollapsed })
-      if (window.electronAPI && currentProjectPath) {
-        const abs = `${currentProjectPath}/.verbweaver/outline.yaml`.replace(/\\/g, '/').replace(/\/\//g, '/')
-        await window.electronAPI.writeFile(abs, content)
-      } else if (currentProject?.id) {
-        await editorApi.writeFile(currentProject.id, outlineFilePath, content)
-      }
-    } catch (e) {
-      console.warn('Failed to save outline.yaml', e)
-    }
+    // Queue behind other saves so read-merge-write calls don't interleave
+    saveChainRef.current = saveChainRef.current.then(run, run)
+    await saveChainRef.current
   }
 
   // Persist graph positions and collapsed state to storage
   const persistGraphState = useCallback(async (folderPositions: Record<string, { x: number; y: number }>, collapsedMap: Record<string, boolean>) => {
     if (!currentProject?.id) return
     try {
-      if (!isElectron) {
+      if (!isElectron()) {
         const settings = await projectsApi.getProjectSettings(currentProject.id)
         const next = { ...(settings || {}), graphPositions: folderPositions, graphCollapsed: collapsedMap }
         await projectsApi.updateProjectSettings(currentProject.id, next)
       } else if (window.electronAPI && currentProjectPath) {
-        const abs = `${currentProjectPath}/.verbweaver/outline.yaml`.replace(/\\/g, '/').replace(/\/\//g, '/')
+        const abs = outlineAbsPath(currentProjectPath)
         let parsed: any = {}
         try {
           const content = await window.electronAPI.readFile(abs)
@@ -401,8 +392,21 @@ function GraphView() {
         const content = yaml.dump(parsed)
         await window.electronAPI.writeFile(abs, content)
       }
-    } catch {}
+    } catch (e) {
+      console.warn('[Graph] Failed to save folder positions', e)
+    }
   }, [currentProject?.id, currentProjectPath, outlineOrder])
+
+  // Save folder positions and collapsed state, but only once the stored state for this project
+  // has been loaded, only when something changed, and one write at a time (#111, #112)
+  const saveGraphState = useCallback((positions: Record<string, { x: number; y: number }>, collapsed: Record<string, boolean>) => {
+    if (!storageKey || loadedForRef.current !== storageKey) return
+    const snapshot = JSON.stringify([positions, collapsed])
+    if (snapshot === lastSavedRef.current) return
+    lastSavedRef.current = snapshot
+    const run = () => persistGraphState(positions, collapsed)
+    saveChainRef.current = saveChainRef.current.then(run, run)
+  }, [storageKey, persistGraphState])
 
   // Build virtual parent index for items moved to different folders
   const virtualParentOf = useMemo(() => {
@@ -432,32 +436,12 @@ function GraphView() {
     return result
   }
 
-  // Connect WebSocket for real-time updates
-  const projectId = currentProject?.id?.toString()
-  useWebSocket(projectId)
-
   // Load nodes when component mounts or project changes
   useEffect(() => {
     if (currentProject) {
       loadNodes()
     }
   }, [currentProject, loadNodes])
-
-  // Track Ctrl/Cmd modifier globally for selection union/toggle semantics
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key === 'Control' || e.key === 'Meta') setCtrlMetaPressed(true)
-    }
-    const up = (e: KeyboardEvent) => {
-      if (e.key === 'Control' || e.key === 'Meta') setCtrlMetaPressed(false)
-    }
-    window.addEventListener('keydown', down)
-    window.addEventListener('keyup', up)
-    return () => {
-      window.removeEventListener('keydown', down)
-      window.removeEventListener('keyup', up)
-    }
-  }, [])
 
   // Keyboard: Delete selected nodes
   useEffect(() => {
@@ -475,7 +459,9 @@ function GraphView() {
         return
       }
       
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNodeIds.size > 0) {
+      // Delete and Rigid mode act on the Mind Map only; its selection is hidden in other sub-views (#100)
+      const inMindMap = subView === 'mindmap'
+      if (inMindMap && (e.key === 'Delete' || e.key === 'Backspace') && selectedNodeIds.size > 0) {
         e.preventDefault()
         const hasNodes = selectedNodeIds.has('nodes')
         if (selectedNodeIds.size === 1) {
@@ -512,7 +498,7 @@ function GraphView() {
         })
       }
       // Toggle Rigid Mode (A)
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'a') {
+      if (inMindMap && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'a') {
         setRigidMode(v => {
           const next = !v
           try { localStorage.setItem(STORAGE_KEYS.GRAPH_RIGID_MODE, String(next)) } catch {}
@@ -528,7 +514,14 @@ function GraphView() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedNodeIds])
+  }, [selectedNodeIds, subView, verbweaverNodes, setNodes])
+
+  // Leaving the Mind Map clears its selection, so nothing acts on nodes you can't see (#100)
+  useEffect(() => {
+    if (subView === 'mindmap') return
+    setSelectedNodeIds(prev => (prev.size === 0 ? prev : new Set()))
+    setNodes(prev => (prev.some(n => n.selected) ? prev.map(n => (n.selected ? { ...n, selected: false } : n)) : prev))
+  }, [subView, setNodes])
 
   // When an attach target is set, programmatically open the file picker
   useEffect(() => {
@@ -583,130 +576,10 @@ function GraphView() {
     if (!currentProject || !positionsReady) return
     let cancelled = false
     if (currentProject && positionsReady) {
-      // Equality helpers to avoid unnecessary state updates → prevents render loops
-      const nodesEqual = (a: Node[], b: Node[]) => {
-        if (a === b) return true
-        if (!Array.isArray(a) || !Array.isArray(b)) return false
-        if (a.length !== b.length) return false
-        for (let i = 0; i < a.length; i++) {
-          const na = a[i] as any
-          const nb = b[i] as any
-          if (na.id !== nb.id) return false
-          if (na.type !== nb.type) return false
-          if (!na.position || !nb.position) return false
-          if (na.position.x !== nb.position.x || na.position.y !== nb.position.y) return false
-          // Common fields used by CustomNode rendering/logic
-          const da = na.data || {}
-          const db = nb.data || {}
-          if (!!da.locked !== !!db.locked) return false
-          if (da.type !== db.type) return false
-          if (!!da.isDirectory !== !!db.isDirectory) return false
-        }
-        return true
-      }
-      const edgesEqual = (a: Edge[], b: Edge[]) => {
-        if (a === b) return true
-        if (!Array.isArray(a) || !Array.isArray(b)) return false
-        if (a.length !== b.length) return false
-        for (let i = 0; i < a.length; i++) {
-          const ea = a[i] as any
-          const eb = b[i] as any
-          if (ea.id !== eb.id) return false
-          if (ea.source !== eb.source || ea.target !== eb.target) return false
-          if (ea.sourceHandle !== eb.sourceHandle || ea.targetHandle !== eb.targetHandle) return false
-          if (ea.type !== eb.type) return false
-        }
-        return true
-      }
-      // Helper function to check if a node matches the filters
-      const nodeMatchesFilters = (node: any): boolean => {
-        const normalizeId = (s: string) => String(s || '').replace(/^node-/, '')
-        const meta = node.metadata || {}
-        
-        // Check if any filters are active
-        const usingFilters = (
-          (filters.tags || []).length > 0 || filters.nameKeyword || filters.descriptionKeyword || filters.startsWith || filters.endsWith ||
-          filters.startDateFrom || filters.startDateTo || filters.dueDateFrom || filters.dueDateTo || filters.hasAttachments || (filters.linkedFromNodeTags || []).length > 0
-        )
-        if (!usingFilters) return true
-
-        // Get metadata
-        const title = String(meta?.title || node.name || '')
-        const description = String(meta?.description || '')
-        const tags: string[] = Array.isArray(meta?.tags) ? meta.tags.map(String) : []
-        const startDate = String(meta?.task?.startDate || '')
-        const dueDate = String(meta?.task?.dueDate || '')
-        const files = Array.isArray(meta?.task?.files) ? meta.task.files : []
-        const nodeId = String(meta?.id || '')
-
-        // name keyword (case-insensitive)
-        if (filters.nameKeyword) {
-          const q = filters.nameKeyword.toLowerCase()
-          if (!title.toLowerCase().includes(q)) return false
-        }
-
-        // description keyword (case-insensitive)
-        if (filters.descriptionKeyword) {
-          const q = filters.descriptionKeyword.toLowerCase()
-          if (!description.toLowerCase().includes(q)) return false
-        }
-
-        // starts/ends with on title with case sensitivity option
-        if (filters.startsWith) {
-          if (filters.startsEndsCaseSensitive) {
-            if (!title.startsWith(filters.startsWith)) return false
-          } else {
-            if (!title.toLowerCase().startsWith(filters.startsWith.toLowerCase())) return false
-          }
-        }
-        if (filters.endsWith) {
-          if (filters.startsEndsCaseSensitive) {
-            if (!title.endsWith(filters.endsWith)) return false
-          } else {
-            if (!title.toLowerCase().endsWith(filters.endsWith.toLowerCase())) return false
-          }
-        }
-
-        // tags ANY/ALL
-        if ((filters.tags || []).length > 0) {
-          const set = new Set(tags.map((t: string) => t.toLowerCase()))
-          const wanted = (filters.tags || []).map((t: string) => t.toLowerCase())
-          if (filters.tagsLogic === 'ANY') {
-            if (!wanted.some((t: string) => set.has(t))) return false
-          } else {
-            if (!wanted.every((t: string) => set.has(t))) return false
-          }
-        }
-
-        // date ranges (inclusive)
-        if (filters.startDateFrom && (!startDate || startDate < filters.startDateFrom)) return false
-        if (filters.startDateTo && (!startDate || startDate > filters.startDateTo)) return false
-        if (filters.dueDateFrom && (!dueDate || dueDate < filters.dueDateFrom)) return false
-        if (filters.dueDateTo && (!dueDate || dueDate > filters.dueDateTo)) return false
-
-        // attachments
-        if (filters.hasAttachments) {
-          if (!Array.isArray(files) || files.length === 0) return false
-        }
-
-        // linked-from sources: include only if this node's id is a target
-        if ((filters.linkedFromNodeTags || []).length > 0) {
-          const sourceIds = new Set<string>((filters.linkedFromNodeTags || []).map(normalizeId).filter(Boolean))
-          const outgoingTargetIds = new Set<string>()
-          if (sourceIds.size > 0) {
-            for (const n of verbweaverNodes.values()) {
-              const nid = n?.metadata?.id
-              if (nid && sourceIds.has(String(nid))) {
-                const links: string[] = Array.isArray(n?.metadata?.links) ? n.metadata.links : []
-                links.forEach(id => { if (id) outgoingTargetIds.add(String(id)) })
-              }
-            }
-          }
-          if (!nodeId || !outgoingTargetIds.has(nodeId)) return false
-        }
-
-        return true
-      }
+      // Helper function to check if a node matches the filters (shared rules, #34)
+      const filterSet = filterEntries(filters, verbweaverNodes.values())
+      const usingFilters = filterSet.length > 0
+      const nodeMatchesFilters = (node: any): boolean => !usingFilters || matchesFilterSet(node, filterSet)
 
       // Convert VerbweaverNodes to React Flow nodes and edges
       const flowNodes: Node[] = []
@@ -774,7 +647,8 @@ function GraphView() {
         const position = (() => {
           if (node.path === 'nodes') {
             const persisted = graphPositions['nodes']
-            return persisted || { x: 0, y: 0 }
+            if (persisted && typeof persisted.x === 'number' && typeof persisted.y === 'number') return persisted
+            return { x: 0, y: 0 }
           }
           // Prefer persisted per-project positions for folders
           if (node.isDirectory) {
@@ -836,7 +710,7 @@ function GraphView() {
         flowNodes.push({
           id: 'nodes',
           type: 'custom',
-          position: graphPositions['nodes'] || { x: 0, y: 0 },
+          position: (typeof graphPositions['nodes']?.x === 'number' && typeof graphPositions['nodes']?.y === 'number') ? graphPositions['nodes'] : { x: 0, y: 0 },
           data: {
             label: 'nodes',
             type: 'folder',
@@ -873,7 +747,6 @@ function GraphView() {
       // Now create edges for all nodes that survived filtering
       const includedPaths = new Set(flowNodes.map(n => n.id))
       verbweaverNodes.forEach((node) => {
-        const normPath = node.path.replace(/\\/g, '/')
         if (!includedPaths.has(node.path)) return
         // Create hard link edges (parent-child)
         let parentPath = node.hardLinks.parent
@@ -966,7 +839,13 @@ function GraphView() {
         const edgesChanged = edgeSig !== prevEdgesSig
 
         if (nodesChanged) {
-          setNodes(flowNodes)
+          // flowNodes are rebuilt from scratch and carry no selection; keep what React Flow had
+          // selected so a rebuild (e.g. after a drag saves positions) doesn't deselect nodes (#71)
+          setNodes(prev => {
+            const selected = new Set(prev.filter(n => n.selected).map(n => n.id))
+            if (selected.size === 0) return flowNodes
+            return flowNodes.map(n => (selected.has(n.id) ? { ...n, selected: true } : n))
+          })
           lastGraphSigsRef.current.nodes = nodeSig
         }
         if (edgesChanged) {
@@ -981,30 +860,43 @@ function GraphView() {
 
   // Handle node drag
   const onNodeDragStop = useCallback(
-    (_: any, node: Node) => {
-      // Prevent drag persistence when locked
-      if ((node.data as any)?.locked) return
-      // Only persist when rigid mode is ON
+    (_: any, node: Node, dragged?: Node[]) => {
+      // When a selection is dragged, React Flow passes every moved node; handle all of them
+      const moved = (dragged && dragged.length > 0 ? dragged : [node])
+        // Prevent drag persistence when locked
+        .filter(n => !(n.data as any)?.locked)
+      if (moved.length === 0) return
+      // Folder positions live in graphPositions (kept in memory either way, saved only in Rigid mode)
+      const folderPositions: Record<string, { x: number; y: number }> = {}
+      moved.forEach(n => {
+        const isFolder = (n.data as any)?.isDirectory || (n.data as any)?.type === 'folder' || n.id === 'nodes'
+        if (isFolder) folderPositions[n.id] = { x: n.position.x, y: n.position.y }
+      })
+      if (Object.keys(folderPositions).length > 0) {
+        const next = { ...graphPositionsRef.current, ...folderPositions }
+        graphPositionsRef.current = next
+        setGraphPositions(next)
+        if (rigidMode) saveGraphState(next, graphCollapsedRef.current)
+      }
+      // Only persist page positions when rigid mode is ON
       if (rigidMode) {
-        updateNode(node.id, {
-          metadata: { position: node.position }
-        }).catch((err: any) => {
-          // Surface details to help diagnose failures in Electron/web
-          try {
-            // eslint-disable-next-line no-console
-            console.error('[Graph] Failed to save node position', { id: node.id, position: node.position, error: err })
-          } catch {}
-          toast.error('Failed to save node position')
+        moved.forEach(n => {
+          updateNode(n.id, {
+            metadata: { position: n.position }
+          }).catch((err: any) => {
+            // Surface details to help diagnose failures in Electron/web
+            try {
+              // eslint-disable-next-line no-console
+              console.error('[Graph] Failed to save node position', { id: n.id, position: n.position, error: err })
+            } catch {}
+            toast.error('Failed to save node position')
+          })
         })
-        // Persist per-project position for folders and nodes root
-        const isFolder = (node.data as any)?.isDirectory || (node.data as any)?.type === 'folder' || node.id === 'nodes'
-        if (isFolder) {
-          setGraphPositions(prev => ({ ...prev, [node.id]: { x: node.position.x, y: node.position.y } }))
-        }
       }
       // After moving, recompute edge handles to ensure closest-side attachments
       setEdges(prev => {
-        const nodePositions = new Map(nodes.map(n => [n.id, n.id === node.id ? node.position : n.position]))
+        const movedPositions = new Map(moved.map(n => [n.id, n.position]))
+        const nodePositions = new Map(nodes.map(n => [n.id, movedPositions.get(n.id) ?? n.position]))
         const choose = (s: { x: number; y: number }, t: { x: number; y: number }) => {
           const dx = t.x - s.x; const dy = t.y - s.y
           if (Math.abs(dy) >= Math.abs(dx)) return dy > 0 ? { sourceHandle: 'bottom', targetHandle: 'top' } : { sourceHandle: 'top', targetHandle: 'bottom' }
@@ -1023,7 +915,7 @@ function GraphView() {
         })
       })
     },
-    [updateNode, nodes, setEdges, rigidMode]
+    [updateNode, nodes, setEdges, rigidMode, saveGraphState]
   )
 
   // Handle new connections
@@ -1054,13 +946,12 @@ function GraphView() {
         isFolder: verbweaverNode?.isDirectory || false,
         hasTask: verbweaverNode?.hasTask || false,
       })
-      setSelectedNode(node.id)
     },
     [verbweaverNodes]
   )
 
   const onPaneContextMenu = useCallback(
-    (event: React.MouseEvent) => {
+    (event: React.MouseEvent | MouseEvent) => {
       event.preventDefault()
       const reactFlowBounds = (event.target as HTMLElement).getBoundingClientRect()
       const position = {
@@ -1080,7 +971,7 @@ function GraphView() {
   const exportMapAsPng = useCallback(async () => {
     // Track temporary UI changes so we can always restore them
     const toHide: HTMLElement[] = []
-    const styled: Array<{ el: HTMLElement; prev: { color?: string; backgroundColor?: string; borderColor?: string; fill?: string; stroke?: string } }> = []
+    const styled: Array<{ el: HTMLElement; prev: { color?: string; backgroundColor?: string; borderColor?: string; fill?: string; stroke?: string; fontSize?: string; fontFamily?: string; fontWeight?: string } }> = []
     try {
       const wrapper = reactFlowWrapperRef.current
       if (!wrapper) return
@@ -1109,11 +1000,16 @@ function GraphView() {
       rf.querySelectorAll('.react-flow__edge-text').forEach(el => {
         const h = el as HTMLElement
         const cs = getComputedStyle(h)
-        const prev = { color: h.style.color, fill: (h.style as any).fill }
+        const prev = { color: h.style.color, fill: (h.style as any).fill, fontSize: h.style.fontSize, fontFamily: h.style.fontFamily, fontWeight: h.style.fontWeight }
         const textFill = (cs as any).fill && (cs as any).fill !== 'none' ? (cs as any).fill : cs.color
         if (textFill) (h.style as any).fill = textFill
         // Also set color for HTML fallback
         h.style.color = textFill
+        // Keep the label's font: its size comes from a React Flow class the image doesn't carry, so
+        // the text grew past its background box in the saved picture (#148)
+        h.style.fontSize = cs.fontSize
+        h.style.fontFamily = cs.fontFamily
+        h.style.fontWeight = cs.fontWeight
         styled.push({ el: h, prev })
       })
 
@@ -1122,7 +1018,8 @@ function GraphView() {
         const all = nodes.map(n => n.id)
         if (all.length > 0) {
           // includeHiddenNodes in case some are filtered by UI; fit all nodes without unsafe casts
-          reactFlow.fitView({ includeHiddenNodes: true, padding: 0.2 })
+          // fitView is async since React Flow 12; wait so the image shows the fitted viewport
+          await reactFlow.fitView({ includeHiddenNodes: true, padding: 0.2 })
         }
       } catch (err) {
         // Log error to aid debugging; fitView failures are not fatal but should be visible
@@ -1134,7 +1031,8 @@ function GraphView() {
       const bgColor = bgVar ? `hsl(${bgVar})` : undefined
       const dataUrl = await htmlToImage.toPng(rf, {
         backgroundColor: bgColor,
-        pixelRatio: window.devicePixelRatio || 1,
+        // At least 2x, like the Group view, so saved maps stay sharp on standard displays (#148)
+        pixelRatio: Math.max(2, window.devicePixelRatio || 1),
         filter: (el: Element) => {
           const cls = (el as HTMLElement).classList
           if (!cls) return true
@@ -1143,7 +1041,7 @@ function GraphView() {
       })
 
       const filename = `mindmap-${new Date().toISOString().replace(/[:.]/g,'-')}.png`
-      if (isElectron && window.electronAPI?.saveBinaryFile) {
+      if (isElectron() && window.electronAPI?.saveBinaryFile) {
         const bin = await (await fetch(dataUrl)).arrayBuffer()
         const result = await window.electronAPI.saveBinaryFile(new Uint8Array(bin), filename)
         if (!result?.canceled) toast.success('Map saved')
@@ -1168,11 +1066,14 @@ function GraphView() {
           if ((s.prev as any).borderColor !== undefined) (s.el.style as any).borderColor = (s.prev as any).borderColor
           if ((s.prev as any).fill !== undefined) (s.el.style as any).fill = (s.prev as any).fill
           if ((s.prev as any).stroke !== undefined) (s.el.style as any).stroke = (s.prev as any).stroke
+          if (s.prev.fontSize !== undefined) s.el.style.fontSize = s.prev.fontSize
+          if (s.prev.fontFamily !== undefined) s.el.style.fontFamily = s.prev.fontFamily
+          if (s.prev.fontWeight !== undefined) s.el.style.fontWeight = s.prev.fontWeight
         })
       } catch {}
       setContextMenu(null)
     }
-  }, [isElectron, nodes, reactFlow])
+  }, [nodes, reactFlow])
 
   // Global close for context menu on outside left-click
   useEffect(() => {
@@ -1201,46 +1102,36 @@ function GraphView() {
     []
   )
 
-  // Handle unlinking edges
+  // Handle unlinking edges. Only soft links (between pages) can be unlinked; folder lines
+  // ("contains") come from where files are stored, so the menu shows Unlink disabled for them (#101)
   const handleUnlinkEdge = useCallback(
     async (edgeId: string) => {
-      console.log('handleUnlinkEdge called with:', edgeId)
       try {
-        // Parse edge ID to get source and target node IDs
-        if (edgeId.startsWith('soft_')) {
-          const parts = edgeId.split('_', 3)
-          if (parts.length === 3) {
-            const sourceId = parts[1]
-            const targetId = parts[2]
-            
-            // Find nodes by ID
-            const sourceNode = Array.from(verbweaverNodes.values()).find(n => n.metadata.id === sourceId)
-            const targetNode = Array.from(verbweaverNodes.values()).find(n => n.metadata.id === targetId)
-            
-            if (sourceNode && targetNode) {
-              console.log('Removing link between:', sourceNode.path, 'and', targetNode.path)
-              await removeSoftLink(sourceNode.path, targetNode.path)
-              
-              // Remove edge from visual graph
-              setEdges((eds) => eds.filter(edge => edge.id !== edgeId))
-              
-              toast.success('Link removed')
-            }
-          }
+        const edge = edges.find(e => e.id === edgeId)
+        if (!edge || !edgeId.startsWith('soft_')) {
+          toast.error('Only links between pages can be unlinked')
+          return
         }
+        // Soft-link edges run from the linking page's path to the linked page's path
+        await removeSoftLink(edge.source, edge.target)
+        setEdges((eds) => eds.filter(e => e.id !== edgeId))
+        toast.success('Link removed')
       } catch (error) {
         console.error('Failed to remove link:', error)
         toast.error('Failed to remove link')
+      } finally {
+        setContextMenu(null)
       }
     },
-    [removeSoftLink, setEdges, verbweaverNodes]
+    [edges, removeSoftLink, setEdges]
   )
 
   // Handle creating new node
   const handleCreateNode = useCallback(
-    async (type: string, position?: { x: number; y: number }) => {
+    async (type: string, position?: { x: number; y: number }, templatePath?: string) => {
       setPendingNodePosition(position)
       setParentPathForNewNode('')
+      setInitialTemplatePath(templatePath)
       
       if (type === 'folder') {
         // For folders, open folder dialog
@@ -1261,13 +1152,13 @@ function GraphView() {
       if (!folderName) return
       const baseParent = parentPathForNewNode && parentPathForNewNode.length > 0 ? parentPathForNewNode : 'nodes'
       try {
-        if (isElectron && currentProjectPath && window.electronAPI) {
+        if (isElectron() && currentProjectPath && window.electronAPI) {
           const dummyFilePath = `${baseParent}/${folderName}/.gitkeep`.replace(/\\/g, '/').replace(/\/\//g, '/')
           const absolutePath = `${currentProjectPath}/${dummyFilePath}`.replace(/\\/g, '/').replace(/\/\//g, '/')
           await window.electronAPI.writeFile(absolutePath, '')
           await loadNodes()
           toast.success('Folder created')
-        } else if (!isElectron && currentProject?.id) {
+        } else if (!isElectron() && currentProject?.id) {
           const response = await apiClient.post(`/projects/${currentProject.id}/folders`, {
             parent_path: baseParent,
             folder_name: folderName
@@ -1293,6 +1184,7 @@ function GraphView() {
   const handleCreateChildNode = useCallback(
     async (parentPath: string) => {
       setParentPathForNewNode(parentPath)
+      setInitialTemplatePath(undefined)
       setTemplateDialogOpen(true)
       setContextMenu(null)
     },
@@ -1372,7 +1264,7 @@ function GraphView() {
           // --- Context not available ---
           const errorMsg = 'Project context not available for creating node.';
           console.error(errorMsg, { 
-            isElectron: !!window.electronAPI, 
+            isElectron: isElectron(), 
             currentProjectPath, 
             currentProjectId: currentProject?.id 
           });
@@ -1427,62 +1319,17 @@ function GraphView() {
       const node = verbweaverNodes.get(nodeId)
       const nodeName = node?.name || nodeId.split('/').pop() || 'Untitled'
       
-      // Add editor tab and navigate
-      addEditorTab(nodeId, nodeName)
-      navigate(`/editor/${encodeURIComponent(nodeId)}`)
+      // Open (or switch to) the file's editor tab
+      navigate(useTabStore.getState().openFileInTab(nodeId, nodeName))
       setContextMenu(null)
     },
-    [navigate, verbweaverNodes, addEditorTab]
+    [navigate, verbweaverNodes]
   )
 
   const openRemoveLinksForNode = useCallback((nodePath: string) => {
     setRemoveLinksNodePath(nodePath)
     setRemoveLinksOpen(true)
     setContextMenu(null)
-  }, [])
-
-  // Handle deleting edge
-  const handleDeleteEdge = useCallback(
-    async (edgeId: string) => {
-      // Parse edge ID to get source and target
-      if (edgeId.startsWith('soft-')) {
-        const parts = edgeId.split('-')
-        if (parts.length >= 3) {
-          const sourcePath = parts[1]
-          const targetPath = parts[2]
-          
-          // Find target node to get its ID
-          const targetNode = Array.from(verbweaverNodes.values()).find(n => n.path === targetPath)
-          if (targetNode) {
-            try {
-              await removeSoftLink(sourcePath, targetNode.metadata.id)
-              toast.success('Link removed')
-            } catch (error) {
-              toast.error('Failed to remove link')
-            }
-          }
-        }
-      }
-    },
-    [verbweaverNodes, removeSoftLink]
-  )
-
-  // Handle edge deletion
-  const onEdgesDelete = useCallback(
-    (edgesToDelete: Edge[]) => {
-      edgesToDelete.forEach(edge => {
-        if (edge.id.startsWith('soft-')) {
-          handleDeleteEdge(edge.id)
-        }
-      })
-    },
-    [handleDeleteEdge]
-  )
-
-  // Handle node click
-  const onNodeClick = useCallback((_: any, node: Node) => {
-    setSelectedNode(node.id)
-    // TODO: Open node in editor
   }, [])
 
   // Handle graph layout
@@ -1543,62 +1390,42 @@ function GraphView() {
     ).then(() => {
       setNodes(layoutedNodes)
       setEdges(updatedEdges)
+      const folderPositions: Record<string, { x: number; y: number }> = {}
+      layoutedNodes.forEach(n => {
+        const isFolder = (n.data as any)?.isDirectory || (n.data as any)?.type === 'folder' || n.id === 'nodes'
+        if (isFolder) folderPositions[n.id] = { x: n.position.x, y: n.position.y }
+      })
+      const next = { ...graphPositionsRef.current, ...folderPositions }
+      graphPositionsRef.current = next
+      setGraphPositions(next)
+      if (rigidMode) saveGraphState(next, graphCollapsedRef.current)
       toast.success('Layout applied')
     }).catch(() => {
       toast.error('Failed to save layout positions')
     })
-  }, [nodes, edges, setNodes, setEdges, updateNode, chooseHandleIds])
-
-  // Persist positions when they change (dragging or layout applied)
-  useEffect(() => {
-    if (!currentProject?.id) return
-    // Build a map of folder positions plus special 'nodes'
-    const folderPositions: Record<string, { x: number; y: number }> = {}
-    nodes.forEach(n => {
-      const isFolder = (n.data as any)?.isDirectory || (n.data as any)?.type === 'folder' || n.id === 'nodes'
-      if (isFolder && n.position) folderPositions[n.id] = { x: n.position.x, y: n.position.y }
-    })
-    // Only update graphPositions when positions actually changed
-    let different = false
-    const keysA = Object.keys(graphPositions)
-    const keysB = Object.keys(folderPositions)
-    if (keysA.length !== keysB.length) different = true
-    if (!different) {
-      for (const k of keysA) {
-        const a = graphPositions[k]
-        const b = folderPositions[k]
-        if (!b || a.x !== b.x || a.y !== b.y) { different = true; break }
-      }
-    }
-    if (different) setGraphPositions(folderPositions)
-    // Save merged into project settings or outline.yaml without blocking UI
-    ;(async () => {
-      try {
-        if (rigidMode) await persistGraphState(folderPositions, graphCollapsed)
-      } catch {}
-    })()
-  }, [nodes, currentProject?.id, rigidMode, graphCollapsed, persistGraphState])
+  }, [nodes, edges, setNodes, setEdges, updateNode, chooseHandleIds, rigidMode, saveGraphState])
 
   // Toggle collapsed state for a folder and persist immediately
-  const toggleFolderCollapsed = useCallback(async (folderPath: string) => {
-    setGraphCollapsed(prev => {
-      const next = { ...prev, [folderPath]: !prev[folderPath] }
-      // Persist asynchronously but do not block UI
-      ;(async () => {
-        try {
-          await persistGraphState(graphPositions, next)
-        } catch {}
-      })()
-      return next
-    })
-  }, [graphPositions, persistGraphState])
+  const toggleFolderCollapsed = useCallback((folderPath: string) => {
+    const prev = graphCollapsedRef.current
+    const next = { ...prev, [folderPath]: !prev[folderPath] }
+    graphCollapsedRef.current = next
+    setGraphCollapsed(next)
+    saveGraphState(graphPositionsRef.current, next)
+  }, [saveGraphState])
 
   // -------- Outline helpers --------
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
   const [dragOverPos, setDragOverPos] = useState<'before' | 'after' | 'into' | null>(null)
+  // Releasing the mouse anywhere ends an Outline drag; row handlers run first and do the move
+  useEffect(() => {
+    if (!draggingId) return
+    const end = () => { setDraggingId(null); setDragOverId(null); setDragOverPos(null) }
+    window.addEventListener('mouseup', end)
+    return () => window.removeEventListener('mouseup', end)
+  }, [draggingId])
   const [previewSort, setPreviewSort] = useState<'none' | 'alphabetical' | 'reverse-alphabetical' | 'random' | 'relationship-group'>('none')
-  const previewActive = previewSort !== 'none'
 
   const getChildren = (parent: string): string[] => {
     // Merge real children with any virtual overrides in outlineOrder
@@ -1677,11 +1504,6 @@ function GraphView() {
     }
   }
 
-  // dnd-kit sensors
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } })
-  )
-
   const renderOutlineTree = (parent: string, depth: number): JSX.Element => {
     const children = getChildren(parent)
     if (children.length === 0) return (<div key={parent}></div>)
@@ -1710,7 +1532,6 @@ function GraphView() {
                 )}
                 style={indent}
                 onMouseDown={(e)=>{
-                  if (rigidMode) return
                   setDraggingId(id)
                   setDragOverId(id)
                   const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect()
@@ -1725,7 +1546,7 @@ function GraphView() {
                 }}
                 onMouseLeave={()=>{ if (!draggingId) return; setDragOverId(null); setDragOverPos(null) }}
                 onMouseUp={async ()=>{
-                  if (!draggingId || rigidMode) return
+                  if (!draggingId) return
                   const sourceId = draggingId
                   const targetId = id
                   const pos = dragOverPos || 'after'
@@ -1769,7 +1590,7 @@ function GraphView() {
                   {n.hasTask && (
                     <button className="text-xs px-2 py-0.5 rounded border border-border hover:bg-accent" onClick={()=>navigate(`/tasks/${encodeURIComponent(n.path)}`)}>See Task</button>
                   )}
-                  <button className="text-xs px-2 py-0.5 rounded border border-border hover:bg-accent" onClick={()=>{ addEditorTab(n.path, n.name); navigate(`/editor/${encodeURIComponent(n.path)}`) }}>Edit</button>
+                  <button className="text-xs px-2 py-0.5 rounded border border-border hover:bg-accent" onClick={()=>{ navigate(useTabStore.getState().openFileInTab(n.path, n.name)) }}>Edit</button>
                   <button className="text-xs px-2 py-0.5 rounded border border-border hover:bg-accent" onClick={async()=>{
                     try {
                       const prevTracked = (n.metadata as any)?.task?.tracked !== false
@@ -1790,7 +1611,7 @@ function GraphView() {
                   onMouseMove={()=>{ if (!draggingId) return; setDragOverId(id); setDragOverPos('into') }}
                   onMouseLeave={()=>{ if (!draggingId) return; setDragOverId(null); setDragOverPos(null) }}
                   onMouseUp={async ()=>{
-                    if (!draggingId || rigidMode) return
+                    if (!draggingId) return
                     const sourceId = draggingId
                     setDraggingId(null); setDragOverId(null); setDragOverPos(null)
                     if (sourceId === id) return
@@ -1839,6 +1660,42 @@ function GraphView() {
     return lines.join('\n')
   }
 
+  // Selection is React Flow's own: Shift/Ctrl/Cmd+click toggles a node, Shift+drag draws a box.
+  // We only mirror it into selectedNodeIds, plus make a Shift+drag box add to the existing
+  // selection (React Flow's box replaces it). The handler must stay stable: React Flow 12 re-runs
+  // onSelectionChange whenever its identity changes, which loops when it sets state.
+  const latestSelectionRef = useRef<Set<string>>(new Set())
+  const pendingBoxBaseRef = useRef<Set<string> | null>(null)
+  const applyBoxUnion = useCallback((boxIds: Set<string>) => {
+    const base = boxSelectionBaseRef.current
+    if (!base) return boxIds
+    const union = new Set(base)
+    boxIds.forEach(id => union.add(id))
+    setNodes(prev => prev.map(n => (n.selected === union.has(n.id) ? n : { ...n, selected: union.has(n.id) })))
+    return union
+  }, [setNodes])
+  const handleSelectionChange = useCallback((params: OnSelectionChangeParams) => {
+    const ids = applyBoxUnion(new Set((params.nodes || []).map(n => n.id)))
+    latestSelectionRef.current = ids
+    setSelectedNodeIds(ids)
+  }, [applyBoxUnion])
+  // Snapshot the selection before React Flow clears it for a new box. Taken at pointer-down
+  // (capture, ahead of React Flow) and only used if that pointer-down becomes a box selection.
+  const handleCanvasPointerDownCapture = useCallback((e: React.PointerEvent) => {
+    pendingBoxBaseRef.current = e.shiftKey ? new Set(latestSelectionRef.current) : null
+  }, [])
+  const handleSelectionStart = useCallback(() => {
+    boxSelectionBaseRef.current = pendingBoxBaseRef.current
+  }, [])
+  const handleSelectionEnd = useCallback(() => {
+    // Re-apply once in case React Flow's final box update landed after the last union
+    const ids = applyBoxUnion(new Set(latestSelectionRef.current))
+    latestSelectionRef.current = ids
+    setSelectedNodeIds(ids)
+    boxSelectionBaseRef.current = null
+    pendingBoxBaseRef.current = null
+  }, [applyBoxUnion])
+
   if (!currentProject) {
     return (
       <div className="h-full flex items-center justify-center bg-background">
@@ -1864,33 +1721,17 @@ function GraphView() {
   }
 
   return (
-    <div
-      className="h-full w-full"
-      onMouseDown={(e) => {
-        if (e.shiftKey) {
-          setIsShiftMarquee(true)
-          setSelectionBase(new Set(selectedNodeIds))
-        } else {
-          setIsShiftMarquee(false)
-          setSelectionBase(null)
-        }
-      }}
-      onMouseUp={() => {
-        setIsShiftMarquee(false)
-        setSelectionBase(null)
-      }}
-    >
+    <div className="h-full w-full">
       {/* Right-side panel (Mind Map/Outline switch + per-view controls) is rendered per subview below */}
 
       {subView === 'mindmap' && (
-      <div ref={reactFlowWrapperRef} className="h-full w-full">
+      <div ref={reactFlowWrapperRef} className="h-full w-full" onPointerDownCapture={handleCanvasPointerDownCapture}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
-        onEdgesDelete={onEdgesDelete}
         onNodeDragStop={onNodeDragStop}
         onNodeContextMenu={onNodeContextMenu}
         onEdgeContextMenu={onEdgeContextMenu}
@@ -1900,37 +1741,13 @@ function GraphView() {
         }}
         onNodeClick={(event, node) => {
           // Let ReactFlow set selection; we'll adjust in onSelectionChange using modifiers
-          setSelectedNode(node.id)
         }}
-        onSelectionChange={(params) => {
-          const clicked = new Set((params.nodes || []).map(n => n.id))
-          if (isShiftMarquee && selectionBase) {
-            const union = new Set(selectionBase)
-            clicked.forEach(id => union.add(id))
-            setSelectedNodeIds(union)
-            setNodes(prev => prev.map(n => ({ ...n, selected: union.has(n.id) })))
-            return
-          }
-          if (ctrlMetaPressed) {
-            setSelectedNodeIds(prev => {
-              const next = new Set(prev)
-              if (clicked.size === 1) {
-                const id = Array.from(clicked)[0]
-                if (next.has(id)) next.delete(id); else next.add(id)
-              } else {
-                clicked.forEach(id => next.add(id))
-              }
-              setNodes(prevNodes => prevNodes.map(n => ({ ...n, selected: next.has(n.id) })))
-              return next
-            })
-            return
-          }
-          // default replace behavior
-          setSelectedNodeIds(clicked)
-          setNodes(prev => prev.map(n => ({ ...n, selected: clicked.has(n.id) })))
-        }}
+        onSelectionChange={handleSelectionChange}
+        onSelectionStart={handleSelectionStart}
+        onSelectionEnd={handleSelectionEnd}
         selectNodesOnDrag
-        multiSelectionKeyCode={null as any}
+        selectionKeyCode="Shift"
+        multiSelectionKeyCode={MULTI_SELECT_KEYS}
         deleteKeyCode={null as any}
         nodeTypes={nodeTypes}
         fitView
@@ -1962,6 +1779,8 @@ function GraphView() {
             <button className={'px-2 py-1 text-sm'} onClick={()=>setSubView('outline')} title="Outline"><span className="inline-flex items-center gap-1"><ListTree className="w-4 h-4"/>Outline</span></button>
             <button className={'px-2 py-1 text-sm'} onClick={()=>setSubView('progression')} title="Progression"><span className="inline-flex items-center gap-1"><LineChart className="w-4 h-4"/>Progression</span></button>
             <div className="pt-1 border-t border-border" />
+            <button className={'px-2 py-1 text-sm'} onClick={()=>openHelp(HELP_DOCS.GRAPH, HELP_GRAPH_SECTIONS.MIND_MAP)} title="Open Mind Map User Guide"><span className="inline-flex items-center gap-1"><HelpCircle className="w-4 h-4"/>Help</span></button>
+            <div className="pt-1 border-t border-border" />
             <div className="flex flex-col gap-2">
               <label className="text-xs font-medium">Layout</label>
               <LayoutControls onLayout={handleLayout} mode="inline" />
@@ -1973,7 +1792,7 @@ function GraphView() {
           <div className="bg-background/80 border border-border rounded shadow w-64">
             <button
               className="w-full flex items-center justify-between px-2 py-1 text-sm"
-              onClick={() => setOptionsOpen(o => { const next = !o; try { localStorage.setItem(OPTIONS_OPEN_LOCAL_KEY, String(next)) } catch {}; return next })}
+              onClick={() => setOptionsOpen(o => { const next = !o; try { localStorage.setItem(STORAGE_KEYS.GRAPH_OPTIONS_OPEN, String(next)) } catch {}; return next })}
               aria-expanded={optionsOpen}
             >
               <span>Options</span>
@@ -2007,7 +1826,7 @@ function GraphView() {
                     onChange={(e) => {
                       const v = e.target.checked
                       setHideCompletedTasks(v)
-                      try { localStorage.setItem(HIDE_COMPLETED_LOCAL_KEY, String(v)) } catch {}
+                      try { localStorage.setItem(STORAGE_KEYS.GRAPH_HIDE_COMPLETED_TASKS, String(v)) } catch {}
                     }}
                   />
                   <span className="inline-flex items-center gap-1">
@@ -2026,7 +1845,7 @@ function GraphView() {
                     onChange={(e) => {
                       const v = e.target.checked
                       setShowOneWayLinks(v)
-                      try { localStorage.setItem('verbweaver_graph_show_one_way_links', String(v)) } catch {}
+                      try { localStorage.setItem(STORAGE_KEYS.GRAPH_SHOW_ONE_WAY_LINKS, String(v)) } catch {}
                     }}
                   />
                   Display one-way links
@@ -2043,33 +1862,18 @@ function GraphView() {
                   />
                   Rigid mode
                 </label>
+                <FilterList filters={filters} onChange={setFilters} />
                 <button
                   className="w-full text-left px-2 py-1 text-sm border border-input rounded hover:bg-accent flex items-center gap-2"
-                  onClick={() => setFiltersOpen(true)}
-                  title="Filter visible nodes by tags, keywords, dates, and more"
+                  onClick={() => { void exportMapAsPng() }}
+                  title="Save the whole map as a PNG picture"
                 >
-                  <Filter className="w-4 h-4" />
-                  <span>Filters</span>
+                  <ImageDown className="w-4 h-4" />
+                  <span>Save Image</span>
                 </button>
-                {(() => {
-                  const parts: string[] = []
-                  if ((filters.tags || []).length > 0) parts.push(`tags(${filters.tagsLogic}): ${filters.tags.join(', ')}`)
-                  if (filters.nameKeyword) parts.push(`name:"${filters.nameKeyword}"`)
-                  if (filters.descriptionKeyword) parts.push(`desc:"${filters.descriptionKeyword}"`)
-                  if (filters.startsWith) parts.push(`starts:${filters.startsWith}${filters.startsEndsCaseSensitive ? '' : ' (i)'}`)
-                  if (filters.endsWith) parts.push(`ends:${filters.endsWith}${filters.startsEndsCaseSensitive ? '' : ' (i)'}`)
-                  if (filters.startDateFrom || filters.startDateTo) parts.push(`start:${filters.startDateFrom || ''}..${filters.startDateTo || ''}`)
-                  if (filters.dueDateFrom || filters.dueDateTo) parts.push(`due:${filters.dueDateFrom || ''}..${filters.dueDateTo || ''}`)
-                  if (filters.hasAttachments) parts.push('attachments')
-                  if ((filters.linkedFromNodeTags || []).length > 0) parts.push(`linkedFrom(${filters.linkedFromNodeTags.length})`)
-                  if (parts.length === 0) return null
-                  return (
-                    <div className="text-[11px] text-muted-foreground px-2 py-1 border border-border rounded bg-background/60"
-                         title={parts.join('  •  ')}>
-                      Active filters: {parts.join('  •  ')}
-                    </div>
-                  )
-                })()}
+                <div className="text-[11px] text-muted-foreground px-1">
+                  Shift+drag to box-select · Shift/Ctrl+click to add or remove
+                </div>
               </div>
             )}
           </div>
@@ -2114,6 +1918,8 @@ function GraphView() {
               <button className={'px-2 py-1 text-sm'} onClick={()=>setSubView('outline')}><span className="inline-flex items-center gap-1"><ListTree className="w-4 h-4"/>Outline</span></button>
               <button className={'px-2 py-1 text-sm'} onClick={()=>setSubView('progression')}><span className="inline-flex items-center gap-1"><LineChart className="w-4 h-4"/>Progression</span></button>
               <div className="pt-1 border-t border-border" />
+              <button className={'px-2 py-1 text-sm'} onClick={()=>openHelp(HELP_DOCS.GRAPH, HELP_GRAPH_SECTIONS.GROUP)} title="Open Group User Guide"><span className="inline-flex items-center gap-1"><HelpCircle className="w-4 h-4"/>Help</span></button>
+              <div className="pt-1 border-t border-border" />
               <GroupManagerPanel />
             </div>
           </div>
@@ -2136,6 +1942,8 @@ function GraphView() {
               <button className={'px-2 py-1 bg-accent rounded text-sm'} onClick={()=>setSubView('outline')} disabled><span className="inline-flex items-center gap-1"><ListTree className="w-4 h-4"/>Outline</span></button>
               <button className={'px-2 py-1 text-sm'} onClick={()=>setSubView('progression')}><span className="inline-flex items-center gap-1"><LineChart className="w-4 h-4"/>Progression</span></button>
               <div className="pt-1 border-t border-border" />
+              <button className={'px-2 py-1 text-sm'} onClick={()=>openHelp(HELP_DOCS.GRAPH, HELP_GRAPH_SECTIONS.OUTLINE)} title="Open Outline User Guide"><span className="inline-flex items-center gap-1"><HelpCircle className="w-4 h-4"/>Help</span></button>
+              <div className="pt-1 border-t border-border" />
               <label className="inline-flex items-center gap-2 text-xs" title="Hide files inside the uploads/ directory from the Outline.">
                 <input
                   type="checkbox"
@@ -2147,18 +1955,6 @@ function GraphView() {
                   }}
                 />
                 Hide uploads
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs" title="When enabled: dragging updates and saves positions (folders saved per project). When disabled: dragging is temporary and not saved.">
-                <input
-                  type="checkbox"
-                  checked={rigidMode}
-                  onChange={(e)=>{
-                    const v = e.target.checked
-                    setRigidMode(v)
-                    try { localStorage.setItem(STORAGE_KEYS.GRAPH_RIGID_MODE, String(v)) } catch {}
-                  }}
-                />
-                Rigid mode
               </label>
               <div className="pt-1 border-t border-border" />
               <label className="text-xs font-medium">Sort</label>
@@ -2219,7 +2015,8 @@ function GraphView() {
           edgeId={contextMenu.edgeId}
           isFolder={contextMenu.isFolder || contextMenu.nodeId === 'nodes'}
           hasTask={contextMenu.hasTask}
-          onExportMapAsPng={contextMenu.nodeId ? undefined : exportMapAsPng}
+          onExportMapAsPng={contextMenu.nodeId || contextMenu.edgeId ? undefined : exportMapAsPng}
+          unlinkDisabledReason={contextMenu.edgeId && !contextMenu.edgeId.startsWith('soft_') ? 'This line shows a folder holding a page. To change it, move the page to another folder.' : undefined}
           onCreateNode={handleCreateNode}
           onDeleteNode={(id) => {
             const isFolder = !!verbweaverNodes.get(id)?.isDirectory
@@ -2240,7 +2037,7 @@ function GraphView() {
             navigate(`/tasks/${encodeURIComponent(nodeId)}`);
           }}
           onUnlinkEdge={handleUnlinkEdge}
-          onAttachFiles={(nodeId) => setAttachTarget(nodeId)}
+          onAttachFiles={(nodeId) => setAttachTarget({ path: nodeId })}
           onToggleLock={async (nodeId) => {
             try {
               const node = useNodeStore.getState().nodes.get(nodeId)
@@ -2264,6 +2061,7 @@ function GraphView() {
             const id = contextMenu.nodeId || ''
             return !!graphCollapsed[id]
           })()}
+          onCreateLink={(nodeId) => { setCreateLinkNodePath(nodeId); setContextMenu(null) }}
           onRemoveLinks={(nodeId) => openRemoveLinksForNode(nodeId)}
           onUploadFiles={() => {
             const input = document.getElementById('graph-canvas-upload-input') as HTMLInputElement | null
@@ -2396,28 +2194,30 @@ function GraphView() {
       
       <TemplateSelectionDialog
         isOpen={templateDialogOpen}
-        onClose={() => setTemplateDialogOpen(false)}
+        onClose={() => { setTemplateDialogOpen(false); setInitialTemplatePath(undefined) }}
         onSelectTemplate={handleTemplateSelected}
         parentPath={parentPathForNewNode}
+        initialTemplatePath={initialTemplatePath}
       />
+
+      {/* Create Link Modal (context menu) */}
+      {createLinkNodePath && (
+        <SharedCreateLinkModal
+          currentNodePath={createLinkNodePath}
+          onClose={() => setCreateLinkNodePath(null)}
+          onLinkCreated={async () => {
+            // Refresh from source-of-truth so the new edge renders (mirrors onConnect)
+            try { await loadNodes() } catch (err) { console.error('[Graph] Failed to refresh after creating link', err) }
+            toast.success('Link created')
+          }}
+        />
+      )}
 
       {/* Remove Links Modal for Mind Map */}
       <RemoveLinksModal
         isOpen={removeLinksOpen}
-        linkedNodes={(() => {
-          if (!removeLinksNodePath) return []
-          const source = verbweaverNodes.get(removeLinksNodePath)
-          if (!source || !Array.isArray(source.softLinks)) return []
-          const results: { path: string; title: string }[] = []
-          for (const targetId of source.softLinks) {
-            const target = Array.from(verbweaverNodes.values()).find(n => n.metadata?.id === targetId)
-            if (target) results.push({ path: target.path, title: target.metadata?.title || target.name })
-          }
-          // De-duplicate by path
-          const uniq = new Map<string, { path: string; title: string }>()
-          results.forEach(r => uniq.set(r.path, r))
-          return Array.from(uniq.values()).sort((a, b) => a.title.localeCompare(b.title))
-        })()}
+        linkedNodes={getLinkedNodes(removeLinksNodePath ? verbweaverNodes.get(removeLinksNodePath) : undefined, verbweaverNodes)
+          .map(n => ({ path: n.path, title: n.metadata?.title || n.name }))}
         onClose={() => { setRemoveLinksOpen(false); setRemoveLinksNodePath(null) }}
         onRemoveSelected={async (paths) => {
           try {
@@ -2445,23 +2245,11 @@ function GraphView() {
           id="graph-attach-input"
           onChange={async (e) => {
             const files = e.target.files
-            const targetPath = attachTarget
+            const targetPath = attachTarget.path
             setAttachTarget(null)
-            if (!files || !targetPath) return
+            if (!files || files.length === 0 || !targetPath) return
             try {
-              const node = verbweaverNodes.get(targetPath)
-              if (!node) return
-              const existingFiles = ((node.metadata as any)?.task?.files) || []
-              const uploaded: StoredFile[] = []
-              for (const f of Array.from(files)) {
-                const sf = await FileStorage.uploadFile(f, targetPath)
-                if (sf) uploaded.push(sf)
-              }
-              const updatedTask = {
-                ...(node.metadata.task || {}),
-                files: [...existingFiles, ...uploaded],
-              }
-              await updateNode(targetPath, { metadata: { task: updatedTask } as any })
+              await attachFilesToNode(targetPath, files)
               toast.success('Files attached')
             } catch (err) {
               console.error('Attach files failed', err)
@@ -2487,22 +2275,8 @@ function GraphView() {
           const files = e.target.files
           if (!files) return
           try {
-            const uploaded: StoredFile[] = []
-            for (const f of Array.from(files)) {
-              const sf = await FileStorage.uploadFile(f, 'upload')
-              if (sf) uploaded.push(sf)
-            }
-            const { currentProjectPath } = useProjectStore.getState()
-            if (isElectron && window.electronAPI && currentProjectPath) {
-              for (const sf of uploaded) {
-                const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
-                  ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)
-                  : sf.path
-                const absMeta = `${currentProjectPath}/${rel}.metadata.md`
-                const meta = `---\nid: upload-${Date.now()}-${Math.random().toString(36).slice(2)}\ntitle: ${sf.originalName}\ntype: file\ntask:\n  tracked: false\n---\n`
-                await window.electronAPI.writeFile(absMeta, meta)
-              }
-            }
+            // Saves to uploads/ with a .metadata.md per file, on desktop and web (#178)
+            await saveUploads(Array.from(files))
             await loadNodes()
             toast.success('File(s) uploaded')
           } catch (err) {
@@ -2513,12 +2287,6 @@ function GraphView() {
             if (input) input.value = ''
           }
         }}
-      />
-      <NodeFiltersDialog
-        filters={filters}
-        onFiltersChange={setFilters}
-        isOpen={filtersOpen}
-        onClose={() => setFiltersOpen(false)}
       />
     </div>
   )

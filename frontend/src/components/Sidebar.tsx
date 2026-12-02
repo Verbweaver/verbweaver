@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { 
   FileText, 
+  BookOpen,
   GitBranch, 
   Package,
   HelpCircle,
@@ -18,9 +19,9 @@ import { useProjectStore } from '../store/projectStore'
 import { useAuthStore } from '../services/auth'
 import { useTabStore } from '../store/tabStore'
 import { useEffect, useState } from 'react'
+import { isElectron } from '@verbweaver/shared'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 interface SidebarProps {
   isCollapsed: boolean
@@ -31,12 +32,12 @@ function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
   const navigate = useNavigate()
   const { currentProject } = useProjectStore()
   const { user } = useAuthStore()
-  const { tabs, addTab, setActiveTab } = useTabStore()
+  const openViewTab = useTabStore(s => s.openViewTab)
   const [faviconPath, setFaviconPath] = useState('/favicon.svg')
 
   // Get the favicon path dynamically
   useEffect(() => {
-    if (isElectron) {
+    if (isElectron()) {
       // In Electron, try to get the favicon from the document head
       const faviconLink = document.querySelector('link[rel="icon"]') as HTMLLinkElement
       if (faviconLink && faviconLink.href) {
@@ -48,57 +49,27 @@ function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
         setFaviconPath('./assets/favicon-CBf4nkjE.svg')
       }
     }
-  }, [isElectron])
+  }, [])
 
   const navigation = [
     { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, type: 'dashboard' as const },
     { name: 'Editor', href: '/editor', icon: FileText, type: 'editor' as const },
+    { name: 'Viewer', href: '/viewer', icon: BookOpen, type: 'viewer' as const },
     { name: 'Graph', href: '/graph', icon: Share2, type: 'graph' as const },
     { name: 'Tasks', href: '/tasks', icon: MessageSquare, type: 'tasks' as const },
     { name: 'Version Control', href: '/version', icon: GitBranch, type: 'version' as const },
     { name: 'Compiler', href: '/compiler', icon: Package, type: 'compiler' as const },
   ]
 
+  // Switch to the view's tab (back to where you were in it), or open one
   const handleNavClick = (e: React.MouseEvent, item: typeof navigation[0]) => {
     e.preventDefault()
-    
-    // Check if tab already exists
-    const existingTab = tabs.find(tab => tab.type === item.type && !tab.metadata?.filePath)
-    
-    if (existingTab) {
-      // Switch to existing tab
-      setActiveTab(existingTab.id)
-    } else {
-      // Create new tab
-      addTab({
-        path: item.href,
-        title: item.name,
-        type: item.type
-      })
-    }
-    
-    navigate(item.href)
+    navigate(openViewTab(item.type, item.href, item.name))
   }
 
   const handleBottomNavClick = (e: React.MouseEvent, href: string, name: string, type: 'help' | 'settings' | 'support') => {
     e.preventDefault()
-    
-    // Check if tab already exists
-    const existingTab = tabs.find(tab => tab.type === type)
-    
-    if (existingTab) {
-      // Switch to existing tab
-      setActiveTab(existingTab.id)
-    } else {
-      // Create new tab
-      addTab({
-        path: href,
-        title: name,
-        type: type
-      })
-    }
-    
-    navigate(href)
+    navigate(openViewTab(type, href, name))
   }
 
   return (

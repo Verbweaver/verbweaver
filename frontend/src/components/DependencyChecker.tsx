@@ -1,15 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { AlertTriangle, Download, ExternalLink, CheckCircle, X } from 'lucide-react';
 import { Button } from './ui/Button';
+import { isElectron, type DependencyStatus } from '@verbweaver/shared'
+import { getDependencyStatus, openInstallUrl } from '../utils/dependencies'
 
-interface Dependency {
-  name: string;
-  available: boolean;
-  version?: string;
-  installUrl?: string;
-  installInstructions?: string;
-  source?: 'bundled' | 'system';
-}
 
 interface DependencyCheckerProps {
   onComplete?: () => void;
@@ -17,28 +11,27 @@ interface DependencyCheckerProps {
 }
 
 export default function DependencyChecker({ onComplete, showOnStartup = false }: DependencyCheckerProps) {
-  const [dependencies, setDependencies] = useState<Dependency[]>([]);
+  const [dependencies, setDependencies] = useState<DependencyStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [showDialog, setShowDialog] = useState(false);
   const [hasMissingDependencies, setHasMissingDependencies] = useState(false);
 
-  const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
 
   useEffect(() => {
-    if (isElectron) {
+    if (isElectron()) {
       checkDependencies();
     } else {
       setLoading(false);
     }
-  }, [isElectron]);
+  }, []);
 
   const checkDependencies = async () => {
     try {
       setLoading(true);
-      const deps = await (window as any).electronAPI.checkDependencies();
+      const deps = await getDependencyStatus();
       setDependencies(deps);
       // If a dependency is available via bundled source, we do not show startup prompt
-      const missing = deps.some((dep: Dependency) => !dep.available);
+      const missing = deps.some((dep: DependencyStatus) => !dep.available);
       setHasMissingDependencies(missing);
       
       // Show dialog if there are missing dependencies and we should show on startup
@@ -54,11 +47,7 @@ export default function DependencyChecker({ onComplete, showOnStartup = false }:
 
   const handleOpenInstallUrl = async (url: string) => {
     try {
-      if (isElectron) {
-        await (window as any).electronAPI.openInstallUrl(url);
-      } else {
-        window.open(url, '_blank');
-      }
+      await openInstallUrl(url);
     } catch (error) {
       console.error('Failed to open install URL:', error);
     }
@@ -73,7 +62,7 @@ export default function DependencyChecker({ onComplete, showOnStartup = false }:
     onComplete?.();
   };
 
-  if (!isElectron) {
+  if (!isElectron()) {
     return null; // Only show in desktop app
   }
 

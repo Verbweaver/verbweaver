@@ -22,11 +22,11 @@ npm run lint                   # eslint across workspaces
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python run_dev.py              # uvicorn app.main:app --reload on :8000, uses dev_verbweaver.db; docs at /api/v1/docs
-pytest                         # config in backend/pytest.ini (testpaths: tests and .)
+pytest                         # config in backend/pytest.ini (testpaths: tests; pythonpath: .)
 pytest tests/test_compiler_multipass.py::test_unresolved_markers_option   # single test
 
 # Frontend (web mode), from frontend/
-npm run dev                    # Vite on :5173
+npm run dev                    # Vite on :3000
 npm run type-check
 
 # Desktop dev, one command (Linux/macOS; Windows: desktop/build-and-run.ps1)
@@ -40,7 +40,7 @@ npm run dist:linux             # electron-builder package (also dist:win / dist:
 ```
 
 Notes:
-- There is no frontend or desktop test script despite what README/CONTRIBUTING say; the only real tests are backend pytest (`backend/tests/`, `backend/test_backend.py`). CI (`.github/workflows/build.yml`) builds shared + frontend and runs `pytest -q`.
+- There is no frontend or desktop test script; the only real tests are backend pytest (`backend/tests/`). CI (`.github/workflows/build.yml`) builds shared + frontend and runs `pytest -q`.
 - Backend style per CONTRIBUTING: PEP 8, type hints, `black`, 100-char lines. TS: strict mode, functional components + hooks.
 - `docker-compose up -d` runs the web stack (backend, frontend, Postgres, Redis) — WIP.
 
@@ -50,12 +50,12 @@ Notes:
 
 The frontend (`frontend/src`) detects Electron via `window.electronAPI` (exposed by `desktop/src/preload.ts` through `contextBridge`) and branches throughout — in Zustand stores (`frontend/src/store/*Store.ts`), `api/client.ts`, and many components. When changing a feature, check **both** paths:
 
-1. **Desktop/IPC path**: `desktop/src/main.ts` (~3k lines) implements file system, project create/open/reseed, graph load/update/create/delete, git ops, templates seeding, docs, dependency checks, etc. directly via `ipcMain.handle(...)` channels (`fs:*`, `project:*`, `graph:*`, `git:*`, …). `preload.ts` maps these to `electronAPI` methods; `desktop/src/global.d.ts` and `frontend/src/global.d.ts` type them. Adding an IPC feature means touching main.ts, preload.ts, and the frontend type declarations.
+1. **Desktop/IPC path**: `desktop/src/main.ts` (~3k lines) implements file system, project create/open/reseed, graph load/update/create/delete, git ops, templates seeding, docs, dependency checks, etc. directly via `ipcMain.handle(...)` channels (`fs:*`, `project:*`, `graph:*`, `git:*`, …). `preload.ts` maps these to `electronAPI` methods and implements the `ElectronAPI` interface in `shared/src/electron.ts`, which `frontend/src/global.d.ts` uses to type `window.electronAPI`. Adding an IPC feature means touching main.ts, preload.ts, and that interface. Use `isElectron()` from `@verbweaver/shared` to branch.
 2. **HTTP path**: FastAPI backend under `/api/v1`. The desktop app *also* spawns the backend (dev: Python+uvicorn from `../backend` and its `.venv`; packaged: the PyInstaller binary `resources/backend/<platform>/verbweaver-backend` built from `backend/entry.py`) and `api/client.ts` rewrites its `baseURL` to the port the backend reports. Features like the Compiler go through HTTP even on desktop.
 
 ### Backend layout gotcha
 
-`backend/app/main.py` mounts **`app/api/v1/api.py`** with routers from **`app/api/v1/endpoints/`** — that is the live API. `app/api/api.py` and `app/api/endpoints/` are an older parallel set; only `app/api/endpoints/graph.py` is still imported (as `graph_full`) by the v1 router. Edit the v1 endpoints unless you are working on graph.
+`backend/app/main.py` mounts **`app/api/v1/api.py`** with routers from **`app/api/v1/endpoints/`** under `/api/v1`. It also mounts the OAuth and passkey routers under `/api/v1/auth`. Database sessions come from `app/db/session.py` (`get_db`); `app/db/base.py` only holds the declarative `Base`.
 
 Key backend pieces:
 - `app/api/v1/endpoints/compiler.py` — compiler pipeline (multi-pass includes/variable resolution, `PandocExporter`).
@@ -66,12 +66,12 @@ Key backend pieces:
 
 ### Shared package
 
-`shared/src` holds TS types (`GraphNode`, `GraphEdge`, …), constants, and `config.ts` (`getApiUrl`, `configManager`). Per DESIGN.md, constants belong in one place — put shared values here rather than duplicating them.
+`shared/src` holds TS types (`GraphNode`, `MarkdownMetadata`, …), constants (`STORAGE_KEYS` for every localStorage key), `electron.ts` (the `ElectronAPI` interface), and `config.ts` (`isElectron`, `getApiUrl`, `configManager`). Per DESIGN.md, constants belong in one place — put shared values here rather than duplicating them.
 
 ### Templates and bundled assets
 
-Default node and compiler templates live in `assets/templates/` (`nodes/`, `compiler/<format>/`). electron-builder copies them into the app as `templates-defaults`, along with `docs/` (served in the in-app Help view), `frontend/dist` (as `renderer`), and `desktop/resources/tools/<os>/<arch>` (bundled external tools such as Pandoc/Tectonic; the release workflow prunes other platforms). Projects on disk follow the structure described in `docs/repository-paths.md` (`nodes/`, `templates/`, `.verbweaver/`).
+Default node and compiler templates live in `assets/templates/` (`nodes/`, `compiler/<format>/`). electron-builder copies them into the app as `templates-defaults`, along with `docs/` (served in the in-app Help view; `docs/help-docs.json` hides guides per platform, and lines between `<!-- only: desktop -->` (or `web`) and `<!-- /only -->` show in that variant only, stripped by `docs:read` in `desktop/src/main.ts` and by `backend/app/api/v1/endpoints/docs.py`; UI text and guides describe only the variant in use. Developer notes live in `dev-docs/`, which is not bundled), `frontend/dist` (as `renderer`), and `desktop/resources/tools/<os>/<arch>` (bundled external tools such as Pandoc/Tectonic; the release workflow prunes other platforms). Projects on disk follow the structure described in `docs/repository-paths.md` (`nodes/`, `templates/`, `.verbweaver/`).
 
 ### Releases
 
-`.github/workflows/release-desktop.yml` builds the PyInstaller backend + electron-builder installers per OS; other `publish-*.yml` workflows handle deb/rpm, Homebrew, winget, Docker. See `docs/RELEASE_CHECKLIST.md`. Version is kept in root `package.json` and `desktop/package.json`.
+`.github/workflows/release-desktop.yml` builds the PyInstaller backend + electron-builder installers per OS; other `publish-*.yml` workflows handle deb/rpm, Homebrew, winget, Docker. See `dev-docs/RELEASE_CHECKLIST.md`. Version is kept in root `package.json` and `desktop/package.json`.

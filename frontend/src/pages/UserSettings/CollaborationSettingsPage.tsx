@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Save, Info } from 'lucide-react'
 import { useProjectStore } from '../../store/projectStore'
 import { projectsApi } from '../../api/projects'
-import { useAuthStore } from '../../services/auth'
-import { gitApi } from '../../api/gitApi'
+import { usersApi } from '../../api/users'
+import { isElectron } from '@verbweaver/shared'
 
 type IntervalUnit = 'seconds' | 'minutes' | 'hours'
 
@@ -18,7 +18,6 @@ export default function CollaborationSettingsPage() {
     autoPull: { enabled: false, interval: 5, unit: 'minutes' },
     autoPush: { enabled: false, interval: 5, unit: 'minutes' }
   })
-  const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
@@ -26,15 +25,13 @@ export default function CollaborationSettingsPage() {
   useEffect(() => {
     const load = async () => {
       if (!currentProject) return
-      setIsLoading(true)
       setError(null)
       try {
-        const isElectron = typeof window !== 'undefined' && (window as any).electronAPI
         let collab: CollaborationSettings = { autoPull: { enabled: false, interval: 5, unit: 'minutes' }, autoPush: { enabled: false, interval: 5, unit: 'minutes' } }
-        if (isElectron) {
+        if (isElectron()) {
           // Electron: read from per-user preferences
           try {
-            const prefs = await (window as any).electronAPI.getPreferences()
+            const prefs = await window.electronAPI!.getPreferences()
             if (prefs && prefs.collaboration) collab = { ...(prefs.collaboration as any) }
           } catch {}
         } else {
@@ -43,11 +40,8 @@ export default function CollaborationSettingsPage() {
           const projectCollab = (proj?.collaboration || {}) as CollaborationSettings
           let userCollab: CollaborationSettings | null = null
           try {
-            const res = await fetch(`${location.origin}/api/v1/users/me/preferences`, { headers: { 'Authorization': `Bearer ${useAuthStore.getState().accessToken}` } })
-            if (res.ok) {
-              const data = await res.json()
-              userCollab = (data?.preferences?.collaboration || null) as any
-            }
+            const prefs = await usersApi.getPreferences()
+            userCollab = (prefs.collaboration || null) as CollaborationSettings | null
           } catch {}
           collab = { ...projectCollab, ...(userCollab || {}) }
         }
@@ -65,8 +59,6 @@ export default function CollaborationSettingsPage() {
         })
       } catch (e) {
         setError('Failed to load collaboration settings')
-      } finally {
-        setIsLoading(false)
       }
     }
     load()
@@ -79,20 +71,13 @@ export default function CollaborationSettingsPage() {
     setSuccess(null)
     try {
       // Save per-user override (Electron and Web)
-      if (!(typeof window !== 'undefined' && (window as any).electronAPI)) {
-        await fetch(`${location.origin}/api/v1/users/me/preferences`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${useAuthStore.getState().accessToken}`
-          },
-          body: JSON.stringify({ collaboration: settings })
-        })
+      if (!isElectron()) {
+        await usersApi.updatePreferences({ collaboration: settings })
       } else {
         // Electron: persist to per-user preferences
         try {
-          const prefs = await (window as any).electronAPI.getPreferences()
-          await (window as any).electronAPI.setPreferences({ ...(prefs || {}), collaboration: settings })
+          const prefs = await window.electronAPI!.getPreferences()
+          await window.electronAPI!.setPreferences({ ...(prefs || {}), collaboration: settings })
         } catch (e) {
           throw e
         }

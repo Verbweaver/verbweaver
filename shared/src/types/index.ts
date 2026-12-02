@@ -1,24 +1,3 @@
-// Task types
-export interface Task {
-  id: string
-  title: string
-  description?: string
-  status: TaskStatus
-  priority: 'low' | 'medium' | 'high' | 'urgent'
-  dueDate?: Date
-  assignee?: string
-  tags: string[]
-  createdAt: Date
-  updatedAt: Date
-}
-
-export enum TaskStatus {
-  TODO = 'todo',
-  IN_PROGRESS = 'in_progress',
-  REVIEW = 'review',
-  DONE = 'done'
-}
-
 // WebSocket event types
 export enum WebSocketEventType {
   // User events

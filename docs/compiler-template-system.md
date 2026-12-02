@@ -1,35 +1,19 @@
-# Compiler Template System Documentation
+# Compiler Template System
 
 ## Overview
 
-The Verbweaver template system allows users to customize how their exported documents appear. Templates are Markdown files that use Pandoc's template syntax for variable substitution, conditionals, and loops. The system supports multiple output formats including HTML, PDF, DOCX, EPUB, and ODT.
+Templates control how the [Compiler](compiler.md) lays out an exported document. A template is a Markdown file with placeholders, conditionals and loops written in a Pandoc-style syntax (`$title$`, `$if(...)$`, `$for(...)$`). Verbweaver fills these in itself, then hands the result to Pandoc to produce HTML, PDF, Word (DOCX), EPUB or ODT.
 
-## Installation Requirements
+This guide is more technical than the others. You only need it to write your own templates; the templates that come with Verbweaver work without any of this.
 
-### Pandoc
-Pandoc is required for document conversion. Installation methods:
+## Requirements
 
-**Windows:**
-```powershell
-winget install pandoc
-```
-
-**macOS:**
-```bash
-brew install pandoc
-```
-
-**Linux:**
-```bash
-sudo apt-get install pandoc
-```
-
-### LaTeX (for PDF)
-For PDF generation, a LaTeX distribution is required:
-
-**Windows:** Install MiKTeX or TeX Live
-**macOS:** Install MacTeX
-**Linux:** Install TeX Live
+<!-- only: desktop -->
+Verbweaver comes with Pandoc and Tectonic, the PDF engine, so exporting needs no extra software. If either is missing, see [Export Tools](dependency-checker.md).
+<!-- /only -->
+<!-- only: web -->
+Exporting uses Pandoc and a PDF engine (Tectonic or xelatex) on the server. See [Export Tools](dependency-checker.md).
+<!-- /only -->
 
 ## Architecture
 
@@ -47,7 +31,7 @@ For PDF generation, a LaTeX distribution is required:
 
 ## Writing Nodes for Templates (Practical Guide)
 
-This section shows how to write Markdown nodes so templates can read your data reliably. You do not need to be a developer—just follow the patterns.
+This section shows how to write Markdown nodes so templates can read your data reliably. You do not need to be a developer; just follow the patterns.
 
 ### Anatomy of a Node
 
@@ -71,6 +55,8 @@ Write your content here. You can add headings, lists, and images.
 Frontmatter is where templates read “variables” for each node. Field names are simple (letters, numbers, dash/underscore). Values can be strings, numbers, booleans, arrays, or objects.
 
 ### Making Node Data Available to Templates
+
+Writers add these values in each page's details block in the Editor (see [The details block](editor.md#the-details-block)).
 
 Templates can read two buckets of per‑node values:
 - `metadata` (your frontmatter)
@@ -234,14 +220,14 @@ Target audience: $audience$
 ### Document-Level Variables
 - `$title$`: Document title
 - `$author$`: Document author
-- `$date$`: Document date
-- `$toc$`: Table of contents (if enabled)
+- `$date$`: Today's date (YYYY-MM-DD)
+- `$toc$`: A list of the selected pages and their `##` sections, when **Include table of contents** is ticked; empty otherwise
 
 ### Node-Level Variables
 - `$nodes.title$`: Node title
 - `$nodes.content$`: Node content (Markdown)
-- `$nodes.metadata$`: Node metadata (YAML front matter)
-- `$nodes.attachments$`: Node attachments
+- `$nodes.metadata.<field>$`: One field from the page's details block, such as `$nodes.metadata.owner$`. To list every field, loop with `$for(nodes.metadata)$ $it.key$: $it.value$ $endfor$`.
+- `$nodes.attachments$`: A bullet list of the page's attachments (name and size)
 
 ### Custom Variables
 Custom variables are dynamically detected from the template and can be set by users through the UI.
@@ -337,7 +323,7 @@ Rendering options provided by the compiler:
 
 - B) Structured pieces for custom layouts:
   - Headers: `$for(myTable.columns)$ ... $endfor$` or `$for(myTable_columns)$ ... $endfor$`
-  - Separator: `${myTable.headerSeparator}` or `$myTable_headerSeparator$`
+  - Separator: `$myTable.headerSeparator$` or `$myTable_headerSeparator$`
   - Rows: `$for(myTable.rows)$ $it.line$ $endfor$` or `$for(myTable_rows)$ $it.line$ $endfor$`
   - Each row has `cells` (aligned to current columns) and a prebuilt `line` string.
 
@@ -412,7 +398,7 @@ Below are the supported compute functions with explanations and examples. In exa
 - **Purpose**: Compute CVSS v3.x base score from a vector string (approximate implementation).
 - **Args**:
   - `vector`: e.g., `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`
-- **Returns**: Base score (0.0 – 10.0) or `null` if invalid.
+- **Returns**: Base score (0.0 to 10.0) or `null` if invalid.
 - **Schema example**:
 ```yaml
 nodeVariables:
@@ -521,15 +507,15 @@ variables:
 
 Verbweaver performs a light validation on the schema declared in frontmatter:
 - `variables` and `nodeVariables` must be objects when present.
-- `type` must be one of: `string`, `number`, `boolean`, `array`.
+- `type` must be one of: `string`, `number`, `boolean`, `array`, `table`.
 - For `array` types:
   - `item` must be an object.
   - If `item.type: object`, then `item.fields` must be a non-empty object; each field must use a primitive `type` (string|number|boolean).
   - If `item.type` is a primitive, it must be string|number|boolean.
 - `nodeVariables.path` (if provided) must be a dotted string path (e.g., `metadata.cvss`).
-- `compute` must be an object with `fn` (string) and optional `args` (array). Unknown function names are warned but not fatal.
+- `compute` must be an object with `fn` (string) and optional `args` (array). `fn` must be one of the functions in the [Function Reference](#function-reference).
 
-Validation warnings appear in the template validation response and are non-fatal; invalid Pandoc syntax remains a hard error.
+Any problem found here is an error: the Compiler reports it and won't export with that template until it's fixed. Unbalanced `$` delimiters and broken `$for$`/`$if$` blocks are errors too.
 
 ## Using Node Variables in Templates
 
@@ -542,7 +528,7 @@ Validation warnings appear in the template validation response and are non-fatal
   $endfor$
   ```
 
-## Compiler UI Behavior (Desktop/Web)
+## Compiler UI Behavior
 
 - Document variables:
   - Rendered per `variables` schema; supports number min/max, boolean, enum selects.
@@ -601,8 +587,8 @@ $for(nodes)$
 
 $nodes.content$
 
-$if(nodes.metadata)$
-**Metadata:** $nodes.metadata$
+$if(nodes.metadata.owner)$
+**Owner:** $nodes.metadata.owner$
 $endif$
 
 $if(nodes.attachments)$
@@ -621,6 +607,8 @@ Scope rules:
 - Selected nodes are rendered via `$for(nodes)$` and `$nodes.*$` during the first pass.
 - Any node referenced by ID (e.g., `$node-<ID>...$`) is added to scope for later passes, but is not added to the `$nodes$` array.
 - All passes have access to the same document variables and options you set in the Compiler.
+
+Use the referenced page's `id` exactly as it appears in its details block. Pages created in Verbweaver get IDs like `node-1712345678901-abc1234`, so a reference looks like `$node-1712345678901-abc1234.content$`. References only work for IDs that start with `node-`.
 
 Basics:
 - Another node’s content: `$node-<ID>.content$`
@@ -656,10 +644,72 @@ $if(title)$
 # $title$
 $endif$
 
-$if(author)$
-By $author$
+$if(draft)$
+**Draft:** not for distribution.
+$else$
+Final version.
+$endif$
+
+$ifnot(nodes.metadata.verified)$
+(unverified)
 $endif$
 ```
+
+`$if(x)$` is true when `x` is set and not empty, false or an empty list. `$ifnot(x)$` is the opposite. Both can have an `$else$` part.
+
+### Separators in loops
+
+Text after `$sep$` goes between items but not after the last one:
+
+```markdown
+Tags: $for(tags)$$it$$sep$, $endfor$
+```
+
+gives `Tags: red, green, blue`.
+
+### Line breaks around tags
+
+As in Pandoc templates, a line that holds only a tag (`$if(...)$`, `$else$`, `$endif$`, `$for(...)$`, `$endfor$`) disappears completely, including its line break. That lets a loop build the rows of a Markdown table:
+
+```markdown
+| Name | Role |
+|------|------|
+$for(stakeholders)$
+| $it.name$ | $it.role$ |
+$endfor$
+```
+
+Because those lines vanish, leave a blank line before a list that a loop produces, or Markdown joins the list to the paragraph above it.
+
+### Nesting
+
+Blocks can be placed inside each other to any depth. Each `$else$`, `$sep$`, `$endif$` and `$endfor$` belongs to the innermost block that is still open.
+
+Inside a loop, `$it$` is the current item, and `$it.<field>$` one of its fields. A condition or loop can use the item too:
+
+```markdown
+$for(team)$
+- $it.name$$if(it.lead)$ (lead)$endif$: $for(it.skills)$$it$$sep$, $endfor$
+$endfor$
+```
+
+In an inner loop, `$it$` means the inner loop's item. Fields that the inner item doesn't have still come from the outer one, so `$it.name$` above works inside `$for(it.skills)$` too.
+
+Values typed into the Compiler's grids, or imported from CSV, are converted to the type the template declares, so a `boolean` field of `false` counts as false.
+
+### Including other templates
+
+A template can include another template file, relative to its own folder:
+
+```markdown
+{% include_relative ../markdown/simple.md %}
+```
+
+The templates that come with Verbweaver use this: each format's template includes the Markdown version, so a change to `markdown/simple.md` applies to every format. If the file isn't found, the output contains `<!-- ERROR: Included template not found: ... -->`.
+
+### Text that looks like a variable
+
+In page text, `$...$` that isn't a variable the template uses, a node reference or a dotted path is left alone, so TeX maths such as `$x^2$` and prices such as `$5-$10` come through unchanged. In the template itself, every `$` must be part of a placeholder (`$name$`); a single `$` makes the template invalid.
 
 ## Supported Formats
 
@@ -669,7 +719,7 @@ $endif$
 - **Use Case**: Web publishing, documentation
 
 ### PDF
-- **Engine**: Pandoc with `--pdf-engine=xelatex` (fallback to `pdflatex`)
+- **Engine**: Pandoc with Tectonic as the PDF engine, or xelatex if Tectonic isn't available
 - **Features**: Professional PDF output with proper typography
 - **Use Case**: Print-ready documents, academic papers
 
@@ -690,218 +740,78 @@ $endif$
 
 ## Default Templates
 
-### Simple Template (all formats)
-Purpose: minimal, readable exports. Now includes a “Variables” section per node when node vars are present.
+Every new project gets three templates for each format, in `templates/compiler/<format>/`. The Markdown files hold the layout; the other formats include them with `{% include_relative ../markdown/<name>.md %}`. Open them in the Editor to see the full text or to use them as a starting point.
 
-Markdown version:
+### Simple (`simple.md`)
+
+The title, then each selected page as a `##` section with its text. If the template defines node variables, each page also gets a "Variables" list. This is the default when no template is chosen and the project has no default set.
+
+### Academic (`academic.md`)
+
+Like Simple, plus an **includeMetadata** variable (a checkbox in the Compiler). When ticked, each page's details are listed under a "Metadata" heading. Attachments are listed by name and size.
+
+### Technical Report (`technical-report.md`)
+
+For reports with a fixed structure. Document variables:
+
+- **summary**: an "Executive Summary" paragraph.
+- **changelog** and **stakeholders**: lists edited as grids in the Compiler (or imported from CSV), shown as tables.
+- **raci**: a table variable, shown with `$raci_markdown$`.
+
+Each page is a section, except pages whose **appendix** node variable is true (from `appendix: true` in their details block), which are meant to appear under "Appendices". Node variables **cvss_vector** and **cvss** are read from the page details for security findings.
+
+### Page layout
+
+Each default template sets its page layout in its front matter. PDF and HTML exports use these settings; the other formats ignore them.
+
+| Template | Page size | Font size | Margins | Line spacing |
+|---|---|---|---|---|
+| Simple | A4 | 11pt | 2.5 cm | 1.2 |
+| Academic | A4 | 12pt | 2.5 cm | 1.5 |
+| Technical Report | A4 | 11pt | 2 cm | 1.15 |
+
+To set the layout in your own template, add these lines to its front matter:
+
+```yaml
+papersize: a4          # a4, a5, letter, ... (PDF)
+fontsize: 11pt         # 10pt, 11pt or 12pt for PDF; any CSS size for HTML
+geometry: margin=2.5cm # page margins (PDF)
+linestretch: 1.2       # line spacing (PDF and HTML)
+mainfont: Georgia      # main font (PDF, HTML, EPUB, Word, OpenDocument)
+metadatafont: Carlito  # font for the Metadata sections (same formats)
+```
+
+The **Layout** settings in the Compiler override these. Leave a setting on **Template default** to keep the template's value.
+
+### Font
+
+`mainfont` sets the font for the whole document. When you choose the template in the Compiler, its **Font** setting is filled in with this font. Picking another font there replaces it for that export.
+
+- Use the font's name as listed in **Settings → Dependencies → Fonts**.
+- For PDF, the font must be installed on the computer that exports the document, or the export stops with a message saying so.
+- Font names can contain letters, numbers, spaces, dots, hyphens and `+` only. Other names are ignored.
+
+`metadatafont` sets the font of each page's **Metadata** section, and fills in the Compiler's **Metadata font**. Without it, the Metadata section uses the main font and shows the page details as code. With a metadata font, they're shown as plain lines in that font.
+
+The Metadata font applies to sections wrapped in a `metadata` block. The Metadata section Verbweaver adds to each page's text (`$nodes.content$`) is already wrapped, and so is the Academic template's. If your own template lists page details, wrap that section like this:
+
 ```markdown
----
-title: $title$
-author: $author$
-date: $date$
----
-
-# $title$
-
-By $author$ on $date$
-
-$for(nodes)$
-## $nodes.title$
-
-$nodes.content$
-
-$if(nodes.vars)$
-### Variables
-$for(nodes.vars)$
-- $it.key$: $it.value$
-$endfor$
-$endif$
-
-$if(nodes.metadata)$
+::: {.metadata}
 ### Metadata
 $for(nodes.metadata)$
-- $it.key$: $it.value$
+- **$it.key$:** $it.value$
 $endfor$
-$endif$
-
-$if(nodes.attachments)$
-### Attachments
-$for(nodes.attachments)$
-- $it.name$ ($it.size$)
-$endfor$
-$endif$
-
----
-$endfor$
+:::
 ```
 
-HTML version shows the same sections with semantic headings and lists.
+Markdown exports leave the wrapper out.
 
-### Academic Template (all formats)
-Purpose: add ToC and clearly separated node sections. Also surfaces node vars.
-
-Markdown version:
-```markdown
----
-title: $title$
-author: $author$
-date: $date$
-documentclass: article
-geometry: margin=1in
----
-
-\maketitle
-
-\tableofcontents
-
-$for(nodes)$
-\section{$nodes.title$}
-
-$nodes.content$
-
-$if(nodes.vars)$
-\subsection*{Variables}
-$for(nodes.vars)$
-\textbf{$it.key$}: $it.value$\\
-$endfor$
-$endif$
-
-$if(nodes.metadata)$
-\subsection*{Metadata}
-$for(nodes.metadata)$
-\textbf{$it.key$}: $it.value$\\
-$endfor$
-$endif$
-
-$if(nodes.attachments)$
-\subsection*{Attachments}
-$for(nodes.attachments)$
-\textbf{$it.name$} ($it.size$)\\
-$endfor$
-$endif$
-
-$endfor$
-
-\section{References}
-
-[References would be automatically generated here]
-```
-
-HTML version uses `<h3>` subsections and paragraphs for Variables, Metadata, and Attachments.
-
-### Technical Report Template (all formats)
-Purpose: opinionated report with executive summary, changelog, stakeholders, RACI table, and per‑node content.
-
-Markdown version (excerpt):
-```markdown
----
-title: $title$
-author: $author$
-date: $date$
-summary: $summary$
-changelog:
-  - { date: 2025-01-01, version: 0.1, author: $author$, note: Initial draft }
-stakeholders:
-  - { name: Alice, role: Sponsor, contact: alice@example.com }
-raci:
-  - { task: Kickoff, r: Bob, a: Alice, c: Team, i: Execs }
----
-
-# $title$
-
-$if(toc)$
-## Table of Contents
-$toc$
-$endif$
-
-## Executive Summary
-
-$summary$
-
-## Document Changelog
-
-| Date | Version | Author | Change |
-|------|---------|--------|--------|
-$for(changelog)$
-| $it.date$ | $it.version$ | $it.author$ | $it.note$ |
-$endfor$
-
-## Stakeholder Registry
-
-| Name | Role | Contact |
-|------|------|---------|
-$for(stakeholders)$
-| $it.name$ | $it.role$ | $it.contact$ |
-$endfor$
-
-## RACI Matrix (table variables)
-
-| $for(raci_columns)$ $it$ |$endfor$
-$raci_headerSeparator$
-$for(raci_rows)$
-$it.line$
-$endfor$
-
-$for(nodes)$
-## $nodes.title$
-
-$nodes.content$
-
-$if(nodes.vars.cvss)$
-> CVSS: $nodes.vars.cvss$ ($nodes.vars.severity$)
-$endif$
-
-$if(nodes.vars)$
-### Variables
-$for(nodes.vars)$
-- $it.key$: $it.value$
-$endfor$
-$endif$
-
-$endfor$
-
-$if(appendices)$
-## Appendices
-$for(appendices)$
-### $it.title$
-
-$it.content$
-$endfor$
-$endif$
-```
-
-Notes:
-- The RACI table is fed by the `variables.raci` document variable (editable in the Compiler UI with CSV import/export).
-- The CVSS line appears when your schema computes or provides `nodes.vars.cvss`/`nodes.vars.severity` (see CVSS example earlier).
-
-## API Endpoints
-
-### Get Available Templates
-```
-GET /api/v1/compiler/{project_id}/templates?format_type={format}
-```
-Returns a list of available templates for the specified format.
-
-### Get Template Content
-```
-GET /api/v1/compiler/{project_id}/templates/{template_path}
-```
-Returns the template content, validation status, and detected custom variables.
-
-### Compile Document
-```
-POST /api/v1/compiler/{project_id}/compile
-```
-Compiles a document using the specified template and custom variables.
+Writers can also change the font of some words or paragraphs inside a page with `[words]{font="Name"}` or a `::: {font="Name"}` block. See [Editor](editor.md#fonts).
 
 ## Error Handling
 
 ### Pandoc Not Installed
-If Pandoc is not available, the system will return an error message with installation instructions:
-```
-Pandoc is not installed. Please install Pandoc to use this feature.
-Visit: https://pandoc.org/installing.html
-```
+If Pandoc can't be found, the Compiler says so. See [Export Tools](dependency-checker.md).
 
 ### Template Validation Errors
 Invalid templates will be flagged with specific error messages:
@@ -930,22 +840,12 @@ Format-specific conversion errors are handled gracefully:
 2. **Clear structure**: Organize content with clear headings and sections
 3. **Attachment management**: Keep attachments organized and referenced properly
 
-### Performance Considerations
-1. **Template caching**: Templates are cached for performance
-2. **Content validation**: Large documents are validated before processing
-3. **Error recovery**: Failed conversions are handled gracefully
-
 ## Troubleshooting
 
 ### Common Issues
 
-**Pandoc not found:**
-- Ensure Pandoc is installed and in PATH
-- Check installation with `pandoc --version`
-
-**PDF generation fails:**
-- Install LaTeX distribution (MiKTeX, TeX Live, MacTeX)
-- Check LaTeX installation with `xelatex --version`
+**Pandoc or the PDF engine not found:**
+- Open **Settings → Dependencies** and follow [Export Tools](dependency-checker.md).
 
 **Template validation errors:**
 - Check for balanced `$` delimiters

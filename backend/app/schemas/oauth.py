@@ -12,8 +12,3 @@ class OAuthProviderUser(BaseModel):
     name: Optional[str] = None
     avatar_url: Optional[str] = None
 
-class OAuthTokenResponse(BaseModel):
-    access_token: str
-    refresh_token: Optional[str] = None # Some providers might not issue a refresh token for OAuth flow
-    token_type: str = "bearer"
-    user: dict # We'll populate this similarly to our regular login 

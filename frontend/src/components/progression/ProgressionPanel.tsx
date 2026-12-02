@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState, useLayoutEffect, useCallback } from 'react'
 import ProgressionChart, { Series } from './ProgressionChart'
 import NodeSelector, { NodeFilterState } from '../NodeSelector'
+import FilterList from '../FilterList'
+import { filterEntries, matchesFilterSet, normalizeFilters } from '../../utils/nodeFilters'
 import NodeOrderingPanel from '../NodeOrderingPanel'
 import { useNodeStore } from '../../store/nodeStore'
 import { useProjectStore } from '../../store/projectStore'
 import { useTabStore } from '../../store/tabStore'
-import { Network, ListTree, LineChart } from 'lucide-react'
-import clsx from 'clsx'
+import { Network, ListTree, LineChart, Layers } from 'lucide-react'
+import { HELP_DOCS, HELP_GRAPH_SECTIONS, isElectron } from '@verbweaver/shared'
+import { useOpenHelp } from '../../hooks/useOpenHelp'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && (window as any).electronAPI !== undefined
 
-type SubView = 'mindmap' | 'outline' | 'progression'
+type SubView = 'mindmap' | 'group' | 'outline' | 'progression'
 
 interface ProgressionConfig {
   xVar: string
@@ -25,7 +27,8 @@ interface ProgressionConfig {
   maxNodes: number
   manualOrdering: boolean
   orderedNodes: string[]
-  filters?: NodeFilterState
+  // Several filters (#167); older configs hold a single object, see normalizeFilters
+  filters?: NodeFilterState[]
   selectedNodes: string[]
 }
 
@@ -56,6 +59,7 @@ export default function ProgressionPanel(
   const { currentProject } = useProjectStore()
   const { nodes: nodeMap, loadNodes } = useNodeStore()
   const { getActiveTab, updateTabMetadata } = useTabStore()
+  const openHelp = useOpenHelp()
 
   const computeInitialConfig = (explicitTabId?: string): { cfg: ProgressionConfig; restored: boolean } => {
     try {
@@ -78,7 +82,6 @@ export default function ProgressionPanel(
   const initialRestoredRef = useRef<boolean>(initial.restored)
   const configRef = useRef<ProgressionConfig>(DEFAULT_CONFIG)
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false)
-  const [filtersOpen, setFiltersOpen] = useState<boolean>(false)
   const hasLoadedFromTabRef = useRef<boolean>(false)
   const [isRestoring, setIsRestoring] = useState<boolean>(initial.restored)
   const pendingRestoreRef = useRef<boolean>(false)
@@ -181,87 +184,21 @@ export default function ProgressionPanel(
     return () => obs.disconnect()
   }, [])
 
+  // Configs saved before #167 hold one filter object; read every shape as a list
+  const filterList = useMemo(() => normalizeFilters(config.filters), [config.filters])
+  const setFilterList = useCallback((filters: NodeFilterState[]) => setConfig(c => ({ ...c, filters })), [])
+
   const scopePaths = useMemo(() => {
     // If user explicitly selected nodes, start with those; otherwise start with all files (not folders)
     let paths = config.selectedNodes.length > 0 ? config.selectedNodes : Array.from(nodeMap.keys()).filter(p => !nodeMap.get(p)?.isDirectory)
 
-    // Apply filters when present (behaviorally mirroring NodeSelector)
-    const f = config.filters
-    if (f) {
-      const usingFilters = (
-        (f.tags && f.tags.length > 0) || f.nameKeyword || f.descriptionKeyword || f.startsWith || f.endsWith ||
-        f.startDateFrom || f.startDateTo || f.dueDateFrom || f.dueDateTo || f.hasAttachments || (f.linkedFromNodeTags && f.linkedFromNodeTags.length > 0)
-      )
-      if (usingFilters) {
-        const normalizeId = (s: string) => String(s || '').replace(/^node-/, '')
-        const sourceIds = new Set<string>((f.linkedFromNodeTags || []).map(normalizeId).filter(Boolean))
-        const outgoingTargetIds = new Set<string>()
-        if (sourceIds.size > 0) {
-          for (const n of nodeMap.values()) {
-            const nid = (n?.metadata as any)?.id
-            if (nid && sourceIds.has(String(nid))) {
-              const links: string[] = Array.isArray((n?.metadata as any)?.links) ? (n as any).metadata.links : []
-              links.forEach(id => { if (id) outgoingTargetIds.add(String(id)) })
-            }
-          }
-        }
-        const matches = (path: string): boolean => {
-          const node = nodeMap.get(path)
-          if (!node) return false
-          const meta: any = node.metadata || {}
-          const title = String(meta?.title || node.name || '')
-          const description = String(meta?.description || '')
-          const tags: string[] = Array.isArray(meta?.tags) ? meta.tags.map(String) : []
-          const startDate = String(meta?.task?.startDate || '')
-          const dueDate = String(meta?.task?.dueDate || '')
-          const files = Array.isArray(meta?.task?.files) ? meta.task.files : []
-          const nodeId = String(meta?.id || '')
-
-          if (f.nameKeyword) {
-            const q = f.nameKeyword.toLowerCase()
-            if (!title.toLowerCase().includes(q)) return false
-          }
-          if (f.descriptionKeyword) {
-            const q = f.descriptionKeyword.toLowerCase()
-            if (!description.toLowerCase().includes(q)) return false
-          }
-          if (f.startsWith) {
-            if (f.startsEndsCaseSensitive) {
-              if (!title.startsWith(f.startsWith)) return false
-            } else {
-              if (!title.toLowerCase().startsWith(f.startsWith.toLowerCase())) return false
-            }
-          }
-          if (f.endsWith) {
-            if (f.startsEndsCaseSensitive) {
-              if (!title.endsWith(f.endsWith)) return false
-            } else {
-              if (!title.toLowerCase().endsWith(f.endsWith.toLowerCase())) return false
-            }
-          }
-          if ((f.tags || []).length > 0) {
-            const set = new Set(tags.map(t=>t.toLowerCase()))
-            const wanted = (f.tags || []).map(t=>t.toLowerCase())
-            if (f.tagsLogic === 'ANY') {
-              if (!wanted.some(t=> set.has(t))) return false
-            } else {
-              if (!wanted.every(t=> set.has(t))) return false
-            }
-          }
-          if (f.startDateFrom && (!startDate || startDate < f.startDateFrom)) return false
-          if (f.startDateTo && (!startDate || startDate > f.startDateTo)) return false
-          if (f.dueDateFrom && (!dueDate || dueDate < f.dueDateFrom)) return false
-          if (f.dueDateTo && (!dueDate || dueDate > f.dueDateTo)) return false
-          if (f.hasAttachments) {
-            if (!Array.isArray(files) || files.length === 0) return false
-          }
-          if (sourceIds.size > 0) {
-            if (!nodeId || !outgoingTargetIds.has(nodeId)) return false
-          }
-          return true
-        }
-        paths = paths.filter(p => matches(p))
-      }
+    // Apply filters when present (shared rules, #34, #167)
+    const entries = filterEntries(filterList, nodeMap.values())
+    if (entries.length > 0) {
+      paths = paths.filter(p => {
+        const node = nodeMap.get(p)
+        return !!node && matchesFilterSet(node, entries)
+      })
     }
 
     if (config.manualOrdering && config.orderedNodes.length > 0) {
@@ -269,11 +206,11 @@ export default function ProgressionPanel(
       return config.orderedNodes.filter(p => setSel.has(p))
     }
     return paths.sort()
-  }, [config.selectedNodes, config.manualOrdering, config.orderedNodes, nodeMap, config.filters])
+  }, [config.selectedNodes, config.manualOrdering, config.orderedNodes, nodeMap, filterList])
 
   // Enforce limits
   const limitedPaths = useMemo(() => {
-    const cap = isElectron ? Number.MAX_SAFE_INTEGER : 50
+    const cap = isElectron() ? Number.MAX_SAFE_INTEGER : 50
     const limit = Math.min(config.maxNodes, cap)
     return scopePaths.slice(0, limit)
   }, [scopePaths, config.maxNodes])
@@ -411,21 +348,21 @@ export default function ProgressionPanel(
       }
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
       const pngBlob: Blob = await new Promise(res => canvas.toBlob(b => res(b as Blob), 'image/png'))
-      if (isElectron && (window as any).electronAPI?.saveBinaryFile) {
+      if (isElectron() && window.electronAPI?.saveBinaryFile) {
         const buf = new Uint8Array(await pngBlob.arrayBuffer())
-        await (window as any).electronAPI.saveBinaryFile(buf, 'progression.png')
-      } else if (isElectron) {
+        await window.electronAPI!.saveBinaryFile(buf, 'progression.png')
+      } else if (isElectron()) {
         // Fallbacks: try writeFileBinary to a temp path via dialog:saveFile text fallback
-        if ((window as any).electronAPI?.writeFileBinary) {
+        if (window.electronAPI?.writeFileBinary) {
           const buf = new Uint8Array(await pngBlob.arrayBuffer())
-          await (window as any).electronAPI.writeFileBinary('progression.png', buf)
-        } else if ((window as any).electronAPI?.saveFile) {
+          await window.electronAPI!.writeFileBinary('progression.png', buf)
+        } else if (window.electronAPI?.saveFile) {
           const b64 = await new Promise<string>(r => {
             const fr = new FileReader()
             fr.onload = () => r((fr.result as string).split(',')[1] || '')
             fr.readAsDataURL(pngBlob)
           })
-          await (window as any).electronAPI.saveFile(b64)
+          await window.electronAPI!.saveFile(b64)
         }
       } else {
         const a = document.createElement('a')
@@ -441,9 +378,9 @@ export default function ProgressionPanel(
 
   const saveConfigToFile = async () => {
     const json = JSON.stringify(config, null, 2)
-    if (isElectron) {
+    if (isElectron()) {
       // Prefer a binary-aware save channel with JSON filter if exposed
-      const api: any = (window as any).electronAPI
+      const api: any = window.electronAPI
       if (api?.saveJsonFile) {
         await api.saveJsonFile('progression-config.json', json)
       } else if (api?.saveBinaryFile) {
@@ -468,7 +405,7 @@ export default function ProgressionPanel(
     try {
       const txt = await file.text()
       const parsed = JSON.parse(txt)
-      setConfig(prev => ({ ...prev, ...parsed }))
+      setConfig(prev => ({ ...prev, ...parsed, ...(parsed && 'filters' in parsed ? { filters: normalizeFilters(parsed.filters) } : {}) }))
     } catch {}
   }
 
@@ -496,21 +433,22 @@ export default function ProgressionPanel(
       <div className="w-80 border-l border-border p-2 flex flex-col gap-2 overflow-y-auto">
         {/* Integrated sub-view switcher */}
         <div className="flex flex-col gap-2 items-stretch">
-          <button className={clsx('px-2 py-1 text-sm', 'border rounded')} onClick={()=> onSwitchSubView?.('mindmap')}><span className="inline-flex items-center gap-1"><Network className="w-4 h-4"/>Mind Map</span></button>
-          <button className={clsx('px-2 py-1 text-sm', 'border rounded')} onClick={()=> onSwitchSubView?.('outline')}><span className="inline-flex items-center gap-1"><ListTree className="w-4 h-4"/>Outline</span></button>
-          <button className={clsx('px-2 py-1 text-sm', 'bg-accent rounded')} onClick={()=> onSwitchSubView?.('progression')} disabled><span className="inline-flex items-center gap-1"><LineChart className="w-4 h-4"/>Progression</span></button>
+          <button className="px-2 py-1 text-sm" onClick={()=> onSwitchSubView?.('mindmap')}><span className="inline-flex items-center gap-1"><Network className="w-4 h-4"/>Mind Map</span></button>
+          <button className="px-2 py-1 text-sm" onClick={()=> onSwitchSubView?.('group')}><span className="inline-flex items-center gap-1"><Layers className="w-4 h-4"/>Group</span></button>
+          <button className="px-2 py-1 text-sm" onClick={()=> onSwitchSubView?.('outline')}><span className="inline-flex items-center gap-1"><ListTree className="w-4 h-4"/>Outline</span></button>
+          <button className="px-2 py-1 bg-accent rounded text-sm" onClick={()=> onSwitchSubView?.('progression')} disabled><span className="inline-flex items-center gap-1"><LineChart className="w-4 h-4"/>Progression</span></button>
         </div>
         <div className="pt-1 border-t border-border" />
-        <div className="grid grid-cols-5 gap-2 items-stretch">
+        <div className="grid grid-cols-4 gap-2 items-stretch">
           <button className="px-2 py-1 text-sm border rounded w-full" onClick={handleSavePNG}>Save Image</button>
           <button className="px-2 py-1 text-sm border rounded w-full" onClick={saveConfigToFile}>Save Config</button>
           <label className="px-2 py-1 text-sm border rounded cursor-pointer inline-flex items-center justify-center w-full text-center">
             <span className="w-full text-center">Load Config</span>
             <input type="file" accept="application/json" className="hidden" onChange={e=>{ const f=e.target.files?.[0]; if(f) onLoadConfig(f) }} />
           </label>
-          <button className="px-2 py-1 text-sm border rounded w-full" onClick={()=> setFiltersOpen(true)}>Filters</button>
-          <button className="px-2 py-1 text-sm border rounded w-full" onClick={()=>{ try{ window.open('#/help?doc=graph-view.md','_self') }catch{ location.hash = '/help?doc=graph-view.md' } }}>Help</button>
+          <button className="px-2 py-1 text-sm border rounded w-full" onClick={()=> openHelp(HELP_DOCS.GRAPH, HELP_GRAPH_SECTIONS.PROGRESSION)} title="Open Progression User Guide">Help</button>
         </div>
+        <FilterList filters={filterList} onChange={setFilterList} />
         <div className="pt-1 border-t border-border" />
         <label className="text-xs font-medium">X variable</label>
         <input className="px-2 py-1 border rounded bg-background" value={config.xVar} onChange={e=>setConfig(c=>({ ...c, xVar: e.target.value }))} placeholder="e.g. chapter" />
@@ -556,9 +494,9 @@ export default function ProgressionPanel(
         </div>
         <div className="pt-1 border-t border-border" />
         <label className="text-xs font-medium">Max nodes</label>
-        <input type="number" min={1} max={isElectron ? 9999 : 50} className="px-2 py-1 border rounded bg-background" value={config.maxNodes} onChange={e=> setConfig(c=>({ ...c, maxNodes: Math.max(1, Math.min((isElectron?9999:50), Number(e.target.value)||1)) }))} />
-        {!isElectron && config.maxNodes > 50 && (
-          <div className="text-[10px] text-destructive">Web cap is 50; performance may degrade.</div>
+        <input type="number" min={1} max={isElectron() ? 9999 : 50} className="px-2 py-1 border rounded bg-background" value={config.maxNodes} onChange={e=> setConfig(c=>({ ...c, maxNodes: Math.max(1, Math.min((isElectron()?9999:50), Number(e.target.value)||1)) }))} />
+        {!isElectron() && config.maxNodes > 50 && (
+          <div className="text-[10px] text-destructive">The limit is 50; more may be slow.</div>
         )}
         <div className="pt-1 border-t border-border" />
         <button className="px-2 py-1 text-sm border rounded" onClick={()=> setAdvancedOpen(v=>!v)}>{advancedOpen? 'Hide':'Show'} Advanced</button>
@@ -569,8 +507,8 @@ export default function ProgressionPanel(
                 selectedNodes={config.selectedNodes}
                 onSelectionChange={(sel)=> setConfig(c=>({ ...c, selectedNodes: sel }))}
                 showFolders={true}
-                filters={config.filters}
-                onFiltersChange={(f)=> setConfig(c=>({ ...c, filters: f }))}
+                filters={filterList}
+                onFiltersChange={setFilterList}
               />
             </div>
             <label className="inline-flex items-center gap-2 text-xs"><input type="checkbox" checked={config.manualOrdering} onChange={e=> setConfig(c=>({ ...c, manualOrdering: e.target.checked }))}/> Use manual ordering</label>
@@ -587,72 +525,6 @@ export default function ProgressionPanel(
           </div>
         )}
       </div>
-      {filtersOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center" onClick={()=>setFiltersOpen(false)}>
-          <div className="bg-background border border-border rounded-lg w-[640px] max-w-[95vw] p-4" onClick={(e)=>e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-lg font-semibold">Filters</h3>
-              <button className="px-2 py-1 text-xs border rounded" onClick={()=> setConfig(c=>({ ...c, filters: { tags: [], tagsLogic: 'ANY', nameKeyword: '', descriptionKeyword: '', startsWith: '', endsWith: '', startsEndsCaseSensitive: false, startDateFrom: undefined, startDateTo: undefined, dueDateFrom: undefined, dueDateTo: undefined, hasAttachments: false, linkedFromNodeTags: [] } }))}>Clear</button>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Tags (comma-separated)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={(config.filters?.tags || []).join(', ')} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{ tags: [], tagsLogic: 'ANY', nameKeyword: '', descriptionKeyword: '', startsWith: '', endsWith: '', startsEndsCaseSensitive: false, hasAttachments: false, linkedFromNodeTags: [] }), tags: e.target.value.split(',').map(s=>s.trim()).filter(Boolean) } }))} placeholder="e.g. design, api" />
-                <label className="inline-flex items-center gap-2 text-xs mt-1">
-                  <span>Match:</span>
-                  <select className="px-2 py-1 border border-input rounded bg-background" value={config.filters?.tagsLogic || 'ANY'} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), tagsLogic: (e.target.value as any) } }))}>
-                    <option value="ANY">ANY</option>
-                    <option value="ALL">ALL</option>
-                  </select>
-                </label>
-              </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Keyword in name (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={config.filters?.nameKeyword || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), nameKeyword: e.target.value } }))} placeholder="case-insensitive" />
-                <label className="block text-xs font-medium">Keyword in description</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={config.filters?.descriptionKeyword || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), descriptionKeyword: e.target.value } }))} placeholder="case-insensitive" />
-              </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Starts with (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={config.filters?.startsWith || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), startsWith: e.target.value } }))} />
-                <label className="block text-xs font-medium">Ends with (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={config.filters?.endsWith || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), endsWith: e.target.value } }))} />
-                <label className="inline-flex items-center gap-2 text-xs">
-                  <input type="checkbox" className="rounded" checked={config.filters?.startsEndsCaseSensitive || false} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), startsEndsCaseSensitive: e.target.checked } }))} />
-                  Case sensitive
-                </label>
-              </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Start date range (YYYY-MM-DD)</label>
-                <div className="flex gap-2">
-                  <input type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={config.filters?.startDateFrom || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), startDateFrom: e.target.value || undefined } }))} />
-                  <input type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={config.filters?.startDateTo || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), startDateTo: e.target.value || undefined } }))} />
-                </div>
-                <label className="block text-xs font-medium">Due date range (YYYY-MM-DD)</label>
-                <div className="flex gap-2">
-                  <input type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={config.filters?.dueDateFrom || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), dueDateFrom: e.target.value || undefined } }))} />
-                  <input type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={config.filters?.dueDateTo || ''} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), dueDateTo: e.target.value || undefined } }))} />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <label className="inline-flex items-center gap-2 text-xs mt-5">
-                  <input type="checkbox" className="rounded" checked={config.filters?.hasAttachments || false} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), hasAttachments: e.target.checked } }))} />
-                  Has any file attachments
-                </label>
-              </div>
-              <div className="space-y-2 col-span-2">
-                <label className="block text-xs font-medium">Linked from node(s) (node ID tags, comma-separated)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={(config.filters?.linkedFromNodeTags || []).join(', ')} onChange={(e)=> setConfig(c=>({ ...c, filters: { ...(c.filters||{} as any), linkedFromNodeTags: e.target.value.split(',').map(s=>s.trim()).filter(Boolean) } }))} placeholder="e.g. node-123, node-456" />
-                <p className="text-[10px] text-muted-foreground">Includes nodes that are targets of the outgoing links from the specified node(s).</p>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 mt-4">
-              <button className="px-3 py-1.5 border rounded" onClick={()=> setFiltersOpen(false)}>Cancel</button>
-              <button className="px-3 py-1.5 border rounded bg-primary text-primary-foreground" onClick={()=> setFiltersOpen(false)}>Apply</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

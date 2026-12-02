@@ -1,13 +1,20 @@
 import { create } from 'zustand'
 import type { NodeFilterState } from '../components/NodeFiltersDialog'
+import { normalizeFilters } from '../utils/nodeFilters'
 
 export type GroupDefinition = {
   id: string
   name: string
   enabled: boolean
   color?: string
-  filters: NodeFilterState
+  // A page belongs to the group if it matches any of these filters (#68)
+  filters: NodeFilterState[]
 }
+
+export const MAX_GROUPS = 50
+
+// The filter list rules are shared with the Graph, Compiler and Progression chart (#167)
+export { MAX_FILTERS as MAX_FILTERS_PER_GROUP, normalizeFilters } from '../utils/nodeFilters'
 
 export type GroupViewOptions = {
   nestGroups: boolean
@@ -27,24 +34,23 @@ export type GroupViewPersisted = {
   layout: GroupViewLayout
 }
 
-const defaultPersisted = (): GroupViewPersisted => ({
-  version: 1,
-  groups: [],
-  options: { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true },
-  layout: { boxes: {} },
-})
-
 export const groupStorageKey = (projectId: string, tabId: string) => `vw:groupview:${projectId}:${tabId}`
 
 type GroupViewStore = {
   groups: GroupDefinition[]
   options: GroupViewOptions
   layout: GroupViewLayout
+  // Saves the Group canvas as a PNG; set by GroupView while it is mounted, so the Options tray
+  // outside it can offer a Save Image button (#148). Not persisted.
+  exportImage: (() => Promise<void>) | null
+  setExportImage: (fn: (() => Promise<void>) | null) => void
 
   setGroups: (groups: GroupDefinition[]) => void
   addGroup: (group: GroupDefinition) => void
   updateGroup: (groupId: string, updates: Partial<GroupDefinition>) => void
   removeGroup: (groupId: string) => void
+  // Deletes every group and forgets their box positions (#154)
+  clearGroups: () => void
 
   setOptions: (options: Partial<GroupViewOptions>) => void
   setBoxLayout: (boxId: string, pos: { x: number; y: number; w?: number; h?: number }) => void
@@ -55,10 +61,14 @@ type GroupViewStore = {
   importConfig: (cfg: GroupViewPersisted) => void
 }
 
+const DEFAULT_GROUP_OPTIONS: GroupViewOptions = { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true }
+
 export const useGroupViewStore = create<GroupViewStore>((set, get) => ({
   groups: [],
-  options: { nestGroups: false, showNodeCards: false, maxCardsPerGroup: 40, showCapIndicator: true },
+  options: { ...DEFAULT_GROUP_OPTIONS },
   layout: { boxes: {} },
+  exportImage: null,
+  setExportImage: (fn) => set({ exportImage: fn }),
 
   setGroups: (groups) => set({ groups }),
   addGroup: (group) => set((s) => ({ groups: [...s.groups, group] })),
@@ -66,18 +76,22 @@ export const useGroupViewStore = create<GroupViewStore>((set, get) => ({
     groups: s.groups.map(g => (g.id === groupId ? { ...g, ...updates } : g)),
   })),
   removeGroup: (groupId) => set((s) => ({ groups: s.groups.filter(g => g.id !== groupId) })),
+  clearGroups: () => set({ groups: [], layout: { boxes: {} } }),
 
   setOptions: (options) => set((s) => ({ options: { ...s.options, ...options } })),
   setBoxLayout: (boxId, pos) => set((s) => ({ layout: { ...s.layout, boxes: { ...s.layout.boxes, [boxId]: pos } } })),
 
   loadFromStorage: (projectId, tabId) => {
     try {
+      // Nothing saved for this project and tab yet: start empty rather than keep the groups of
+      // the previously shown project or tab, which the next save would copy here (#182)
+      const reset = () => set({ groups: [], options: { ...DEFAULT_GROUP_OPTIONS }, layout: { boxes: {} } })
       const raw = localStorage.getItem(groupStorageKey(projectId, tabId))
-      if (!raw) return
+      if (!raw) return reset()
       const parsed = JSON.parse(raw) as GroupViewPersisted
-      if (!parsed || parsed.version !== 1) return
+      if (!parsed || parsed.version !== 1) return reset()
       set({
-        groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+        groups: Array.isArray(parsed.groups) ? parsed.groups.map(g => ({ ...g, filters: normalizeFilters(g?.filters) })) : [],
         options: {
           nestGroups: !!parsed.options?.nestGroups,
           showNodeCards: !!parsed.options?.showNodeCards,
@@ -114,13 +128,13 @@ export const useGroupViewStore = create<GroupViewStore>((set, get) => ({
   },
   importConfig: (cfg) => {
     if (!cfg || cfg.version !== 1) return
-    // Enforce max 50 groups when importing
-    const groups = Array.isArray(cfg.groups) ? cfg.groups.slice(0, 50).map((g: any) => ({
+    // Enforce the group limit when importing
+    const groups = Array.isArray(cfg.groups) ? cfg.groups.slice(0, MAX_GROUPS).map((g: any) => ({
       id: String(g?.id || ''),
       name: String(g?.name || ''),
       enabled: !!g?.enabled,
       color: g?.color ? String(g.color) : undefined,
-      filters: (g && g.filters ? g.filters : ({} as any)) as NodeFilterState,
+      filters: normalizeFilters(g?.filters),
     })) : []
     const options = {
       nestGroups: !!cfg.options?.nestGroups,
