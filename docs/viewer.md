@@ -8,6 +8,8 @@ Click **Viewer** in the sidebar. It opens your project's `README.md`, if there i
 
 The **Files** list on the left shows your project's folders and pages. Click a page to read it. Click a link inside a page to go to the page it points to.
 
+The Viewer remembers where you were in a page. If you switch to another tab and come back, or close Verbweaver and open it again, the page opens where you left off.
+
 Uploads, such as pictures and PDFs, open right in the Viewer. Text files show as plain text. For other kinds of file, the Viewer shows the file's name and size, with a way to open it:
 
 <!-- only: desktop -->

@@ -1,7 +1,7 @@
 // Viewer (#189): read through a project without the editor. Pages show as their preview, uploads
 // show inline where possible, and the Details, Links and Attachments panes are view-only. Nothing
 // here changes a file; "Open in Editor" and "Open in Tasks" hand over to those views.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { BookOpen, FileText, HelpCircle, ListTodo, Pencil } from 'lucide-react'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
@@ -23,6 +23,9 @@ import FilePreview from '../components/viewer/FilePreview'
 import { isEditableText } from '../utils/fileKind'
 
 /** Read a project file's text (project-relative path) */
+/** Where the Viewer tab was in its file, kept in the tab so it survives switching tabs and restarts */
+type ViewerScroll = { file: string; top: number }
+
 async function readText(projectId: string | undefined, path: string): Promise<string> {
   if (isElectron() && window.electronAPI) return window.electronAPI.readFile(path)
   if (!projectId) throw new Error('No project')
@@ -112,6 +115,80 @@ export default function Viewer() {
     if (tab && tab.title !== title) updateTab(tab.id, { title })
   }, [fileName])
 
+  // --- Keep the place in the page ---
+  // The Viewer tab this page belongs to (the active tab can change before the page goes away)
+  const tabIdRef = useRef<string | null>(null)
+  const activeViewerTab = useTabStore(s => s.tabs.find(t => t.id === s.activeTabId && t.type === 'viewer')?.id ?? null)
+  if (activeViewerTab) tabIdRef.current = activeViewerTab
+  const contentRef = useRef<HTMLDivElement>(null)
+  const scrollEl = () => contentRef.current?.querySelector<HTMLElement>('.overflow-auto') ?? null
+  // The saved place still to be returned to; scrolling isn't saved until then
+  const pendingRestore = useRef<ViewerScroll | null>(null)
+  const saveTimer = useRef<number | undefined>(undefined)
+  const shownFileRef = useRef<string | null>(null)
+  useEffect(() => () => window.clearTimeout(saveTimer.current), [])
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement
+    if (!filePath || target !== scrollEl()) return
+    const top = Math.round(target.scrollTop)
+    const file = filePath
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      const tabId = tabIdRef.current
+      if (!tabId || pendingRestore.current?.file === file) return
+      useTabStore.getState().updateTabMetadata(tabId, prev => ({ ...prev, viewerScroll: { file, top } }))
+    }, 250)
+  }
+
+  // On opening the tab (or after a restart), go back to the saved place once the page is long
+  // enough; a newly chosen file starts at the top. The page can show before its tab becomes the
+  // active one, so wait for the tab. `settledRef` names the tab and file already dealt with.
+  const settledRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!filePath || !activeViewerTab) return
+    const key = `${activeViewerTab}::${filePath}`
+    if (settledRef.current === key) return
+    const isNewFile = shownFileRef.current !== null && shownFileRef.current !== filePath
+    shownFileRef.current = filePath
+    window.clearTimeout(saveTimer.current)
+    const saved = useTabStore.getState().tabs.find(t => t.id === activeViewerTab)?.metadata?.viewerScroll as ViewerScroll | undefined
+    if (anchor || !saved || saved.file !== filePath || saved.top <= 0) {
+      settledRef.current = key
+      pendingRestore.current = null
+      if (isNewFile && !anchor) { const el = scrollEl(); if (el) el.scrollTop = 0 }
+      return
+    }
+    pendingRestore.current = saved
+    const root = contentRef.current
+    let done = false
+    // `settled`: the place was reached, or the reader moved on; otherwise the page went away first
+    const stop = (settled: boolean) => {
+      if (done) return
+      done = true
+      if (settled) settledRef.current = key
+      pendingRestore.current = null
+      window.clearInterval(timer)
+      window.clearTimeout(giveUp)
+      root?.removeEventListener('wheel', onReader)
+      root?.removeEventListener('pointerdown', onReader)
+      root?.removeEventListener('keydown', onReader)
+    }
+    const onReader = () => stop(true)
+    // The page's text arrives after a moment
+    const timer = window.setInterval(() => {
+      const el = scrollEl()
+      if (el && el.scrollHeight - el.clientHeight >= saved.top) { el.scrollTop = saved.top; stop(true) }
+    }, 100)
+    const giveUp = window.setTimeout(() => stop(true), 5000)
+    // Scrolling or clicking first means the reader has moved on
+    root?.addEventListener('wheel', onReader)
+    root?.addEventListener('pointerdown', onReader)
+    root?.addEventListener('keydown', onReader)
+    return () => stop(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath, activeViewerTab])
+
   const openInEditor = () => {
     if (!filePath) return
     const target = isElectron() && currentProjectPath
@@ -175,7 +252,7 @@ export default function Viewer() {
               {(isMarkdown || isNode) && (
                 <PageDetailsPanel content={text} readOnly storageKey={STORAGE_KEYS.VIEWER_DETAILS_EXPANDED} />
               )}
-              <div className="flex-1 min-h-0">
+              <div className="flex-1 min-h-0" ref={contentRef} onScrollCapture={handleScroll}>
                 {loadError ? (
                   <div className="h-full flex items-center justify-center text-sm text-muted-foreground">{loadError}</div>
                 ) : isMarkdown ? (

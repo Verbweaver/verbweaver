@@ -30,7 +30,8 @@ const test = base.extend({
     if (!process.env.E2E_SKIP_BUILD) buildDesktop();
     const frontend = await ensureFrontend({ preview: Boolean(process.env.E2E_PREVIEW) });
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vw-e2e-viewer-'));
-    const { app, win } = await launchApp({ profileDir: path.join(tmp, 'profile') });
+    const profileDir = path.join(tmp, 'profile');
+    let { app, win } = await launchApp({ profileDir });
     const projectPath = path.join(tmp, 'Viewer Project');
     await createProject(win, { name: 'Viewer Project', description: 'Viewer tests' }, projectPath);
     await fs.mkdir(path.join(projectPath, 'nodes'), { recursive: true });
@@ -69,12 +70,23 @@ const test = base.extend({
       path.join(projectPath, 'nodes', 'beta.md'),
       '---\nid: page-beta\ntitle: Beta\ntype: node\nlinks: []\ntask:\n  tracked: false\n---\n\n# Beta\n\nBeta page text.\n'
     );
+    const paragraphs = Array.from({ length: 120 }, (_, i) => `Paragraph ${i + 1} of the long page.`);
+    await fs.writeFile(
+      path.join(projectPath, 'nodes', 'long.md'),
+      `---\nid: page-long\ntitle: Long\ntype: node\nlinks: []\n---\n\n# Long\n\n${paragraphs.join('\n\n')}\n`
+    );
     await fs.writeFile(path.join(projectPath, 'uploads', 'pic.png'), PNG);
     await fs.writeFile(path.join(projectPath, 'uploads', 'doc.pdf'), PDF);
     await fs.writeFile(path.join(projectPath, 'uploads', 'notes.txt'), 'Plain notes text.\n');
     await fs.writeFile(path.join(projectPath, 'uploads', 'data.bin'), Buffer.from([0, 1, 2, 3]));
     try {
-      await use({ app, win, tmp, projectPath });
+      // Close the app and start it again with the same profile, as after a restart
+      const relaunch = async () => {
+        await closeApp(app);
+        ({ app, win } = await launchApp({ profileDir }));
+        return win;
+      };
+      await use({ app, win, tmp, projectPath, relaunch });
     } finally {
       await closeApp(app);
       if (frontend) stopProcessTree(frontend.pid);
@@ -85,6 +97,7 @@ const test = base.extend({
 
 const openNav = (win, name) => win.getByRole('link', { name, exact: true }).first().click();
 const tab = (win, title) => win.getByRole('tab', { name: new RegExp(`^${title}`) });
+const scrollTop = (win) => preview(win).evaluate((el) => el.scrollTop);
 const selectedTab = (win) => win.locator('[role="tab"][aria-selected="true"]');
 const preview = (win) => win.getByTestId('markdown-preview');
 const title = (win) => win.getByTestId('viewer-title');
@@ -218,5 +231,44 @@ test.describe('Viewer', () => {
     await expect(win.locator('.monaco-editor .view-lines').first()).toContainText('Alpha page text.');
     // The Editor still has its editing controls
     await expect(win.getByTestId('links-pane').getByRole('button', { name: 'Remove' })).toBeVisible();
+  });
+
+  test('the Viewer tab keeps your place in the page, after switching tabs and after a restart', async ({ viewer }) => {
+    const { win, projectPath, relaunch } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'long.md');
+    await expect(preview(win)).toContainText('Paragraph 120');
+    await preview(win).hover();
+    await win.mouse.wheel(0, 1500);
+    await expect.poll(() => scrollTop(win)).toBeGreaterThan(1000);
+    const place = await scrollTop(win);
+    await win.waitForTimeout(600); // the place is saved shortly after scrolling stops
+
+    // Switch away and back
+    await openNav(win, 'Dashboard');
+    await tab(win, 'Viewer').locator('span').first().click();
+    await expect(title(win)).toHaveText('Long');
+    await expect.poll(() => scrollTop(win)).toBe(place);
+
+    // Another page opens at the top
+    await openFromTree(win, 'nodes', 'beta.md');
+    await expect(preview(win)).toContainText('Beta page text.');
+    await expect.poll(() => scrollTop(win)).toBe(0);
+    // ...and going back to the long page there starts at the top too
+    await openFromTree(win, 'nodes', 'long.md');
+    await expect(preview(win)).toContainText('Paragraph 120');
+    await expect.poll(() => scrollTop(win)).toBe(0);
+
+    // Scroll again, then restart the app
+    await preview(win).hover();
+    await win.mouse.wheel(0, 1200);
+    await expect.poll(() => scrollTop(win)).toBeGreaterThan(800);
+    const place2 = await scrollTop(win);
+    await win.waitForTimeout(600);
+    const win2 = await relaunch();
+    await openProject(win2, projectPath);
+    await expect(selectedTab(win2)).toHaveText(/^Viewer - long\.md/);
+    await expect(title(win2)).toHaveText('Long');
+    await expect.poll(() => scrollTop(win2)).toBe(place2);
   });
 });
