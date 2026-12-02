@@ -61,7 +61,12 @@ export interface ElectronAPI {
   getRecentProjects: () => Promise<string[]>;
   pruneRecentProjects: () => Promise<string[]>;
   reseedTemplates: (projectPath: string) => Promise<{ success: boolean }>;
-  seedGlobalTemplates: (baseDir?: string) => Promise<{ success: boolean; message?: string }>;
+  /** Add missing global templates and update untouched ones; never replaces the user's edits. */
+  seedGlobalTemplates: (baseDir?: string) => Promise<{ success: boolean; message?: string; added?: string[]; updated?: string[]; kept?: string[] }>;
+  /** Global templates (paths like templates/nodes/Basic.md) that have a shipped default, and which differ from it. */
+  describeTemplateDefaults: (baseDir?: string) => Promise<{ withDefault: string[]; changed: string[] }>;
+  /** Replace global templates with the shipped defaults: the given paths, or every changed one. */
+  restoreTemplateDefaults: (baseDir?: string, paths?: string[]) => Promise<{ restored: string[] }>;
   
   // Git operations
   gitInit: (projectPath: string) => Promise<void>;

@@ -23,6 +23,7 @@ import * as fs from 'fs/promises';
 import matter from 'gray-matter';
 import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
+import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -280,37 +281,19 @@ async function resolveTemplatesDefaultsRoot(): Promise<string | null> {
   return null;
 }
 
-async function copyTree(src: string, dst: string) {
-  const entries = await fs.readdir(src, { withFileTypes: true });
-  for (const e of entries) {
-    const s = path.join(src, e.name);
-    const d = path.join(dst, e.name);
-    if (e.isDirectory()) {
-      await fs.mkdir(d, { recursive: true });
-      await copyTree(s, d);
-    } else {
-      await fs.mkdir(path.dirname(d), { recursive: true });
-      await fs.copyFile(s, d);
-    }
-  }
+// The global templates folder (Settings → Templates → Folder)
+function globalTemplatesBase(): string {
+  return (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates');
 }
 
-// Project README template: the user's global copy (the one Settings → Templates edits),
-// then older global layouts, then the packaged/dev defaults (assets/templates/projects).
-async function findProjectReadmeTemplate(globalBase: string, defaultsRoot: string | null): Promise<string | null> {
-  const candidates = [
-    join(globalBase, 'project', 'README.md'),
-    join(globalBase, 'templates', 'project', 'README.md'),
-    join(globalBase, 'templates', 'projects', 'README.md'),
-    join(globalBase, 'projects', 'README.md'),
-  ];
-  if (defaultsRoot) candidates.push(join(defaultsRoot, 'projects', 'README.md'));
-  for (const c of candidates) {
-    try {
-      if ((await fs.stat(c)).isFile()) return c;
-    } catch {}
+// Bring the global templates up to date with the shipped defaults (adds missing ones and updates
+// untouched ones; never replaces the user's edits), then say where to copy templates from.
+async function prepareGlobalTemplates(base = globalTemplatesBase()) {
+  const defaults = await resolveTemplatesDefaultsRoot();
+  if (defaults) {
+    try { await syncGlobalTemplates(base, defaults); } catch (e) { console.warn('Failed to sync global templates:', e); }
   }
-  return null;
+  return { base, defaults, sources: await templateSources(base, defaults) };
 }
 
 function renderProjectReadme(raw: string, name: string, description?: string): string {
@@ -331,7 +314,7 @@ async function writeProjectReadme(
   if (!overwrite) {
     try { await fs.stat(dst); return false } catch {}
   }
-  const src = await findProjectReadmeTemplate(globalBase, await resolveTemplatesDefaultsRoot());
+  const src = (await templateSources(globalBase, await resolveTemplatesDefaultsRoot())).readme;
   if (!src) return false;
   const raw = await fs.readFile(src, 'utf-8');
   await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
@@ -1457,61 +1440,15 @@ function setupIpcHandlers() {
       
       // README.md: do not generate; copy from templates if present
 
-      // Seed templates from the global templates directory if configured
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string) 
-        || join(app.getPath('userData'), 'templates');
+      // Copy the global templates (Settings → Templates) into the project, after bringing them up
+      // to date with the shipped defaults; fall back to the shipped defaults if there are none
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (await exists(userTemplatesRoot)) return userTemplatesRoot;
-        if (defaults) return defaults;
-        return null;
-      };
-
-      // If user's global templates are missing, copy from defaults (repo assets in dev; packaged in prod)
-      try {
-        const userTemplatesRoot = userGlobalTemplatesBase;
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Seed if base doesn't exist or lacks compiler/nodes
-        const needsSeed = !(await exists(userTemplatesRoot))
-          || !(await exists(path.join(userTemplatesRoot, 'compiler')))
-          || !(await exists(path.join(userTemplatesRoot, 'nodes')))
-          || !(await exists(path.join(userTemplatesRoot, 'project')))
-        if (needsSeed && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
-      } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      // Choose source root and copy
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? userGlobalTemplatesBase;
-
-      // README from the global template (Settings → Templates), else the packaged defaults
+      // README from the global template, else the shipped default
       try {
         await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, true);
       } catch (e) {
         console.warn('Failed to write README from templates:', e);
-      }
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
-
-      async function ensureDir(p: string) {
-        await fs.mkdir(p, { recursive: true });
-      }
-
-      async function copyFileOverwrite(src: string, dst: string) {
-        await ensureDir(path.dirname(dst));
-        await fs.copyFile(src, dst);
       }
 
       async function copyTemplatesRecursive(srcRoot: string, dstRoot: string) {
@@ -1521,34 +1458,14 @@ function setupIpcHandlers() {
           if (entry.isDirectory()) {
             await copyTemplatesRecursive(srcPath, path.join(dstRoot, entry.name));
           } else {
-            await copyFileOverwrite(srcPath, path.join(dstRoot, entry.name));
+            await fs.mkdir(dstRoot, { recursive: true });
+            await fs.copyFile(srcPath, path.join(dstRoot, entry.name));
           }
         }
       }
 
-      // Copy only node templates into project/templates/nodes and compiler templates as-is
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyTemplatesRecursive(srcNodes, join(templatesDir, 'nodes'));
-      } else if (await pathExists(srcTemplates)) {
-        // Legacy: if user kept templates/*.md directly, migrate them into templates/nodes/
-        const entries = await fs.readdir(srcTemplates, { withFileTypes: true });
-        for (const entry of entries) {
-          const srcPath = path.join(srcTemplates, entry.name);
-          if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-            await copyFileOverwrite(srcPath, join(templatesDir, 'nodes', entry.name));
-          }
-        }
-      }
-
-      // Copy compiler templates subtree if present (handle both rooted-at-base and nested under base/templates)
-      let srcCompiler = join(srcTemplates, 'compiler');
-      if (!(await pathExists(srcCompiler))) {
-        srcCompiler = join(srcTemplates, 'templates', 'compiler');
-      }
-      if (await pathExists(srcCompiler)) {
-        await copyTemplatesRecursive(srcCompiler, join(templatesDir, 'compiler'));
-      }
+      if (sources.nodes) await copyTemplatesRecursive(sources.nodes, join(templatesDir, 'nodes'));
+      if (sources.compiler) await copyTemplatesRecursive(sources.compiler, join(templatesDir, 'compiler'));
 
       // Do not auto-generate Empty.md; only copy templates that exist in defaults
       
@@ -1641,44 +1558,9 @@ function setupIpcHandlers() {
       const templatesDir = join(projectPath, 'templates');
       await fs.mkdir(templatesDir, { recursive: true });
 
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string)
-        || join(app.getPath('userData'), 'templates');
+      // Same source as a new project: the global templates, brought up to date with the defaults
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Prefer base if it looks like a templates root (has compiler or nodes)
-        const baseHasTemplates = (await (async () => {
-          const c = path.join(userGlobalTemplatesBase, 'compiler');
-          const n = path.join(userGlobalTemplatesBase, 'nodes');
-          return (await exists(c)) || (await exists(n));
-        })());
-        if (baseHasTemplates) return userGlobalTemplatesBase;
-        if (defaults) return defaults;
-        return userGlobalTemplatesBase; // fallback to base even if empty
-      };
-
-      // If user's global templates are missing, seed from defaults before reseed
-      try {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (!(await exists(userTemplatesRoot)) && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
-      } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? join(userGlobalTemplatesBase, 'templates');
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
       async function ensureDir(p: string) { await fs.mkdir(p, { recursive: true }); }
       async function copyFileOverwrite(src: string, dst: string) {
         await ensureDir(path.dirname(dst));
@@ -1697,16 +1579,14 @@ function setupIpcHandlers() {
       }
 
       // Copy node templates
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyRecursive(srcNodes, join(templatesDir, 'nodes'));
+      if (sources.nodes) {
+        await copyRecursive(sources.nodes, join(templatesDir, 'nodes'));
       }
 
       // Copy compiler templates (ensure default ones exist if missing)
-      const srcCompiler = join(srcTemplates, 'compiler');
       const dstCompiler = join(templatesDir, 'compiler');
-      if (await pathExists(srcCompiler)) {
-        await copyRecursive(srcCompiler, dstCompiler);
+      if (sources.compiler) {
+        await copyRecursive(sources.compiler, dstCompiler);
       }
       // If compiler folder is still empty/missing, seed minimal defaults for markdown/pdf/docx/html/epub/odt
       try {
@@ -1937,40 +1817,32 @@ function setupIpcHandlers() {
   });
 
   // Seed global templates directory from defaults (repo assets in dev; packaged in prod)
+  // Settings → Templates: add missing global templates and update untouched ones (never replaces edits)
   ipc.handle('templates:seedGlobalDefaults', async (_evt, baseDir?: string) => {
     try {
-      const base = baseDir || (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates')
-      const dstRoot = base
+      const base = baseDir || globalTemplatesBase()
       const defaults = await resolveTemplatesDefaultsRoot()
       if (!defaults) return { success: false, message: 'No defaults found' }
-      try { await fs.mkdir(dstRoot, { recursive: true }) } catch {}
-      // Always copy defaults (overwrite policy mirrors reseed/new project logic)
-      // Copy compiler and nodes into base/templates/**
-      const srcCompiler = join(defaults, 'compiler')
-      const srcNodes = join(defaults, 'nodes')
-      const dstTemplates = join(dstRoot, 'templates')
-      try { await fs.mkdir(dstTemplates, { recursive: true }) } catch {}
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcCompiler)) {
-        await copyTree(srcCompiler, join(dstTemplates, 'compiler'))
-      }
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcNodes)) {
-        await copyTree(srcNodes, join(dstTemplates, 'nodes'))
-      }
-      // Also seed project README
-      const projectsDefaults = join(defaults, 'projects')
-      const projectDst = join(dstRoot, 'project')
-      try { await fs.mkdir(projectDst, { recursive: true }) } catch {}
-      try {
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } }
-        if (await exists(projectsDefaults)) {
-          await copyTree(projectsDefaults, projectDst)
-        }
-      } catch {}
-      return { success: true }
+      const result = await syncGlobalTemplates(base, defaults)
+      return { success: true, ...result }
     } catch (e) {
       console.warn('templates:seedGlobalDefaults failed:', e)
       return { success: false, message: String(e) }
     }
+  })
+
+  // Which global templates have a shipped default, and which differ from it
+  ipc.handle('templates:describeDefaults', async (_evt, baseDir?: string) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) return { withDefault: [], changed: [] }
+    return describeDefaults(baseDir || globalTemplatesBase(), defaults)
+  })
+
+  // Replace global templates with the shipped defaults: the given ones, or every changed one
+  ipc.handle('templates:restoreDefaults', async (_evt, baseDir?: string, paths?: string[]) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) throw new Error('No default templates found')
+    return { restored: await restoreDefaults(baseDir || globalTemplatesBase(), defaults, paths) }
   })
 
   ipc.handle('project:open', async (_, projectPath: string) => {
