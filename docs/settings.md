@@ -42,7 +42,7 @@ Settings for the project you have open.
 - **Manage Statuses:** sets up the task columns, such as To Do and Done. This is the same as **Manage Columns** on the [Tasks](tasks.md) page.
 - **Automatically git commit when Task details change:** saves a version of your project every time you edit a task, so you never lose a change. See [Version Control](version-control.md).
 - **Default Template:** the starting layout used when you create a new page or task.
-- **Re-seed templates into this project:** replaces this project's templates with fresh copies of the standard ones. Any changes you've made to the project's templates will be overwritten.
+- **Re-seed templates into this project:** replaces this project's templates with fresh copies of the standard ones. Any changes you've made to the project's templates will be overwritten. If the project has no `README.md`, it adds a fresh one; an existing `README.md` is left as it is.
 - **Compiler Default Templates:** the layout used for each export format when you don't pick one on the [Compiler](compiler.md) page. Click **Save Compiler Settings** after changing these.
 
 ## Collaboration

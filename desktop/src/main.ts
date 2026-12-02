@@ -295,6 +295,49 @@ async function copyTree(src: string, dst: string) {
   }
 }
 
+// Project README template: the user's global copy (the one Settings → Templates edits),
+// then older global layouts, then the packaged/dev defaults (assets/templates/projects).
+async function findProjectReadmeTemplate(globalBase: string, defaultsRoot: string | null): Promise<string | null> {
+  const candidates = [
+    join(globalBase, 'project', 'README.md'),
+    join(globalBase, 'templates', 'project', 'README.md'),
+    join(globalBase, 'templates', 'projects', 'README.md'),
+    join(globalBase, 'projects', 'README.md'),
+  ];
+  if (defaultsRoot) candidates.push(join(defaultsRoot, 'projects', 'README.md'));
+  for (const c of candidates) {
+    try {
+      if ((await fs.stat(c)).isFile()) return c;
+    } catch {}
+  }
+  return null;
+}
+
+function renderProjectReadme(raw: string, name: string, description?: string): string {
+  return raw
+    .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, () => name)
+    .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, () => (description || '').trim());
+}
+
+// Write README.md into a project from the template. Keeps an existing README unless overwrite is set.
+async function writeProjectReadme(
+  projectPath: string,
+  name: string,
+  description: string | undefined,
+  globalBase: string,
+  overwrite: boolean,
+): Promise<boolean> {
+  const dst = join(projectPath, 'README.md');
+  if (!overwrite) {
+    try { await fs.stat(dst); return false } catch {}
+  }
+  const src = await findProjectReadmeTemplate(globalBase, await resolveTemplatesDefaultsRoot());
+  if (!src) return false;
+  const raw = await fs.readFile(src, 'utf-8');
+  await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
+  return true;
+}
+
 const BACKEND_STARTUP_TIMEOUT = 60000; // 60 seconds
 const REPORT_ISSUE_URL = 'https://github.com/Verbweaver/verbweaver/issues';
 
@@ -1451,31 +1494,11 @@ function setupIpcHandlers() {
       const srcChosen = await resolveTemplatesSource();
       const srcTemplates = srcChosen ?? userGlobalTemplatesBase;
 
-      // Copy README from templates if found (support projects/ or project/ and nested under templates/)
+      // README from the global template (Settings → Templates), else the packaged defaults
       try {
-        const candidates = [
-          join(srcTemplates, 'projects', 'README.md'),
-          join(srcTemplates, 'project', 'README.md'),
-          join(srcTemplates, 'templates', 'projects', 'README.md'),
-          join(srcTemplates, 'templates', 'project', 'README.md'),
-        ];
-        for (const c of candidates) {
-          try {
-            await fs.access(c);
-            // Copy then substitute placeholders for project name/description
-            const dst = join(projectPath, 'README.md');
-            const raw = await fs.readFile(c, 'utf-8');
-            const replaced = raw
-              .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, projectName)
-              .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, (projectDescription || '').trim());
-            await ensureDir(path.dirname(dst));
-            await fs.writeFile(dst, replaced, 'utf-8');
-            break;
-          } catch {}
-        }
-        // If not found, skip creating README; user can add later or via reseed
+        await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, true);
       } catch (e) {
-        console.warn('Failed to copy README from templates:', e);
+        console.warn('Failed to write README from templates:', e);
       }
 
       async function pathExists(p: string): Promise<boolean> {
@@ -1891,6 +1914,20 @@ function setupIpcHandlers() {
           await fs.unlink(flat);
         }
       } catch {}
+
+      // README: write it only if the project has none (never replace the user's own)
+      try {
+        let name = path.basename(projectPath);
+        let description: string | undefined;
+        try {
+          const cfg = JSON.parse(await fs.readFile(join(projectPath, '.verbweaver', 'project.json'), 'utf-8'));
+          if (typeof cfg?.name === 'string' && cfg.name.trim()) name = cfg.name;
+          if (typeof cfg?.description === 'string') description = cfg.description;
+        } catch {}
+        await writeProjectReadme(projectPath, name, description, userGlobalTemplatesBase, false);
+      } catch (e) {
+        console.warn('Failed to write README during reseed:', e);
+      }
 
       return { success: true };
     } catch (e) {

@@ -12,6 +12,7 @@ import shutil # Added for directory deletion
 from app.schemas.project import GitConfigBase
 from app.models import Project
 from app.core.config import settings
+from app.services.project_readme import write_project_readme
 
 
 class GitService:
@@ -119,26 +120,12 @@ Thumbs.db
             except Exception as e:
                 print(f"Warning: failed to seed default templates: {e}")
 
-            # Copy README from global templates (prefer projects/ then project/) and substitute placeholders
+            # README from the global templates (projects/ then project/), else the built-in default
             try:
-                candidates = [
-                    Path(settings.GLOBAL_TEMPLATES_DIR) / 'projects' / 'README.md',
-                    Path(settings.GLOBAL_TEMPLATES_DIR) / 'project' / 'README.md',
-                ]
-                for c in candidates:
-                    if c.exists():
-                        try:
-                            tmpl = c.read_text(encoding='utf-8')
-                            name = self.project.name or 'Project'
-                            desc = (self.project.description or '').strip()
-                            content = tmpl.replace('{{ PROJECT_NAME }}', name).replace('{{ PROJECT_DESCRIPTION }}', desc)
-                            (repo_path_obj / 'README.md').write_text(content, encoding='utf-8')
-                        except Exception:
-                            # If substitution fails, copy raw file
-                            shutil.copy2(str(c), str(repo_path_obj / 'README.md'))
-                        break
+                # Keep an existing README: the desktop app writes its own before registering the project
+                write_project_readme(repo_path_obj, self.project.name, self.project.description)
             except Exception as e:
-                print(f"Warning: failed to copy README template: {e}")
+                print(f"Warning: failed to write README: {e}")
 
             # Stage and commit all initial files (includes README/templates)
             subprocess.run(['git', 'add', '.'], cwd=str(repo_path_obj), check=True, capture_output=True)
