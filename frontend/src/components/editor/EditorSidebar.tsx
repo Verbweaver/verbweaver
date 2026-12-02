@@ -26,14 +26,21 @@ interface EditorSidebarProps {
   onOpenFile?: (path: string, name: string) => void
   /** Project-relative path of the open file, to highlight it */
   activePath?: string | null
+  /** Folders to start with open (e.g. the Viewer tab's saved ones) */
+  initialExpandedDirs?: string[]
+  /** Called when folders are opened or closed */
+  onExpandedDirsChange?: (dirs: string[]) => void
 }
 
-function EditorSidebar({ readOnly = false, onOpenFile, activePath }: EditorSidebarProps = {}) {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
   const fileTreeRef = useRef<FileNode[]>([])
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(initialExpandedDirs ?? []))
+  const onExpandedDirsChangeRef = useRef(onExpandedDirsChange)
+  useEffect(() => { onExpandedDirsChangeRef.current = onExpandedDirsChange })
+  useEffect(() => { onExpandedDirsChangeRef.current?.(Array.from(expandedDirs)) }, [expandedDirs])
   const [isLoading, setIsLoading] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showTemplateDialog, setShowTemplateDialog] = useState(false)

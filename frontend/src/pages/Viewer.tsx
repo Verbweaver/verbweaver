@@ -2,8 +2,8 @@
 // show inline where possible, and the Details, Links and Attachments panes are view-only. Nothing
 // here changes a file; "Open in Editor" and "Open in Tasks" hand over to those views.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { BookOpen, FileText, HelpCircle, ListTodo, Pencil } from 'lucide-react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { BookOpen, FileText, HelpCircle, ListTodo, PanelLeftClose, PanelLeftOpen, Pencil } from 'lucide-react'
 import clsx from 'clsx'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
@@ -27,6 +27,18 @@ import { isEditableText } from '../utils/fileKind'
 /** Read a project file's text (project-relative path) */
 /** Where the Viewer tab was in its file, kept in the tab so it survives switching tabs and restarts */
 type ViewerScroll = { file: string; top: number }
+
+/** How the Viewer tab is laid out, kept in the tab like its place in the page */
+type ViewerLayout = {
+  /** The side pane shows the file list or the open page's headings */
+  pane?: 'files' | 'contents'
+  /** The side pane is hidden */
+  collapsed?: boolean
+  /** Open folders in the file list */
+  folders?: string[]
+  /** Headings opened in Contents, for the file they belong to */
+  headings?: { file: string; open: number[] }
+}
 
 async function readText(projectId: string | undefined, path: string): Promise<string> {
   if (isElectron() && window.electronAPI) return window.electronAPI.readFile(path)
@@ -64,14 +76,30 @@ export default function Viewer() {
   const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.VIEWER_LINKS_EXPANDED, linkedNodes.length)
   const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.VIEWER_ATTACHMENTS_EXPANDED, attachedFiles.length)
 
-  // The left pane shows the file list or the open page's headings (remembered)
-  const [leftPane, setLeftPaneState] = useState<'files' | 'contents'>(() => {
-    try { return localStorage.getItem(STORAGE_KEYS.VIEWER_LEFT_PANE) === 'contents' ? 'contents' : 'files' } catch { return 'files' }
-  })
-  const setLeftPane = (pane: 'files' | 'contents') => {
-    setLeftPaneState(pane)
-    try { localStorage.setItem(STORAGE_KEYS.VIEWER_LEFT_PANE, pane) } catch { /* storage unavailable */ }
-  }
+  // The tab this page belongs to. It may not be the active tab yet when the page first shows,
+  // so also match it by its URL.
+  const { pathname, search } = useLocation()
+  const ownTab = useTabStore(s => s.tabs.find(t => t.id === s.activeTabId && t.type === 'viewer')
+    ?? s.tabs.find(t => t.type === 'viewer' && t.path === pathname + search))
+  const layout = (ownTab?.metadata?.viewerLayout ?? {}) as ViewerLayout
+  const ownTabId = ownTab?.id
+  const setLayout = useCallback((patch: Partial<ViewerLayout>) => {
+    if (!ownTabId) return
+    useTabStore.getState().updateTabMetadata(ownTabId, prev => ({
+      ...prev,
+      viewerLayout: { ...(prev?.viewerLayout as ViewerLayout | undefined), ...patch },
+    }))
+  }, [ownTabId])
+  const leftPane = layout.pane ?? 'files'
+  const paneCollapsed = !!layout.collapsed
+  const openHeadings = useMemo(
+    () => (filePath && layout.headings?.file === filePath ? layout.headings.open : []),
+    [filePath, layout.headings])
+  const saveFolders = useCallback((folders: string[]) => {
+    const saved = (useTabStore.getState().tabs.find(t => t.id === ownTabId)?.metadata?.viewerLayout as ViewerLayout | undefined)?.folders ?? []
+    if (saved.length !== folders.length || saved.some((f, i) => f !== folders[i])) setLayout({ folders })
+  }, [ownTabId, setLayout])
+
   // The page preview on screen, for the Contents list; `version` counts its HTML updates
   const [rendered, setRendered] = useState<{ root: HTMLElement; version: number } | null>(null)
   const onRendered = useCallback((root: HTMLElement) => setRendered(prev => ({ root, version: (prev?.version ?? 0) + 1 })), [])
@@ -233,38 +261,81 @@ export default function Viewer() {
 
   return (
     <div className="h-full flex flex-col" data-testid="viewer">
+      <div className="flex-1 min-h-0 flex">
+      {paneCollapsed && (
+        <div className="w-8 shrink-0 flex flex-col items-center py-1 bg-muted/30 border-r border-border">
+          <button
+            className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+            onClick={() => setLayout({ collapsed: false })}
+            title="Show Files and Contents"
+            aria-label="Show Files and Contents"
+            data-testid="viewer-pane-show"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       <PanelGroup direction="horizontal" className="flex-1 min-h-0">
-        <Panel defaultSize={20} minSize={15} maxSize={30}>
+        {!paneCollapsed && <>
+        <Panel id="viewer-side" order={1} defaultSize={20} minSize={15} maxSize={30}>
           <div className="h-full flex flex-col bg-muted/30 border-r border-border">
-            <div role="tablist" aria-label="Left pane" className="flex border-b border-border text-xs">
-              {(['files', 'contents'] as const).map(pane => (
-                <button
-                  key={pane}
-                  role="tab"
-                  aria-selected={leftPane === pane}
-                  onClick={() => setLeftPane(pane)}
-                  className={clsx('flex-1 px-2 py-1.5 border-b-2', leftPane === pane
-                    ? 'border-primary text-foreground font-medium'
-                    : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-accent')}
-                  data-testid={`viewer-pane-${pane}`}
-                >
-                  {pane === 'files' ? 'Files' : 'Contents'}
-                </button>
-              ))}
+            <div className="flex items-stretch border-b border-border">
+              <div role="tablist" aria-label="Side pane" className="flex flex-1 text-xs">
+                {(['files', 'contents'] as const).map(pane => (
+                  <button
+                    key={pane}
+                    role="tab"
+                    aria-selected={leftPane === pane}
+                    onClick={() => setLayout({ pane })}
+                    className={clsx('flex-1 px-2 py-1.5 border-b-2', leftPane === pane
+                      ? 'border-primary text-foreground font-medium'
+                      : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-accent')}
+                    data-testid={`viewer-pane-${pane}`}
+                  >
+                    {pane === 'files' ? 'Files' : 'Contents'}
+                  </button>
+                ))}
+              </div>
+              <button
+                className="px-1.5 text-muted-foreground hover:text-foreground hover:bg-accent"
+                onClick={() => setLayout({ collapsed: true })}
+                title="Hide Files and Contents"
+                aria-label="Hide Files and Contents"
+                data-testid="viewer-pane-hide"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
             </div>
-            {/* The file list stays mounted, so its open folders and Find are kept while hidden */}
+            {/* The file list stays mounted, so Find is kept while Contents shows. It waits for
+                the tab, to start with the tab's open folders. */}
             <div className={clsx('flex-1 min-h-0', leftPane !== 'files' && 'hidden')}>
-              <EditorSidebar readOnly onOpenFile={(path) => openInViewer(path)} activePath={filePath} />
+              {ownTabId && (
+                <EditorSidebar
+                  key={ownTabId}
+                  readOnly
+                  onOpenFile={(path) => openInViewer(path)}
+                  activePath={filePath}
+                  initialExpandedDirs={layout.folders}
+                  onExpandedDirsChange={saveFolders}
+                />
+              )}
             </div>
             {leftPane === 'contents' && (
               <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
-                <PageContents root={isMarkdown && !loadError ? rendered?.root ?? null : null} version={rendered?.version ?? 0} isPage={isMarkdown && !loadError} />
+                <PageContents
+                  root={isMarkdown && !loadError ? rendered?.root ?? null : null}
+                  version={rendered?.version ?? 0}
+                  isPage={isMarkdown && !loadError}
+                  open={openHeadings}
+                  onOpenChange={(open) => { if (filePath) setLayout({ headings: { file: filePath, open } }) }}
+                />
               </div>
             )}
           </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
-        <Panel defaultSize={80}>
+        </>}
+        <Panel id="viewer-main" order={2} defaultSize={80}>
           {!filePath ? (
             <div className="h-full flex items-center justify-center bg-background">
               <div className="text-center">
@@ -318,6 +389,7 @@ export default function Viewer() {
           )}
         </Panel>
       </PanelGroup>
+      </div>
       {filePath && <>
         <LinksPane
           links={linkedNodes}

@@ -1,6 +1,7 @@
 // Contents list for the Viewer (#189): the open page's headings, like Help's section list. Read
 // from the rendered preview, so it always matches what's on screen. Top-level headings can be
-// opened to show the ones under them; the heading you're reading is highlighted.
+// opened to show the ones under them (the Viewer keeps which, per tab); the heading you're
+// reading is highlighted.
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 
@@ -13,6 +14,9 @@ interface Props {
   version: number
   /** Whether the open file is a page (other files have no headings to list) */
   isPage: boolean
+  /** Positions of the headings showing the ones under them */
+  open: number[]
+  onOpenChange: (open: number[]) => void
 }
 
 const headingsIn = (root: HTMLElement) =>
@@ -38,12 +42,11 @@ function buildEntries(root: HTMLElement): Entry[] {
   return entries
 }
 
-export default function PageContents({ root, version, isPage }: Props) {
+export default function PageContents({ root, version, isPage, open: openList, onOpenChange }: Props) {
   const entries = useMemo(() => (root ? buildEntries(root) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [root, version])
-  const [open, setOpen] = useState<Set<number>>(() => new Set())
-  useEffect(() => { setOpen(new Set()) }, [root, version])
+  const open = useMemo(() => new Set(openList), [openList])
 
   // The heading you're reading: the last listed one at or above the top of the page view
   const [current, setCurrent] = useState<number | null>(null)
@@ -76,11 +79,11 @@ export default function PageContents({ root, version, isPage }: Props) {
     if (!root) return
     headingsIn(root)[index]?.scrollIntoView({ block: 'start' })
   }
-  const toggle = (index: number) => setOpen(prev => {
-    const next = new Set(prev)
+  const toggle = (index: number) => {
+    const next = new Set(open)
     if (!next.delete(index)) next.add(index)
-    return next
-  })
+    onOpenChange(Array.from(next).sort((a, b) => a - b))
+  }
 
   if (entries.length === 0) {
     return (

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import {
-  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopProcessTree, sleep,
+  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend, sleep,
 } from '../../scripts/lib/electron-app.mjs';
 
 const test = base.extend({
@@ -26,7 +26,7 @@ const test = base.extend({
       await use({ app, win, tmp, projectPath });
     } finally {
       await closeApp(app);
-      if (frontend) stopProcessTree(frontend.pid);
+      await stopFrontend(frontend);
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     }
   }, { scope: 'worker', timeout: 5 * 60_000 }],

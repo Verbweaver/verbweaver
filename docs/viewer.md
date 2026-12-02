@@ -22,11 +22,13 @@ Uploads, such as pictures and PDFs, open right in the Viewer. Text files show as
 
 Click **Contents** above the file list to see the open page's headings instead. Click a heading to go to it. Headings with smaller headings under them have an arrow: click it to show or hide them. The heading you're reading is highlighted. Click **Files** to go back to the file list.
 
-The Viewer remembers which one you chose.
+To give the page more room, click the button beside **Contents** to hide the pane. Click the button at the left edge to show it again.
 
 ## Keeping your place
 
 The Viewer remembers where you were in a page. If you switch to another tab and come back, or close Verbweaver and open it again, the page opens where you left off.
+
+It also remembers how you left the pane: hidden or shown, **Files** or **Contents**, and which folders and headings were open.
 
 ## Details, links and attachments
 

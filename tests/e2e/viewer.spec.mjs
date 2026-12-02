@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopProcessTree,
+  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend,
 } from '../../scripts/lib/electron-app.mjs';
 
 // A 2x2 red PNG
@@ -101,7 +101,7 @@ const test = base.extend({
       await use({ app, win, tmp, projectPath, relaunch });
     } finally {
       await closeApp(app);
-      if (frontend) stopProcessTree(frontend.pid);
+      await stopFrontend(frontend);
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     }
   },
@@ -342,5 +342,55 @@ test.describe('Viewer', () => {
     await openFromTree(win, 'uploads', 'notes.txt');
     await win.getByTestId('viewer-pane-contents').click();
     await expect(win.getByTestId('viewer-contents-empty')).toHaveText('Only pages have contents.');
+  });
+
+  test('the side pane, open folders and open headings come back after switching tabs and a restart', async ({ viewer }) => {
+    const { win, projectPath, relaunch } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'uploads', 'notes.txt');
+    await openFromTree(win, 'nodes', 'story.md');
+    await expect(preview(win)).toContainText('Line 40.');
+    await win.getByTestId('viewer-pane-contents').click();
+    await win.getByTestId('viewer-contents').getByRole('button', { name: 'Show headings under Setting' }).click();
+    const river = (w) => w.getByTestId('viewer-contents').getByRole('button', { name: 'The river', exact: true });
+    await expect(river(win)).toBeVisible();
+
+    const backToViewer = async (w) => {
+      await openNav(w, 'Dashboard');
+      await tab(w, 'Viewer').locator('span').first().click();
+      await expect(title(w)).toHaveText('Story');
+    };
+    const filesShowOpenFolders = async (w) => {
+      await w.getByTestId('viewer-pane-files').click();
+      const list = w.getByTestId('viewer');
+      await expect(list.getByText('story.md', { exact: true }).first()).toBeVisible();
+      await expect(list.getByText('notes.txt', { exact: true }).first()).toBeVisible();
+    };
+
+    // Switching tabs keeps Contents, with Setting open, and the open folders
+    await backToViewer(win);
+    await expect(win.getByTestId('viewer-pane-contents')).toHaveAttribute('aria-selected', 'true');
+    await expect(river(win)).toBeVisible();
+    await filesShowOpenFolders(win);
+    await win.getByTestId('viewer-pane-contents').click();
+
+    // Hiding the pane is kept too
+    await win.getByTestId('viewer-pane-hide').click();
+    await expect(win.getByTestId('viewer-pane-contents')).toHaveCount(0);
+    await expect(preview(win)).toContainText('Line 40.');
+    await backToViewer(win);
+    await expect(win.getByTestId('viewer-pane-show')).toBeVisible();
+    await expect(win.getByTestId('viewer-pane-contents')).toHaveCount(0);
+    await win.waitForTimeout(500);
+
+    // ...and all of it after a restart
+    const win2 = await relaunch();
+    await openProject(win2, projectPath);
+    await expect(title(win2)).toHaveText('Story');
+    await expect(win2.getByTestId('viewer-pane-show')).toBeVisible();
+    await win2.getByTestId('viewer-pane-show').click();
+    await expect(win2.getByTestId('viewer-pane-contents')).toHaveAttribute('aria-selected', 'true');
+    await expect(river(win2)).toBeVisible();
+    await filesShowOpenFolders(win2);
   });
 });

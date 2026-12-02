@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopProcessTree, sleep,
+  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend, sleep,
 } from '../../scripts/lib/electron-app.mjs';
 
 const THEME_KEYS = [
@@ -37,7 +37,7 @@ const test = base.extend({
       await use({ app, win, tmp, profileDir, downloads });
     } finally {
       await closeApp(app);
-      if (frontend) stopProcessTree(frontend.pid);
+      await stopFrontend(frontend);
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     }
   }, { scope: 'worker', timeout: 5 * 60_000 }],

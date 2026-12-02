@@ -69,6 +69,17 @@ export async function ensureFrontend({ preview = false, log = () => {} } = {}) {
   throw new Error(`Frontend server did not start on ${FRONTEND_URL}`);
 }
 
+/**
+ * Stop a frontend server started by ensureFrontend, and wait until it no longer answers. Otherwise
+ * the next ensureFrontend can find it still shutting down, reuse it, and the next app launch then
+ * loses its page.
+ */
+export async function stopFrontend(child) {
+  if (!child) return;
+  stopProcessTree(child.pid);
+  for (let i = 0; i < 50 && (await isUp(FRONTEND_URL)); i++) await sleep(200);
+}
+
 export function buildDesktop({ log = () => {} } = {}) {
   log('Building desktop main/preload...');
   execFileSync('npx', ['--no-install', 'electron-vite', 'build'], {

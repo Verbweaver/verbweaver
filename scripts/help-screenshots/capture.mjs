@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REPO, buildDesktop as buildDesktopApp, ensureFrontend as ensureFrontendServer, launchApp, closeApp,
-  createProject as createAppProject, stopProcessTree, git as gitIn, sleep,
+  createProject as createAppProject, stopFrontend, git as gitIn, sleep,
 } from '../lib/electron-app.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -169,7 +169,7 @@ async function main() {
   } finally {
     // Closing normally also stops the backend the app started; force it if that hangs
     await closeApp(app, { log });
-    if (frontend) stopProcessTree(frontend.pid);
+    await stopFrontend(frontend);
     if (!args.keep) await fs.rm(tmp, { recursive: true, force: true });
     else log(`Kept temp folder: ${tmp}`);
   }
