@@ -4,6 +4,7 @@ import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
 import Dashboard from './pages/Dashboard'
 import Editor from './pages/Editor'
+import Viewer from './pages/Viewer'
 import Graph from './pages/Graph'
 import Tasks from './views/TasksView'
 import Version from './pages/Version'
@@ -159,6 +160,7 @@ function App() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="editor" element={<Editor />} />
           <Route path="editor/:filePath" element={<Editor />} />
+          <Route path="viewer" element={<Viewer />} />
           <Route path="graph" element={<Graph />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="tasks/:taskPath" element={<Tasks />} />

@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { 
   FileText, 
+  BookOpen,
   GitBranch, 
   Package,
   HelpCircle,
@@ -53,6 +54,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }: SidebarProps) {
   const navigation = [
     { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, type: 'dashboard' as const },
     { name: 'Editor', href: '/editor', icon: FileText, type: 'editor' as const },
+    { name: 'Viewer', href: '/viewer', icon: BookOpen, type: 'viewer' as const },
     { name: 'Graph', href: '/graph', icon: Share2, type: 'graph' as const },
     { name: 'Tasks', href: '/tasks', icon: MessageSquare, type: 'tasks' as const },
     { name: 'Version Control', href: '/version', icon: GitBranch, type: 'version' as const },

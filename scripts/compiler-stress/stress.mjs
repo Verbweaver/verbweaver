@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   REPO, buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject,
-  stopProcessTree, git, copyDir, sleep,
+  stopFrontend, git, copyDir, sleep,
 } from '../lib/electron-app.mjs';
 
 const yaml = createRequire(path.join(REPO, 'desktop', 'package.json'))('js-yaml');
@@ -296,7 +296,7 @@ async function main() {
     }
   } finally {
     await closeApp(app, { log });
-    if (frontend) stopProcessTree(frontend.pid);
+    await stopFrontend(frontend);
     if (!args.keep) await fs.rm(tmp, { recursive: true, force: true });
     else log(`Kept temp folder: ${tmp}`);
   }

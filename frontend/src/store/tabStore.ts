@@ -28,7 +28,7 @@ export interface CompilerState {
   }
 }
 
-export type TabType = 'graph' | 'editor' | 'tasks' | 'version' | 'compiler' | 'dashboard' | 'settings' | 'help' | 'support'
+export type TabType = 'graph' | 'editor' | 'viewer' | 'tasks' | 'version' | 'compiler' | 'dashboard' | 'settings' | 'help' | 'support'
 
 export interface Tab {
   id: string

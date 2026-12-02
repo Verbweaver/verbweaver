@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopProcessTree,
+  buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend,
 } from '../../scripts/lib/electron-app.mjs';
 import { populateProject, openCompiler } from '../../scripts/compiler-stress/stress.mjs';
 
@@ -31,7 +31,7 @@ export const test = base.extend({
       await use({ app, win, tmp, projectPath, downloads });
     } finally {
       await closeApp(app);
-      if (frontend) stopProcessTree(frontend.pid);
+      await stopFrontend(frontend);
       await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
     }
   }, { scope: 'worker', timeout: 5 * 60_000 }],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
 import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
@@ -16,7 +16,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import { useNodeStore } from '../store/nodeStore'
 import { getLinkedNodes } from '../utils/nodeLinks'
 import { attachFilesToNode, deleteAttachedFile, findNodesReferencingFile, getNodeFiles, unattachFileFromNode } from '../utils/nodeAttachments'
-import { FileStorage, StoredFile } from '../utils/fileStorage'
+import { StoredFile } from '../utils/fileStorage'
 import { useOpenHelp } from '../hooks/useOpenHelp'
 import { imageMarkdown, isImageFile, renamePastedImage, saveUploads } from '../utils/imageUpload'
 import { attachImageThumbnails, mimeForPath } from '../utils/imageThumbnails'
@@ -24,54 +24,12 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import SharedCreateLinkModal from '../components/common/CreateLinkModal'
 import RemoveLinksModal from '../components/common/RemoveLinksModal'
+import MarkdownPreview from '../components/editor/MarkdownPreview'
+import LinksPane, { NOT_A_NODE_TITLE } from '../components/editor/LinksPane'
+import AttachmentsPane from '../components/editor/AttachmentsPane'
+import { resolveRelativePath } from '../utils/relativeLinks'
+import { usePersistedExpanded } from '../hooks/usePersistedExpanded'
 
-// Check if we're in Electron
-// Tooltip for node-only actions when the open file is not a node (#86)
-// Which preview tables each page has folded away (#187): page key -> table positions.
-interface CollapsedTablesState {
-  collapsed: Record<string, number[]>
-  setCollapsed: (pageKey: string, indexes: number[]) => void
-}
-const useCollapsedTables = create<CollapsedTablesState>()(
-  persist(
-    (set) => ({
-      collapsed: {},
-      setCollapsed: (pageKey, indexes) => set((s) => {
-        const next = { ...s.collapsed }
-        if (indexes.length) next[pageKey] = indexes
-        else delete next[pageKey]
-        return { collapsed: next }
-      }),
-    }),
-    { name: STORAGE_KEYS.PREVIEW_COLLAPSED_TABLES }
-  )
-)
-
-// Which tab each tab block on a page shows in the preview (#188): page key -> block position ->
-// tab position. Only blocks showing a tab other than the first are kept.
-interface SelectedTabsState {
-  selected: Record<string, Record<string, number>>
-  setSelected: (pageKey: string, block: number, tab: number) => void
-}
-const useSelectedTabs = create<SelectedTabsState>()(
-  persist(
-    (set) => ({
-      selected: {},
-      setSelected: (pageKey, block, tab) => set((s) => {
-        const page = { ...(s.selected[pageKey] || {}) }
-        if (tab > 0) page[block] = tab
-        else delete page[block]
-        const next = { ...s.selected }
-        if (Object.keys(page).length) next[pageKey] = page
-        else delete next[pageKey]
-        return { selected: next }
-      }),
-    }),
-    { name: STORAGE_KEYS.PREVIEW_SELECTED_TABS }
-  )
-)
-
-const NOT_A_NODE_TITLE = 'This file is not a node.'
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
 const SAVE_FIRST_TITLE = 'Save your changes first'
@@ -96,7 +54,6 @@ function EditorView() {
   const [isModified, setIsModified] = useState(false)
   const [fontSize, setFontSize] = useState(EDITOR_DEFAULT_FONT_SIZE)
   const [isPreview, setIsPreview] = useState(false)
-  const [previewHtml, setPreviewHtml] = useState<string>('')
   const [localFilePath, setLocalFilePath] = useState<string | null>(null)
   const [localFileName, setLocalFileName] = useState<string | null>(null)
   const [confirmState, setConfirmState] = useState<{ open: boolean }>({ open: false })
@@ -108,7 +65,6 @@ function EditorView() {
   const [removeLinkTarget, setRemoveLinkTarget] = useState<string | null>(null)
   const [removeLinksOpen, setRemoveLinksOpen] = useState(false)
   const editorRef = useRef<any>(null)
-  const previewRef = useRef<HTMLDivElement>(null)
   // Cursor, selection and scroll per file, kept in the file's tab so switching away and back (or
   // restarting) puts you where you were (#169). loadedKey names the file whose content is in `content`.
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -127,18 +83,7 @@ function EditorView() {
   const pendingAnchorRef = useRef<string | null>(null)
   // Defer assignments to avoid temporal dead zone; effects below are defined after variables
   const navigateToRelRef = useRef<(p: string) => void>()
-  const [linksExpanded, setLinksExpanded] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED)
-      return raw === 'true'
-    } catch { return false }
-  })
   const [createLinkOpen, setCreateLinkOpen] = useState(false)
-  const [attachmentsExpanded, setAttachmentsExpanded] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED) === 'true'
-    } catch { return false }
-  })
   const [unattachTarget, setUnattachTarget] = useState<StoredFile | null>(null)
   const [deleteFileTarget, setDeleteFileTarget] = useState<{ file: StoredFile; others: string[] } | null>(null)
 
@@ -198,6 +143,8 @@ function EditorView() {
   // Files attached to the current node (task.files)
   const currentNode = useNodeStore((s) => (resolvedNodePath ? s.nodes.get(resolvedNodePath) : undefined))
   const attachedFiles = useMemo(() => getNodeFiles(currentNode), [currentNode])
+  const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, linkedNodes.length)
+  const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, attachedFiles.length)
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()
@@ -240,60 +187,9 @@ function EditorView() {
     navigateToRelRef.current = navigateFn
   }, [openEditorForPath])
 
-  // Default expand Attachments when there are files and no saved preference yet
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED)
-      if (raw === null && attachedFiles.length > 0) {
-        setAttachmentsExpanded(true)
-        localStorage.setItem(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, 'true')
-      }
-    } catch { /* localStorage unavailable */ }
-  }, [attachedFiles.length])
-
   // Actions that rewrite this node's front-matter need a node and no unsaved edits
   const metadataActionDisabled = !isNode || isModified
   const metadataActionTitle = (title: string) => (!isNode ? NOT_A_NODE_TITLE : isModified ? SAVE_FIRST_TITLE : title)
-
-  // Default expand Links when there are links and no saved preference yet
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED)
-      if (raw === null && linkedNodes.length > 0) {
-        setLinksExpanded(true)
-        localStorage.setItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, 'true')
-      }
-    } catch {}
-  }, [linkedNodes.length])
-
-  const resolveRelativePath = useCallback((baseProjectRelativePath: string, rawHref: string) => {
-    // Split anchor if present
-    const [hrefPathRaw, anchorRaw] = rawHref.split('#', 2)
-    const hrefPath = hrefPathRaw || ''
-    const normalize = (baseFileRel: string, rel: string) => {
-      const base = baseFileRel.replace(/\\/g,'/').replace(/\/$/, '')
-      const parts = base.split('/')
-      // remove filename
-      parts.pop()
-      const segs = rel.replace(/\\/g,'/').split('/')
-      for (const s of segs) {
-        if (s === '' || s === '.') continue
-        if (s === '..') { if (parts.length > 0) parts.pop(); continue }
-        parts.push(s)
-      }
-      return parts.join('/')
-    }
-    let projectRel: string
-    if (hrefPath.startsWith('/')) {
-      projectRel = hrefPath.replace(/^\/+/, '') // absolute repo-relative
-    } else if (hrefPath === '' && anchorRaw) {
-      // pure anchor link
-      projectRel = baseProjectRelativePath
-    } else {
-      projectRel = normalize(baseProjectRelativePath, hrefPath)
-    }
-    return { path: projectRel, anchor: anchorRaw || null }
-  }, [])
 
   const requestNavigateTo = useCallback((projectRelativePath: string) => {
     if (isModified) {
@@ -326,42 +222,11 @@ function EditorView() {
     } catch {}
   }, [localFilePath, filePath, currentProject, resolvedNodePath])
 
-  const openAttachedFile = useCallback(async (file: StoredFile) => {
-    const api = window.electronAPI
-    if (!api?.openPath || !file.path) return
-    const error = await api.openPath(file.path)
-    if (error) toast.error(`Couldn't open ${file.originalName || file.name}: ${error}`)
-  }, [])
-
-  const showAttachedFileInFolder = useCallback(async (file: StoredFile) => {
-    const api = window.electronAPI
-    if (!api?.showItemInFolder || !file.path) return
-    await api.showItemInFolder(file.path)
-  }, [])
-
-  // Handle clicks on links inside preview HTML
-  const handlePreviewClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    let el = e.target as HTMLElement | null
-    while (el && el.tagName !== 'A') {
-      el = el.parentElement
-    }
-    if (!el || el.tagName !== 'A') return
-    const anchor = el as HTMLAnchorElement
-    const rawHref = anchor.getAttribute('href') || ''
-    if (!rawHref) return
-    // External or hash/mailto links: allow default
-    const lower = rawHref.toLowerCase()
-    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('mailto:')) {
-      return
-    }
-    // For pure anchor (#section) in preview, let browser handle default scrolling
-    if (rawHref.startsWith('#')) return
-    e.preventDefault()
-    if (!resolvedNodePath) return
-    const { path: projectRel, anchor: anchorName } = resolveRelativePath(resolvedNodePath, rawHref)
+  // A link in the preview was clicked
+  const handlePreviewNavigate = useCallback((projectRel: string, anchorName: string | null) => {
     pendingAnchorRef.current = anchorName
     requestNavigateTo(projectRel)
-  }, [resolvedNodePath, resolveRelativePath, requestNavigateTo])
+  }, [requestNavigateTo])
 
   // Persisted preference: hide YAML frontmatter in editor and preview
   interface EditorPrefsState { hideMetadata: boolean; setHideMetadata: (v: boolean) => void }
@@ -687,7 +552,6 @@ function EditorView() {
     if (value !== undefined) {
       setContent(value)
       setIsModified(true)
-      if (isPreview) setPreviewHtml('')
       if (!isElectron() && currentFile) {
         updateFileContent(currentFile.id, value)
       }
@@ -964,93 +828,18 @@ function EditorView() {
     return () => clearTimeout(id)
   }, [content, isPreview])
 
-  // Which page's folded tables (#187) apply, and which page the preview HTML on screen is for
+  // Which page's folded tables (#187) and chosen tabs (#188) the preview remembers
   const tablesPageKey = resolvedNodePath ? `${currentProject?.id || currentProjectPath || ''}::${resolvedNodePath}` : null
-  const previewHtmlForRef = useRef<string | null>(null)
-
-  // Fetch preview when in preview mode
-  useEffect(() => {
-    const fetchPreview = async () => {
-      if (!isPreview) return
-      const filename = localFileName || currentFile?.name || ''
-      if (!filename.endsWith('.md')) return
-             try {
-         // Always send the details block: the server fills in $field$ from it and leaves it out of the page (#177)
-         const source = content || ''
-         // Compute project-relative file path for resource resolution
-         let projectRel: string | undefined
-         if (isElectron() && localFilePath && currentProjectPath) {
-           const normProject = currentProjectPath.replace(/\\/g,'/').replace(/\/$/, '')
-           const normFile = localFilePath.replace(/\\/g,'/')
-           projectRel = normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : undefined
-         } else if (!isElectron() && currentFile) {
-           projectRel = (currentFile as any).path || currentFile.id
-         }
-         const html = await editorApi.previewMarkdown(source, currentProjectPath || undefined, projectRel, currentProject?.id)
-         previewHtmlForRef.current = tablesPageKey
-         setPreviewHtml(html)
-       } catch (e) {
-         console.error('preview failed', e)
-       }
+  // Project-relative path of the open page, so the preview resolves images and links
+  const previewProjectRel = useMemo(() => {
+    if (isElectron() && localFilePath && currentProjectPath) {
+      const normProject = currentProjectPath.replace(/\\/g,'/').replace(/\/$/, '')
+      const normFile = localFilePath.replace(/\\/g,'/')
+      return normFile.startsWith(normProject + '/') ? normFile.substring(normProject.length + 1) : undefined
     }
-    const id = setTimeout(fetchPreview, 400)
-    return () => clearTimeout(id)
-  }, [isPreview, content, localFileName, currentFile, tablesPageKey])
-
-  // Foldable preview tables (#187): close the ones this page had folded, and remember changes.
-  // A layout effect, so tables are folded in the same task the new HTML lands in: the browser
-  // then merges that change with the `toggle` it queues for each new open table, instead of
-  // reporting "opened" afterwards and wiping the saved state.
-  useLayoutEffect(() => {
-    const root = previewRef.current
-    // Until the new page's preview arrives, the old page's HTML is still showing: leave it alone
-    if (!isPreview || !root || !tablesPageKey || previewHtmlForRef.current !== tablesPageKey) return
-    const tables = () => Array.from(root.querySelectorAll<HTMLDetailsElement>('details.vw-table'))
-    const folded = new Set(useCollapsedTables.getState().collapsed[tablesPageKey] || [])
-    tables().forEach((d, i) => { if (folded.has(i)) d.open = false })
-    // Update only the table that changed
-    const onToggle = (e: Event) => {
-      const d = e.target
-      if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('vw-table')) return
-      const i = tables().indexOf(d)
-      if (i < 0) return
-      const { collapsed, setCollapsed } = useCollapsedTables.getState()
-      const next = new Set(collapsed[tablesPageKey] || [])
-      if (d.open) next.delete(i)
-      else next.add(i)
-      setCollapsed(tablesPageKey, Array.from(next).sort((a, b) => a - b))
-    }
-    // `toggle` doesn't bubble, so listen in the capture phase
-    root.addEventListener('toggle', onToggle, true)
-    return () => root.removeEventListener('toggle', onToggle, true)
-  }, [isPreview, previewHtml, tablesPageKey])
-
-  // Tabbed tables (#188): the preview is rebuilt on every edit, which would jump each tab block
-  // back to its first tab, so reopen the tab this page last showed and remember new choices.
-  useLayoutEffect(() => {
-    const root = previewRef.current
-    if (!isPreview || !root || !tablesPageKey || previewHtmlForRef.current !== tablesPageKey) return
-    const blocks = () => Array.from(root.querySelectorAll<HTMLElement>('div.vw-tabs'))
-    const radios = (block: HTMLElement) =>
-      Array.from(block.children).filter((c): c is HTMLInputElement => c instanceof HTMLInputElement && c.classList.contains('vw-tab-radio'))
-    const saved = useSelectedTabs.getState().selected[tablesPageKey] || {}
-    blocks().forEach((block, b) => {
-      const tab = radios(block)[saved[b] ?? 0]
-      if (tab) tab.checked = true
-    })
-    const onChange = (e: Event) => {
-      const input = e.target
-      if (!(input instanceof HTMLInputElement) || !input.classList.contains('vw-tab-radio') || !input.checked) return
-      const block = input.parentElement
-      if (!block) return
-      const b = blocks().indexOf(block)
-      const t = radios(block).indexOf(input)
-      if (b < 0 || t < 0) return
-      useSelectedTabs.getState().setSelected(tablesPageKey, b, t)
-    }
-    root.addEventListener('change', onChange)
-    return () => root.removeEventListener('change', onChange)
-  }, [isPreview, previewHtml, tablesPageKey])
+    if (!isElectron() && currentFile) return (currentFile as any).path || currentFile.id
+    return undefined
+  }, [localFilePath, currentProjectPath, currentFile])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -1121,29 +910,6 @@ function EditorView() {
         </div>
       </div>
     )
-  }
-
-  const copyNodeIdTag = async (id: string) => {
-    const core = String(id || '').replace(/^node-/, '')
-    const tag = `node-${core}`
-    try {
-      if ((navigator as any)?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(tag)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = tag
-        ta.style.position = 'fixed'
-        ta.style.opacity = '0'
-        document.body.appendChild(ta)
-        ta.focus()
-        ta.select()
-        try { document.execCommand('copy') } catch {}
-        document.body.removeChild(ta)
-      }
-      toast.success('Copied node ID tag')
-    } catch {
-      toast.error('Copy failed')
-    }
   }
 
   const displayFileName = isElectron() ? localFileName : currentFile?.name
@@ -1277,7 +1043,7 @@ function EditorView() {
             <button
               onClick={() => {
                 const current = resolvedNodePathRef.current
-                if (current) navigate(`/tasks/${encodeURIComponent(current)}`)
+                if (current) navigate(useTabStore.getState().openViewTab('tasks', `/tasks/${encodeURIComponent(current)}`, 'Tasks', { override: true }))
               }}
               className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
               title={isNode ? 'See Task' : NOT_A_NODE_TITLE}
@@ -1505,12 +1271,17 @@ function EditorView() {
           )}
           <div className="flex-1 min-h-0">
           {isPreview ? (
-            <div
-              ref={previewRef}
-              className="h-full w-full overflow-auto bg-background p-4"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-              onClick={handlePreviewClick}
-            />
+            isMarkdownPage ? (
+              <MarkdownPreview
+                source={content}
+                projectRel={previewProjectRel}
+                basePath={resolvedNodePath}
+                pageKey={tablesPageKey}
+                projectPath={currentProjectPath || undefined}
+                projectId={currentProject?.id}
+                onNavigate={handlePreviewNavigate}
+              />
+            ) : <div className="h-full w-full bg-background" />
           ) : (
             <Editor
             value={hideMetadata ? ((content || '').replace(FRONTMATTER_RE, '')) : content}
@@ -1814,128 +1585,30 @@ function EditorView() {
         </Panel>
       </PanelGroup>
       {/* Linked nodes list */}
-      <div className="border-t border-border px-4 py-2 bg-muted/40">
-        <button
-          className="flex items-center gap-1 text-xs hover:underline"
-          onClick={() => setLinksExpanded(v => { const next = !v; try { localStorage.setItem(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, String(next)) } catch {}; return next })}
-        >
-          {linksExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          Links ({linkedNodes.length})
-        </button>
-        {linksExpanded && linkedNodes.length > 0 && (
-          <ul className="mt-2 space-y-2">
-            {linkedNodes.map((ln) => (
-              <li key={ln.path} className="flex items-center justify-between border border-border rounded px-2 py-1 bg-background">
-                <div className="flex-1 flex items-center gap-2 min-w-0">
-                  <button
-                    className="text-xs text-primary hover:underline inline-flex items-center gap-1 min-w-0 truncate"
-                    onClick={() => openEditorForPath(ln.path)}
-                    title={ln.path}
-                  >
-                    <LinkIcon className="w-3 h-3" />
-                    {ln.title}
-                  </button>
-                  {ln.id && (
-                    <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-muted-foreground whitespace-nowrap"
-                      onClick={() => copyNodeIdTag(ln.id)}
-                      title={`Copy node ID tag (${String(ln.id).replace(/^node-/, '')})`}
-                    >
-                      {String(ln.id).replace(/^node-/, '')}
-                    </button>
-                  )}
-                </div>
-                <div className="ml-2 flex items-center gap-1">
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent"
-                    onClick={() => navigate(`/tasks/${encodeURIComponent(ln.path)}`)}
-                    title="Open Task"
-                  >Open Task</button>
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent"
-                    onClick={() => navigate(`/graph?focus=${encodeURIComponent(ln.path)}`)}
-                    title="Open Graph"
-                  >Open Graph</button>
-                  <button
-                    className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-destructive disabled:opacity-50 disabled:cursor-not-allowed"
-                    onClick={() => { setRemoveLinkTarget(ln.path); setRemoveLinkOpen(true) }}
-                    title={metadataActionTitle('Remove Link')}
-                    disabled={metadataActionDisabled}
-                  >Remove</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-        {linksExpanded && linkedNodes.length === 0 && (
-          <div className="text-xs text-muted-foreground mt-2">{isNode ? 'No links' : NOT_A_NODE_TITLE}</div>
-        )}
-      </div>
+      <LinksPane
+        links={linkedNodes}
+        isNode={isNode}
+        expanded={linksExpanded}
+        onToggle={() => setLinksExpanded(v => !v)}
+        onOpenNode={openEditorForPath}
+        onRemove={(path) => { setRemoveLinkTarget(path); setRemoveLinkOpen(true) }}
+        removeDisabled={metadataActionDisabled}
+        removeTitle={metadataActionTitle('Remove Link')}
+      />
       {/* Attached files list (#87): visible even when metadata is hidden */}
-      <div className="border-t border-border px-4 py-2 bg-muted/40">
-        <button
-          className="flex items-center gap-1 text-xs hover:underline"
-          onClick={() => setAttachmentsExpanded(v => { const next = !v; try { localStorage.setItem(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, String(next)) } catch { /* localStorage unavailable */ }; return next })}
-        >
-          {attachmentsExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          Attachments ({attachedFiles.length})
-        </button>
-        {attachmentsExpanded && attachedFiles.length > 0 && (
-          <ul className="mt-2 space-y-2">
-            {attachedFiles.map((file) => {
-              const label = file.originalName || file.name
-              const details = [FileStorage.formatFileSize(file.size), FileStorage.formatUploadDate(file.uploadedAt)].filter(Boolean).join(' • ')
-              // Disk actions exist only in the desktop app, so the web version doesn't show them (#137)
-              const onDisk = isElectron()
-              const diskTitle = (title: string) => (!file.path ? 'File cannot be found (old format)' : title)
-              const diskDisabled = !file.path
-              return (
-                <li key={file.id || file.path} className="flex items-center justify-between border border-border rounded px-2 py-1 bg-background">
-                  <div className="flex-1 flex items-center gap-2 min-w-0" title={file.path || undefined}>
-                    <Paperclip className="w-3 h-3 shrink-0 text-muted-foreground" />
-                    <span className="text-xs truncate">{label}</span>
-                    {details && <span className="text-[10px] text-muted-foreground whitespace-nowrap">{details}</span>}
-                  </div>
-                  <div className="ml-2 flex items-center gap-1">
-                    {onDisk && <>
-                    <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
-                      onClick={() => openAttachedFile(file)}
-                      title={diskTitle('Open File')}
-                      disabled={diskDisabled}
-                    >Open File</button>
-                    <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
-                      onClick={() => showAttachedFileInFolder(file)}
-                      title={diskTitle('Show in Folder')}
-                      disabled={diskDisabled}
-                    >Show in Folder</button>
-                    </>}
-                    <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
-                      onClick={() => setUnattachTarget(file)}
-                      title={metadataActionTitle('Unattach (keeps the file)')}
-                      disabled={metadataActionDisabled}
-                    >Unattach</button>
-                    {onDisk && <button
-                      className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-destructive disabled:opacity-50 disabled:cursor-not-allowed"
-                      onClick={() => {
-                        const others = findNodesReferencingFile(file.path, useNodeStore.getState().nodes.values(), resolvedNodePath || undefined)
-                        setDeleteFileTarget({ file, others })
-                      }}
-                      title={isModified || !isNode ? metadataActionTitle('') : diskTitle('Delete File from disk')}
-                      disabled={metadataActionDisabled || diskDisabled}
-                    >Delete File</button>}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {attachmentsExpanded && attachedFiles.length === 0 && (
-          <div className="text-xs text-muted-foreground mt-2">{isNode ? 'No attached files' : NOT_A_NODE_TITLE}</div>
-        )}
-      </div>
+      <AttachmentsPane
+        files={attachedFiles}
+        isNode={isNode}
+        expanded={attachmentsExpanded}
+        onToggle={() => setAttachmentsExpanded(v => !v)}
+        onUnattach={(file) => setUnattachTarget(file)}
+        onDelete={(file) => {
+          const others = findNodesReferencingFile(file.path, useNodeStore.getState().nodes.values(), resolvedNodePath || undefined)
+          setDeleteFileTarget({ file, others })
+        }}
+        actionDisabled={metadataActionDisabled}
+        actionTitle={metadataActionTitle}
+      />
       {createLinkOpen && isNode && resolvedNodePath && (
         <SharedCreateLinkModal
           currentNodePath={resolvedNodePath}

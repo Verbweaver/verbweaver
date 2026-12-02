@@ -1,6 +1,7 @@
 // "Details" bar above the Editor text: add, rename, edit and remove a page's own
 // details without typing YAML (#177). It only reads and rewrites the Editor's text,
 // so the bar and the text can't get out of step, and saving works as usual.
+// With `readOnly` (the Viewer, #189) it only shows the details.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
 import { STORAGE_KEYS } from '@verbweaver/shared'
@@ -26,9 +27,14 @@ const toValue = (key: string, input: string) => (TEXT_ONLY.has(key) ? input : pa
 
 interface Props {
   content: string
-  onChange: (next: string) => void
+  /** Not needed when readOnly */
+  onChange?: (next: string) => void
   /** Details of every page, for name suggestions */
-  otherPages: Iterable<Record<string, unknown> | undefined>
+  otherPages?: Iterable<Record<string, unknown> | undefined>
+  /** Show the details without any way to change them */
+  readOnly?: boolean
+  /** Where the open/closed state is remembered */
+  storageKey?: string
 }
 
 const inputCls = 'text-xs px-1.5 py-0.5 rounded border border-border bg-background min-w-0'
@@ -134,13 +140,15 @@ function ListInput({ name, items, onItems }: {
   )
 }
 
-export default function PageDetailsPanel({ content, onChange, otherPages }: Props) {
+export default function PageDetailsPanel({
+  content, onChange, otherPages = [], readOnly = false, storageKey = STORAGE_KEYS.EDITOR_DETAILS_EXPANDED,
+}: Props) {
   const [expanded, setExpanded] = useState<boolean>(() => {
-    try { return localStorage.getItem(STORAGE_KEYS.EDITOR_DETAILS_EXPANDED) === 'true' } catch { return false }
+    try { return localStorage.getItem(storageKey) === 'true' } catch { return false }
   })
   const toggle = () => setExpanded(v => {
     const next = !v
-    try { localStorage.setItem(STORAGE_KEYS.EDITOR_DETAILS_EXPANDED, String(next)) } catch { /* unavailable */ }
+    try { localStorage.setItem(storageKey, String(next)) } catch { /* unavailable */ }
     return next
   })
 
@@ -151,7 +159,7 @@ export default function PageDetailsPanel({ content, onChange, otherPages }: Prop
   const apply = (change: (text: string) => string) => {
     const next = change(latest.current)
     latest.current = next
-    onChange(next)
+    onChange?.(next)
   }
 
   const { data, invalid } = useMemo(() => readPageDetails(content), [content])
@@ -194,7 +202,35 @@ export default function PageDetailsPanel({ content, onChange, otherPages }: Prop
       {expanded && (
         <div className="mt-1 mb-1 space-y-1">
           {invalid ? (
-            <p className="text-xs text-destructive">The details block at the top of this page has a mistake. Fix it in the text to edit details here.</p>
+            <p className="text-xs text-destructive">
+              {readOnly
+                ? 'The details block at the top of this page has a mistake, so the details can\'t be shown.'
+                : 'The details block at the top of this page has a mistake. Fix it in the text to edit details here.'}
+            </p>
+          ) : readOnly ? (
+            <>
+              {keys.length === 0 && <p className="text-xs text-muted-foreground">No details.</p>}
+              {keys.map((key) => {
+                const raw = data[key]
+                const shown = formatDetailValue(raw)
+                return (
+                  <div key={key} className="flex items-start gap-2" data-testid={`detail-row-${key}`}>
+                    <span className="text-xs font-medium w-40 shrink-0 py-0.5 break-words">{key}</span>
+                    {isSimpleList(raw) ? (
+                      <span className="flex-1 flex flex-wrap gap-1 min-w-0">
+                        {raw.map((item, i) => (
+                          <span key={`${i}-${String(item)}`} className="text-xs px-1.5 py-0.5 rounded bg-accent">{String(item)}</span>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="text-xs flex-1 py-0.5 break-words" data-testid={`detail-text-${key}`}>
+                        {shown === null ? <span className="text-muted-foreground">Grouped details — see them in the Editor</span> : shown}
+                      </span>
+                    )}
+                  </div>
+                )
+              })}
+            </>
           ) : (
             <>
               {keys.length === 0 && (

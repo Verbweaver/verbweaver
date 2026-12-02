@@ -19,14 +19,28 @@ import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
 type FileNode = TreeNode
 
-// Check if we're in Electron
+interface EditorSidebarProps {
+  /** Hide everything that changes files (move, rename, upload, create): the Viewer (#189) */
+  readOnly?: boolean
+  /** Called instead of opening the file in an Editor tab. Gets the project-relative path. */
+  onOpenFile?: (path: string, name: string) => void
+  /** Project-relative path of the open file, to highlight it */
+  activePath?: string | null
+  /** Folders to start with open (e.g. the Viewer tab's saved ones) */
+  initialExpandedDirs?: string[]
+  /** Called when folders are opened or closed */
+  onExpandedDirsChange?: (dirs: string[]) => void
+}
 
-function EditorSidebar() {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
   const fileTreeRef = useRef<FileNode[]>([])
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(initialExpandedDirs ?? []))
+  const onExpandedDirsChangeRef = useRef(onExpandedDirsChange)
+  useEffect(() => { onExpandedDirsChangeRef.current = onExpandedDirsChange })
+  useEffect(() => { onExpandedDirsChangeRef.current?.(Array.from(expandedDirs)) }, [expandedDirs])
   const [isLoading, setIsLoading] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showTemplateDialog, setShowTemplateDialog] = useState(false)
@@ -79,7 +93,7 @@ function EditorSidebar() {
     
     if (opts?.background !== true) setIsLoading(true)
     try {
-      if (isElectron() && currentProjectPath && window.electronAPI && !findOpen) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // For Electron, read the actual project structure
         const rootItems = await window.electronAPI.readDirectory(currentProjectPath)
         
@@ -112,9 +126,10 @@ function EditorSidebar() {
           })
         
         // Read the open folders before showing the new tree, so a refresh (e.g. the live refresh
-        // after every save) doesn't empty them and fill them back in one by one (#182)
+        // after every save) doesn't empty them and fill them back in one by one (#182). While Find
+        // is open, read every folder, so the folders holding matches can be opened.
         const fillOpenFolders = async (nodes: FileNode[]): Promise<FileNode[]> => Promise.all(nodes.map(async (n) => {
-          if (n.type !== 'directory' || !expandedDirs.has(n.path)) return n
+          if (n.type !== 'directory' || (!findOpen && !expandedDirs.has(n.path))) return n
           try {
             return { ...n, children: await fillOpenFolders(await readChildren(n.path)), loaded: true }
           } catch (error) {
@@ -137,14 +152,11 @@ function EditorSidebar() {
     }
   }
 
-  // When enabling find, ensure we load the full tree via API for comprehensive filtering
+  // Opening Find reads every folder on desktop (the web tree is always complete), so matches in
+  // any folder can be shown. The same project files are listed either way.
   useEffect(() => {
-    if (findOpen && currentProject) {
-      // Ensure we have a full tree available (web/API already loads full tree)
-      if (isElectron()) {
-        loadFileTree()
-      }
-    }
+    if (findOpen && currentProject && isElectron()) loadFileTree({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findOpen, currentProject])
 
   // Debounced search in backend (web) or simple read in Electron using backend as well for consistency
@@ -332,6 +344,7 @@ function EditorSidebar() {
   const handleFileClick = async (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
+      if (onOpenFile) { onOpenFile(node.path, node.name); return }
       // Create or switch to editor tab (paths become absolute on desktop)
       navigate(openFileInTab(node.path, node.name))
     } else {
@@ -584,7 +597,9 @@ Add any additional notes or references here.
 
   const renderNode = (node: FileNode, depth: number = 0) => {
     const isExpanded = expandedDirs.has(node.path)
-    const isSelected = selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
+    const isSelected = (activePath !== undefined && node.type === 'file')
+      ? activePath === node.path
+      : selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
     const isDragOver = dragOverNode === node.path
     const Icon = node.type === 'directory' ? Folder : FileText
     const ChevronIcon = isExpanded ? ChevronDown : ChevronRight
@@ -601,19 +616,21 @@ Add any additional notes or references here.
     return (
       <div key={node.id}>
         <div
-          draggable
-          onDragStart={(e) => handleDragStart(e, node)}
-          onDragOver={(e) => handleDragOver(e, node)}
-          onDragLeave={handleDragLeave}
-          onDrop={(e) => handleDrop(e, node)}
+          draggable={!readOnly}
+          onDragStart={readOnly ? undefined : (e) => handleDragStart(e, node)}
+          onDragOver={readOnly ? undefined : (e) => handleDragOver(e, node)}
+          onDragLeave={readOnly ? undefined : handleDragLeave}
+          onDrop={readOnly ? undefined : (e) => handleDrop(e, node)}
           className={clsx(
             'flex items-center group',
             isDragOver && 'bg-accent/30'
           )}
         >
+          {readOnly ? <div className="w-5 shrink-0" /> : (
           <div className="opacity-0 group-hover:opacity-100 transition-opacity p-1 cursor-move">
             <GripVertical className="w-3 h-3 text-muted-foreground" />
           </div>
+          )}
           <button
             onClick={() => handleFileClick(node)}
             className={clsx(
@@ -695,6 +712,7 @@ Add any additional notes or references here.
           >
             <RefreshCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
+          {!readOnly && <>
           <button
             onClick={() => {
               // Prefer explicitly selected node (file or folder). Fallback to selectedFolder.
@@ -758,6 +776,7 @@ Add any additional notes or references here.
           >
             <Plus className="w-4 h-4" />
           </button>
+          </>}
         </div>
       </div>
 
