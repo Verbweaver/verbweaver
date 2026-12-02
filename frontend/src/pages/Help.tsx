@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTabStore } from '../store/tabStore';
-import { FileText } from 'lucide-react';
+import { FileText, ChevronRight } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
@@ -69,7 +69,8 @@ function rehypeUniqueHeadingIds() {
   };
 }
 
-type DocSection = { id: string; title: string };
+// A ## section of the open page, with its ### sub-sections (#191)
+type DocSection = { id: string; title: string; children: DocSection[] };
 
 // Docs reference screenshots as `images/<name>`; returns <name>, or null for any other src
 const docImageName = (src?: string): string | null => {
@@ -307,22 +308,107 @@ export default function Help() {
     };
   }, [requestedSection, isLoading, docContent, selectedDocPath, loadedDocPath]);
 
-  // Sections of the open page (its ## headings), listed under it in the sidebar (#137).
-  // Read from the rendered page so they match the heading ids exactly.
+  // Sections of the open page (its ## headings, each with its ### sub-headings), listed under it
+  // in the sidebar (#137, #191). Read from the rendered page so they match the heading ids exactly,
+  // and so headings inside code blocks are left out.
   const [sections, setSections] = useState<DocSection[]>([]);
   useEffect(() => {
     if (isLoading || !docContent || loadedDocPath !== selectedDocPath) { setSections([]); return; }
-    const found = Array.from(document.querySelectorAll<HTMLHeadingElement>('#help-doc-container .prose h2'))
-      .filter((h) => h.id)
-      .map((h) => ({ id: h.id, title: h.textContent?.trim() || h.id }));
+    const found: DocSection[] = [];
+    document.querySelectorAll<HTMLHeadingElement>('#help-doc-container .prose h2, #help-doc-container .prose h3')
+      .forEach((h) => {
+        if (!h.id) return;
+        const entry = { id: h.id, title: h.textContent?.trim() || h.id, children: [] };
+        if (h.tagName === 'H2') found.push(entry);
+        else found[found.length - 1]?.children.push(entry); // a ### before the first ## isn't listed
+      });
     setSections(found.length >= 2 ? found : []);
   }, [isLoading, docContent, loadedDocPath, selectedDocPath]);
 
+  // Which sections show their sub-sections. All start closed; the one holding the requested
+  // section opens so you can see where you are.
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  useEffect(() => { setExpanded(new Set()); }, [selectedDocPath]);
+  useEffect(() => {
+    if (!requestedSection) return;
+    const parent = sections.find((s) => s.id === requestedSection || s.children.some((c) => c.id === requestedSection));
+    if (parent && parent.children.length > 0) {
+      setExpanded((prev) => (prev.has(parent.id) ? prev : new Set(prev).add(parent.id)));
+    }
+  }, [sections, requestedSection]);
+  const toggleSection = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  };
+
   const openSection = (docPath: string, id: string) => {
+    if (sections.some((s) => s.id === id && s.children.length > 0)) {
+      setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+    }
     // Clicking the section already in the URL doesn't change it, so scroll directly
     if (requestedSection === id) scrollToSection(id);
     else openDoc(docPath, id);
   };
+
+  // The section you're reading: the last listed heading at or above the top of the page view.
+  // At the very bottom, short last sections can't reach the top, so the one you asked for wins
+  // if it's on screen, else the last heading.
+  const [scrolledSection, setScrolledSection] = useState<string | null>(null);
+  useEffect(() => {
+    const container = document.getElementById('help-doc-container');
+    const ids = sections.flatMap((s) => [s.id, ...s.children.map((c) => c.id)]);
+    if (!container || ids.length === 0) { setScrolledSection(null); return; }
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const view = container.getBoundingClientRect();
+      const headings = ids
+        .map((id) => document.getElementById(id))
+        .filter((h): h is HTMLElement => h !== null);
+      let current: string | null = null;
+      for (const h of headings) {
+        if (h.getBoundingClientRect().top <= view.top + 24) current = h.id;
+        else break;
+      }
+      if (container.scrollTop > 0 && container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
+        const asked = requestedSection ? document.getElementById(requestedSection) : null;
+        const askedTop = asked?.getBoundingClientRect().top;
+        current = asked && askedTop !== undefined && askedTop >= view.top - 24 && askedTop < view.bottom && ids.includes(asked.id)
+          ? asked.id
+          : headings[headings.length - 1]?.id ?? current;
+      }
+      setScrolledSection(current);
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(update); };
+    update();
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      container.removeEventListener('scroll', onScroll);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [sections, requestedSection]);
+  // A sub-section hidden in a closed section lights up its section instead
+  const highlightedSection = (() => {
+    if (!scrolledSection) return null;
+    const parent = sections.find((s) => s.children.some((c) => c.id === scrolledSection));
+    return parent && !expanded.has(parent.id) ? parent.id : scrolledSection;
+  })();
+
+  const sectionButton = (docPath: string, section: DocSection) => (
+    <button
+      onClick={() => openSection(docPath, section.id)}
+      aria-current={highlightedSection === section.id ? 'location' : undefined}
+      className={`block flex-1 min-w-0 w-full text-left text-xs py-1 px-2 rounded hover:bg-accent truncate ${
+        highlightedSection === section.id ? 'text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
+      }`}
+      title={section.title}
+    >
+      {section.title}
+    </button>
+  );
 
   // Basic Ctrl+F handling within this view (client-side search in rendered text)
   useEffect(() => {
@@ -488,18 +574,37 @@ export default function Help() {
             </button>
             {selectedDocPath === doc.path && sections.length > 0 && (
               <nav aria-label={`Sections of ${doc.title || doc.name}`} className="ml-6 border-l border-border pl-2 space-y-0.5">
-                {sections.map((section) => (
-                  <button
-                    key={section.id}
-                    onClick={() => openSection(doc.path, section.id)}
-                    className={`block w-full text-left text-xs py-1 px-2 rounded hover:bg-accent truncate ${
-                      requestedSection === section.id ? 'text-primary font-medium' : 'text-muted-foreground hover:text-foreground'
-                    }`}
-                    title={section.title}
-                  >
-                    {section.title}
-                  </button>
-                ))}
+                {sections.map((section) => {
+                  const hasChildren = section.children.length > 0;
+                  const isOpen = hasChildren && expanded.has(section.id);
+                  return (
+                    <div key={section.id}>
+                      <div className="flex items-center">
+                        {hasChildren ? (
+                          <button
+                            onClick={() => toggleSection(section.id)}
+                            aria-expanded={isOpen}
+                            aria-label={`${isOpen ? 'Hide' : 'Show'} sub-sections of ${section.title}`}
+                            title={`${isOpen ? 'Hide' : 'Show'} sub-sections`}
+                            className="w-4 h-5 flex-shrink-0 flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent"
+                          >
+                            <ChevronRight className={`w-3 h-3 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+                          </button>
+                        ) : (
+                          <span className="w-4 flex-shrink-0" aria-hidden="true" />
+                        )}
+                        {sectionButton(doc.path, section)}
+                      </div>
+                      {isOpen && (
+                        <div role="group" aria-label={`Sub-sections of ${section.title}`} className="ml-4 border-l border-border pl-2 space-y-0.5">
+                          {section.children.map((child) => (
+                            <React.Fragment key={child.id}>{sectionButton(doc.path, child)}</React.Fragment>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </nav>
             )}
             </React.Fragment>
