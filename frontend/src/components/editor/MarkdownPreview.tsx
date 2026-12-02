@@ -67,11 +67,13 @@ interface Props {
   onNavigate: (projectRelativePath: string, anchor: string | null) => void
   /** Scroll to this heading id once the HTML is in */
   scrollToAnchor?: string | null
+  /** Called each time this page's HTML is on screen (e.g. for the Viewer's Contents list) */
+  onRendered?: (root: HTMLElement) => void
   className?: string
 }
 
 export default function MarkdownPreview({
-  source, projectRel, basePath, pageKey, projectPath, projectId, onNavigate, scrollToAnchor, className,
+  source, projectRel, basePath, pageKey, projectPath, projectId, onNavigate, scrollToAnchor, onRendered, className,
 }: Props) {
   const [previewHtml, setPreviewHtml] = useState<string>('')
   const previewRef = useRef<HTMLDivElement>(null)
@@ -148,6 +150,12 @@ export default function MarkdownPreview({
     }
     root.addEventListener('change', onChange)
     return () => root.removeEventListener('change', onChange)
+  }, [previewHtml, pageKey])
+
+  useLayoutEffect(() => {
+    const root = previewRef.current
+    if (root && onRendered && previewHtmlForRef.current === pageKey) onRendered(root)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewHtml, pageKey])
 
   // Scroll to a requested heading once this page's HTML is showing

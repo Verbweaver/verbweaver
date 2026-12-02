@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { BookOpen, FileText, HelpCircle, ListTodo, Pencil } from 'lucide-react'
+import clsx from 'clsx'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import { HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
 import { editorApi } from '../api/editorApi'
@@ -20,6 +21,7 @@ import PageDetailsPanel from '../components/editor/PageDetailsPanel'
 import LinksPane from '../components/editor/LinksPane'
 import AttachmentsPane from '../components/editor/AttachmentsPane'
 import FilePreview from '../components/viewer/FilePreview'
+import PageContents from '../components/viewer/PageContents'
 import { isEditableText } from '../utils/fileKind'
 
 /** Read a project file's text (project-relative path) */
@@ -61,6 +63,18 @@ export default function Viewer() {
   const attachedFiles = useMemo(() => getNodeFiles(currentNode), [currentNode])
   const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.VIEWER_LINKS_EXPANDED, linkedNodes.length)
   const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.VIEWER_ATTACHMENTS_EXPANDED, attachedFiles.length)
+
+  // The left pane shows the file list or the open page's headings (remembered)
+  const [leftPane, setLeftPaneState] = useState<'files' | 'contents'>(() => {
+    try { return localStorage.getItem(STORAGE_KEYS.VIEWER_LEFT_PANE) === 'contents' ? 'contents' : 'files' } catch { return 'files' }
+  })
+  const setLeftPane = (pane: 'files' | 'contents') => {
+    setLeftPaneState(pane)
+    try { localStorage.setItem(STORAGE_KEYS.VIEWER_LEFT_PANE, pane) } catch { /* storage unavailable */ }
+  }
+  // The page preview on screen, for the Contents list; `version` counts its HTML updates
+  const [rendered, setRendered] = useState<{ root: HTMLElement; version: number } | null>(null)
+  const onRendered = useCallback((root: HTMLElement) => setRendered(prev => ({ root, version: (prev?.version ?? 0) + 1 })), [])
 
   const openInViewer = useCallback((path: string, at: string | null = null) => {
     setAnchor(at)
@@ -198,7 +212,10 @@ export default function Viewer() {
   }
   // Tasks lists tracked pages only, not uploads' details (TasksView skips uploads/nodes/)
   const isTask = !!currentNode?.hasTask && currentNode.isMarkdown && !filePath?.startsWith('uploads/nodes/')
-  const openInTasks = () => { if (filePath) navigate(`/tasks/${encodeURIComponent(filePath)}`) }
+  // In the Tasks tab (opened if needed), so the Viewer tab keeps its page
+  const openInTasks = () => {
+    if (filePath) navigate(useTabStore.getState().openViewTab('tasks', `/tasks/${encodeURIComponent(filePath)}`, 'Tasks', { override: true }))
+  }
 
   if (!currentProject) {
     return (
@@ -218,7 +235,33 @@ export default function Viewer() {
     <div className="h-full flex flex-col" data-testid="viewer">
       <PanelGroup direction="horizontal" className="flex-1 min-h-0">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
-          <EditorSidebar readOnly onOpenFile={(path) => openInViewer(path)} activePath={filePath} />
+          <div className="h-full flex flex-col bg-muted/30 border-r border-border">
+            <div role="tablist" aria-label="Left pane" className="flex border-b border-border text-xs">
+              {(['files', 'contents'] as const).map(pane => (
+                <button
+                  key={pane}
+                  role="tab"
+                  aria-selected={leftPane === pane}
+                  onClick={() => setLeftPane(pane)}
+                  className={clsx('flex-1 px-2 py-1.5 border-b-2', leftPane === pane
+                    ? 'border-primary text-foreground font-medium'
+                    : 'border-transparent text-muted-foreground hover:text-foreground hover:bg-accent')}
+                  data-testid={`viewer-pane-${pane}`}
+                >
+                  {pane === 'files' ? 'Files' : 'Contents'}
+                </button>
+              ))}
+            </div>
+            {/* The file list stays mounted, so its open folders and Find are kept while hidden */}
+            <div className={clsx('flex-1 min-h-0', leftPane !== 'files' && 'hidden')}>
+              <EditorSidebar readOnly onOpenFile={(path) => openInViewer(path)} activePath={filePath} />
+            </div>
+            {leftPane === 'contents' && (
+              <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+                <PageContents root={isMarkdown && !loadError ? rendered?.root ?? null : null} version={rendered?.version ?? 0} isPage={isMarkdown && !loadError} />
+              </div>
+            )}
+          </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
         <Panel defaultSize={80}>
@@ -265,6 +308,7 @@ export default function Viewer() {
                     projectId={projectId}
                     onNavigate={openInViewer}
                     scrollToAnchor={anchor}
+                    onRendered={onRendered}
                   />
                 ) : (
                   <FilePreview path={filePath} />

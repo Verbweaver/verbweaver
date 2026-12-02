@@ -1,8 +1,10 @@
 // "Links" pane under a page: the nodes this page links to. Shared by the Editor and the
-// Viewer (#189); without `onRemove` it has no way to change anything.
+// Viewer (#189); without `onRemove` it has no way to change anything. Open Task and Open Graph
+// go to the Tasks or Graph tab (opening one if needed), not the tab you're in.
 import { ChevronDown, ChevronRight, Link as LinkIcon } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { copyNodeIdTag } from '../../utils/nodeIdTag'
+import { useTabStore } from '../../store/tabStore'
 
 export const NOT_A_NODE_TITLE = 'This file is not a node.'
 
@@ -57,12 +59,12 @@ export default function LinksPane({ links, isNode, expanded, onToggle, onOpenNod
               <div className="ml-2 flex items-center gap-1">
                 <button
                   className={smallBtn}
-                  onClick={() => navigate(`/tasks/${encodeURIComponent(ln.path)}`)}
+                  onClick={() => navigate(useTabStore.getState().openViewTab('tasks', `/tasks/${encodeURIComponent(ln.path)}`, 'Tasks', { override: true }))}
                   title="Open Task"
                 >Open Task</button>
                 <button
                   className={smallBtn}
-                  onClick={() => navigate(`/graph?focus=${encodeURIComponent(ln.path)}`)}
+                  onClick={() => navigate(useTabStore.getState().openViewTab('graph', `/graph?focus=${encodeURIComponent(ln.path)}`, 'Graph', { override: true }))}
                   title="Open Graph"
                 >Open Graph</button>
                 {onRemove && (

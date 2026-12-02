@@ -93,6 +93,7 @@ export const STORAGE_KEYS = {
   VIEWER_LINKS_EXPANDED: 'verbweaver_viewer_links_expanded',
   VIEWER_ATTACHMENTS_EXPANDED: 'verbweaver_viewer_attachments_expanded',
   VIEWER_DETAILS_EXPANDED: 'verbweaver_viewer_details_expanded',
+  VIEWER_LEFT_PANE: 'verbweaver_viewer_left_pane',
   PREVIEW_COLLAPSED_TABLES: 'verbweaver_preview_collapsed_tables',
   PREVIEW_SELECTED_TABS: 'verbweaver_preview_selected_tabs',
   GRAPH_HIDE_UPLOADS: 'verbweaver_graph_hide_uploads',

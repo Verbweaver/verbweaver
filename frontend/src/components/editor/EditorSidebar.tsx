@@ -86,7 +86,7 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath }: EditorSideb
     
     if (opts?.background !== true) setIsLoading(true)
     try {
-      if (isElectron() && currentProjectPath && window.electronAPI && !findOpen) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // For Electron, read the actual project structure
         const rootItems = await window.electronAPI.readDirectory(currentProjectPath)
         
@@ -119,9 +119,10 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath }: EditorSideb
           })
         
         // Read the open folders before showing the new tree, so a refresh (e.g. the live refresh
-        // after every save) doesn't empty them and fill them back in one by one (#182)
+        // after every save) doesn't empty them and fill them back in one by one (#182). While Find
+        // is open, read every folder, so the folders holding matches can be opened.
         const fillOpenFolders = async (nodes: FileNode[]): Promise<FileNode[]> => Promise.all(nodes.map(async (n) => {
-          if (n.type !== 'directory' || !expandedDirs.has(n.path)) return n
+          if (n.type !== 'directory' || (!findOpen && !expandedDirs.has(n.path))) return n
           try {
             return { ...n, children: await fillOpenFolders(await readChildren(n.path)), loaded: true }
           } catch (error) {
@@ -144,14 +145,11 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath }: EditorSideb
     }
   }
 
-  // When enabling find, ensure we load the full tree via API for comprehensive filtering
+  // Opening Find reads every folder on desktop (the web tree is always complete), so matches in
+  // any folder can be shown. The same project files are listed either way.
   useEffect(() => {
-    if (findOpen && currentProject) {
-      // Ensure we have a full tree available (web/API already loads full tree)
-      if (isElectron()) {
-        loadFileTree()
-      }
-    }
+    if (findOpen && currentProject && isElectron()) loadFileTree({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findOpen, currentProject])
 
   // Debounced search in backend (web) or simple read in Electron using backend as well for consistency

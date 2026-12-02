@@ -75,6 +75,18 @@ const test = base.extend({
       path.join(projectPath, 'nodes', 'long.md'),
       `---\nid: page-long\ntitle: Long\ntype: node\nlinks: []\n---\n\n# Long\n\n${paragraphs.join('\n\n')}\n`
     );
+    const filler = (n) => Array.from({ length: n }, (_, i) => `Line ${i + 1}.`).join('\n\n');
+    await fs.writeFile(
+      path.join(projectPath, 'nodes', 'story.md'),
+      [
+        '---', 'id: page-story', 'title: Story', 'type: node', 'links: []', '---', '',
+        '# Story', '', filler(5), '',
+        '## Setting', '', filler(10), '',
+        '### The town', '', filler(10), '',
+        '### The river', '', filler(10), '',
+        '## Characters', '', filler(40), '',
+      ].join('\n')
+    );
     await fs.writeFile(path.join(projectPath, 'uploads', 'pic.png'), PNG);
     await fs.writeFile(path.join(projectPath, 'uploads', 'doc.pdf'), PDF);
     await fs.writeFile(path.join(projectPath, 'uploads', 'notes.txt'), 'Plain notes text.\n');
@@ -96,9 +108,10 @@ const test = base.extend({
 });
 
 const openNav = (win, name) => win.getByRole('link', { name, exact: true }).first().click();
-const tab = (win, title) => win.getByRole('tab', { name: new RegExp(`^${title}`) });
+const appTabs = (win) => win.getByRole('tablist', { name: 'Open tabs' });
+const tab = (win, title) => appTabs(win).getByRole('tab', { name: new RegExp(`^${title}`) });
 const scrollTop = (win) => preview(win).evaluate((el) => el.scrollTop);
-const selectedTab = (win) => win.locator('[role="tab"][aria-selected="true"]');
+const selectedTab = (win) => appTabs(win).locator('[role="tab"][aria-selected="true"]');
 const preview = (win) => win.getByTestId('markdown-preview');
 const title = (win) => win.getByTestId('viewer-title');
 
@@ -217,6 +230,9 @@ test.describe('Viewer', () => {
     await win.getByTestId('viewer-open-tasks').click();
     await expect(win.getByRole('heading', { name: 'Alpha' }).first()).toBeVisible();
     expect(win.url()).toContain('#/tasks');
+    // Tasks opens in its own tab; the Viewer tab keeps its page
+    await expect(selectedTab(win)).toHaveText(/^Tasks/);
+    await expect(tab(win, 'Viewer - alpha.md')).toHaveAttribute('aria-selected', 'false');
     const dialog = win.locator('.fixed.inset-0.bg-black\\/50');
     await dialog.locator('.border-b button').last().click(); // close
     await expect(dialog).toHaveCount(0);
@@ -270,5 +286,61 @@ test.describe('Viewer', () => {
     await expect(selectedTab(win2)).toHaveText(/^Viewer - long\.md/);
     await expect(title(win2)).toHaveText('Long');
     await expect.poll(() => scrollTop(win2)).toBe(place2);
+  });
+
+  test('Find in Files keeps every folder, and closing it leaves the list as it was', async ({ viewer }) => {
+    const { win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    const v = win.getByTestId('viewer');
+    const folder = (name) => v.getByText(name, { exact: true }).first();
+    for (const name of ['nodes', 'templates', 'uploads']) await expect(folder(name)).toBeVisible();
+
+    // Opening Find, before typing anything, leaves every folder in the list
+    await v.getByTitle('Find in Files').click();
+    await win.waitForTimeout(1500);
+    for (const name of ['nodes', 'templates', 'uploads']) await expect(folder(name)).toBeVisible();
+    // A search narrows the list to the folders with matches, opened
+    await v.getByPlaceholder('Find in files...').fill('Beta page text');
+    await expect(v.getByText('beta.md', { exact: true }).first()).toBeVisible();
+
+    await v.getByTitle('Close Find').click();
+    for (const name of ['nodes', 'templates', 'uploads']) await expect(folder(name)).toBeVisible();
+    // The Find button toggles it too
+    await v.getByTitle('Find in Files').click();
+    await v.getByTitle('Find in Files').click();
+    for (const name of ['nodes', 'templates', 'uploads']) await expect(folder(name)).toBeVisible();
+  });
+
+  test('Contents lists the page\'s headings and goes to them', async ({ viewer }) => {
+    const { win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'story.md');
+    await expect(preview(win)).toContainText('Line 40.');
+
+    await win.getByTestId('viewer-pane-contents').click();
+    const contents = win.getByTestId('viewer-contents');
+    // The page's title heading isn't listed; its sections are, with sub-headings folded away
+    await expect(contents.getByRole('button', { name: 'Story', exact: true })).toHaveCount(0);
+    await expect(contents.getByRole('button', { name: 'Setting', exact: true })).toBeVisible();
+    await expect(contents.getByRole('button', { name: 'Characters', exact: true })).toBeVisible();
+    await expect(contents.getByRole('button', { name: 'The river', exact: true })).toHaveCount(0);
+    await contents.getByRole('button', { name: 'Show headings under Setting' }).click();
+    await contents.getByRole('button', { name: 'The river', exact: true }).click();
+    await expect.poll(() => scrollTop(win)).toBeGreaterThan(0);
+    await expect(contents.getByRole('button', { name: 'The river', exact: true })).toHaveAttribute('aria-current', 'location');
+    await contents.getByRole('button', { name: 'Characters', exact: true }).click();
+    await expect(contents.getByRole('button', { name: 'Characters', exact: true })).toHaveAttribute('aria-current', 'location');
+
+    // Contents stays chosen when you come back to the tab
+    await openNav(win, 'Dashboard');
+    await tab(win, 'Viewer').locator('span').first().click();
+    await expect(win.getByTestId('viewer-pane-contents')).toHaveAttribute('aria-selected', 'true');
+    await expect(win.getByTestId('viewer-contents').getByRole('button', { name: 'Characters', exact: true })).toBeVisible();
+
+    // Back to Files, which kept its open folder; a file that isn't a page has no contents
+    await win.getByTestId('viewer-pane-files').click();
+    await openFromTree(win, 'uploads', 'notes.txt');
+    await win.getByTestId('viewer-pane-contents').click();
+    await expect(win.getByTestId('viewer-contents-empty')).toHaveText('Only pages have contents.');
   });
 });

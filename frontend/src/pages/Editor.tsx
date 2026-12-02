@@ -1043,7 +1043,7 @@ function EditorView() {
             <button
               onClick={() => {
                 const current = resolvedNodePathRef.current
-                if (current) navigate(`/tasks/${encodeURIComponent(current)}`)
+                if (current) navigate(useTabStore.getState().openViewTab('tasks', `/tasks/${encodeURIComponent(current)}`, 'Tasks', { override: true }))
               }}
               className="p-1.5 rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
               title={isNode ? 'See Task' : NOT_A_NODE_TITLE}

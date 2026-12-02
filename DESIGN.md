@@ -79,7 +79,7 @@ Use the open-source projects "Visual Studio Code" and "Obsidian" as inspiration 
 
 ##### Viewer
 
-The Viewer lets the user read through a project without the editor. It uses the same file list as the Editor but cannot move, rename, upload or create files. Pages show as their rendered preview. Uploads show inline where possible: images, PDFs and text files. Other files show as a card with ways to open or download them. The Details, Links and Attachments panes are the Editor's, but view-only. Buttons hand the open page over to the Editor, or to Tasks when the page is a task. The Viewer never changes a file. It is also the natural home for users who may only read a project, should the web version gain project roles.
+The Viewer lets the user read through a project without the editor. It uses the same file list as the Editor but cannot move, rename, upload or create files. Pages show as their rendered preview. Uploads show inline where possible: images, PDFs and text files. Other files show as a card with ways to open or download them. The Details, Links and Attachments panes are the Editor's, but view-only. Above the file list, a switch shows the open page's headings (Contents) in its place, and choosing one goes to it. The Viewer tab is named after its file and keeps the reader's place in the page across tab switches and restarts. Buttons hand the open page over to the Editor, or to Tasks when the page is a task. The Viewer never changes a file. It is also the natural home for users who may only read a project, should the web version gain project roles.
 
 ##### Graph
 
