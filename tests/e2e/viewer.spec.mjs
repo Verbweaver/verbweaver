@@ -85,6 +85,7 @@ const test = base.extend({
 
 const openNav = (win, name) => win.getByRole('link', { name, exact: true }).first().click();
 const tab = (win, title) => win.getByRole('tab', { name: new RegExp(`^${title}`) });
+const selectedTab = (win) => win.locator('[role="tab"][aria-selected="true"]');
 const preview = (win) => win.getByTestId('markdown-preview');
 const title = (win) => win.getByTestId('viewer-title');
 
@@ -109,6 +110,8 @@ test.describe('Viewer', () => {
     await openViewer(win, projectPath);
     // createProject writes a README headed with the project's name
     await expect(title(win)).toHaveText('README.md');
+    // The tab is named after the open file, like an Editor tab
+    await expect(selectedTab(win)).toHaveText(/^Viewer - README\.md/);
     await expect(preview(win).locator('h1')).toHaveText('Viewer Project');
     const v = win.getByTestId('viewer');
     // The file list keeps Find and Refresh but nothing that changes files
@@ -162,7 +165,7 @@ test.describe('Viewer', () => {
     await expect(title(win)).toHaveText('Alpha');
     await win.getByTestId('links-pane').getByRole('button', { name: 'Beta', exact: true }).click();
     await expect(title(win)).toHaveText('Beta');
-    await expect(tab(win, 'Viewer')).toHaveAttribute('aria-selected', 'true');
+    await expect(selectedTab(win)).toHaveText(/^Viewer - beta\.md/);
   });
 
   test('uploads show inline: picture, PDF, text, and a card for other files', async ({ viewer }) => {
@@ -208,6 +211,7 @@ test.describe('Viewer', () => {
     // The Viewer tab still shows Alpha
     await tab(win, 'Viewer').locator('span').first().click();
     await expect(title(win)).toHaveText('Alpha');
+    await expect(selectedTab(win)).toHaveText(/^Viewer - alpha\.md/);
 
     await win.getByTestId('viewer-open-editor').click();
     await expect(tab(win, 'alpha.md')).toHaveAttribute('aria-selected', 'true');

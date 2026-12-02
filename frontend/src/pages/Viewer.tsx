@@ -103,6 +103,15 @@ export default function Viewer() {
     return () => { cancelled = true }
   }, [filePath, currentProject, currentProjectPath, projectId, setParams])
 
+  // Name the Viewer tab after the open file, as Editor tabs are, e.g. "Viewer - alpha.md"
+  const fileName = filePath ? filePath.split('/').pop() || filePath : null
+  useEffect(() => {
+    const { tabs, activeTabId, updateTab } = useTabStore.getState()
+    const tab = tabs.find(t => t.id === activeTabId && t.type === 'viewer')
+    const title = fileName ? `Viewer - ${fileName}` : 'Viewer'
+    if (tab && tab.title !== title) updateTab(tab.id, { title })
+  }, [fileName])
+
   const openInEditor = () => {
     if (!filePath) return
     const target = isElectron() && currentProjectPath
