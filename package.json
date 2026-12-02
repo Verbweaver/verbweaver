@@ -22,7 +22,8 @@
     "lint": "npm run lint --workspaces --if-present",
     "docs:screenshots": "node scripts/help-screenshots/capture.mjs",
     "test:e2e": "playwright test -c tests/e2e/playwright.config.mjs",
-    "test:compiler-stress": "node scripts/compiler-stress/stress.mjs"
+    "test:compiler-stress": "node scripts/compiler-stress/stress.mjs",
+    "templates:hashes": "node scripts/templates/default-hashes.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

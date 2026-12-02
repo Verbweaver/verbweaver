@@ -125,6 +125,12 @@ The Compiler panel lets you export documents. Choose a tree of nodes within the 
 
 Templates should be stored at the scope of the application. The User can upload template definition files to be able to import them. Projects should be able to import them. When a Project imports a Template, it should be copied into the Project's repository in the `templates` folder. Any templates in a Project's repository are available to that Project.
 
+Templates come in three layers:
+
+- **Shipped defaults** are bundled with Verbweaver (`assets/templates`). Users never edit them; each release replaces them.
+- **Global templates** are the user's own copies, edited on Settings → Templates. New projects and "Re-seed templates into this project" copy from them. Verbweaver adds missing global templates and updates ones the user hasn't changed, but never replaces a template the user edited unless they choose Restore Default or Restore All Defaults.
+- **Project templates** live in each Project's `templates` folder and belong to that Project.
+
 # Documentation
 
 The README.md file should contain an easy-to-understand introduction to the Verbweaver project, a getting-started guide, and have a section for acknowledgements.

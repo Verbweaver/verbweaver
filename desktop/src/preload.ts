@@ -31,6 +31,8 @@ const electronAPI: ElectronAPI = {
   pruneRecentProjects: () => ipcRenderer.invoke('project:pruneRecent'),
   reseedTemplates: (projectPath: string) => ipcRenderer.invoke('project:reseedTemplates', projectPath),
   seedGlobalTemplates: (baseDir?: string) => ipcRenderer.invoke('templates:seedGlobalDefaults', baseDir),
+  describeTemplateDefaults: (baseDir?: string) => ipcRenderer.invoke('templates:describeDefaults', baseDir),
+  restoreTemplateDefaults: (baseDir?: string, paths?: string[]) => ipcRenderer.invoke('templates:restoreDefaults', baseDir, paths),
   
   // Git operations
   gitInit: (projectPath: string) => ipcRenderer.invoke('git:init', projectPath),
