@@ -19,9 +19,16 @@ import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
 type FileNode = TreeNode
 
-// Check if we're in Electron
+interface EditorSidebarProps {
+  /** Hide everything that changes files (move, rename, upload, create): the Viewer (#189) */
+  readOnly?: boolean
+  /** Called instead of opening the file in an Editor tab. Gets the project-relative path. */
+  onOpenFile?: (path: string, name: string) => void
+  /** Project-relative path of the open file, to highlight it */
+  activePath?: string | null
+}
 
-function EditorSidebar() {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
@@ -332,6 +339,7 @@ function EditorSidebar() {
   const handleFileClick = async (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
+      if (onOpenFile) { onOpenFile(node.path, node.name); return }
       // Create or switch to editor tab (paths become absolute on desktop)
       navigate(openFileInTab(node.path, node.name))
     } else {
@@ -584,7 +592,9 @@ Add any additional notes or references here.
 
   const renderNode = (node: FileNode, depth: number = 0) => {
     const isExpanded = expandedDirs.has(node.path)
-    const isSelected = selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
+    const isSelected = (activePath !== undefined && node.type === 'file')
+      ? activePath === node.path
+      : selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
     const isDragOver = dragOverNode === node.path
     const Icon = node.type === 'directory' ? Folder : FileText
     const ChevronIcon = isExpanded ? ChevronDown : ChevronRight
@@ -601,19 +611,21 @@ Add any additional notes or references here.
     return (
       <div key={node.id}>
         <div
-          draggable
-          onDragStart={(e) => handleDragStart(e, node)}
-          onDragOver={(e) => handleDragOver(e, node)}
-          onDragLeave={handleDragLeave}
-          onDrop={(e) => handleDrop(e, node)}
+          draggable={!readOnly}
+          onDragStart={readOnly ? undefined : (e) => handleDragStart(e, node)}
+          onDragOver={readOnly ? undefined : (e) => handleDragOver(e, node)}
+          onDragLeave={readOnly ? undefined : handleDragLeave}
+          onDrop={readOnly ? undefined : (e) => handleDrop(e, node)}
           className={clsx(
             'flex items-center group',
             isDragOver && 'bg-accent/30'
           )}
         >
+          {readOnly ? <div className="w-5 shrink-0" /> : (
           <div className="opacity-0 group-hover:opacity-100 transition-opacity p-1 cursor-move">
             <GripVertical className="w-3 h-3 text-muted-foreground" />
           </div>
+          )}
           <button
             onClick={() => handleFileClick(node)}
             className={clsx(
@@ -695,6 +707,7 @@ Add any additional notes or references here.
           >
             <RefreshCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
+          {!readOnly && <>
           <button
             onClick={() => {
               // Prefer explicitly selected node (file or folder). Fallback to selectedFolder.
@@ -758,6 +771,7 @@ Add any additional notes or references here.
           >
             <Plus className="w-4 h-4" />
           </button>
+          </>}
         </div>
       </div>
 

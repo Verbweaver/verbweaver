@@ -2,6 +2,8 @@
 
 The Editor is where you write. Each page is a Markdown file: plain text with a few symbols for formatting, such as `**bold**`. The list of files is on the left, and the page you're editing is on the right.
 
+To read through your project without the editing tools, use the [Viewer](viewer.md).
+
 ![The Editor: project files on the left and a chapter open for editing, with its links listed below](images/editor.png)
 
 ## Files

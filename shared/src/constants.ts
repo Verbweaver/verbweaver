@@ -12,6 +12,7 @@ export const DOCS_FOLDER = 'docs';
 // In-app Help guides (file names inside DOCS_FOLDER), one per view
 export const HELP_DOCS = {
   EDITOR: 'editor.md',
+  VIEWER: 'viewer.md',
   GRAPH: 'graph-view.md',
   TASKS: 'tasks.md',
   VERSION_CONTROL: 'version-control.md',
@@ -89,6 +90,9 @@ export const STORAGE_KEYS = {
   EDITOR_LINKS_EXPANDED: 'verbweaver_editor_links_expanded',
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
   EDITOR_DETAILS_EXPANDED: 'verbweaver_editor_details_expanded',
+  VIEWER_LINKS_EXPANDED: 'verbweaver_viewer_links_expanded',
+  VIEWER_ATTACHMENTS_EXPANDED: 'verbweaver_viewer_attachments_expanded',
+  VIEWER_DETAILS_EXPANDED: 'verbweaver_viewer_details_expanded',
   PREVIEW_COLLAPSED_TABLES: 'verbweaver_preview_collapsed_tables',
   PREVIEW_SELECTED_TABS: 'verbweaver_preview_selected_tabs',
   GRAPH_HIDE_UPLOADS: 'verbweaver_graph_hide_uploads',

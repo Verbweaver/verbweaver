@@ -18,6 +18,7 @@ When you're ready, the Compiler puts chosen pages together, in order, into one f
 Each page also has a **Help** button that opens its guide.
 
 - [Editor](editor.md): write and format your pages.
+- [Viewer](viewer.md): read your project without the editing tools.
 - [Graph View](graph-view.md): see how pages connect, with the Mind Map, Outline, Group and Progression views.
 - [Tasks](tasks.md): track work on a board, a calendar or a to-do list.
 - [Version Control](version-control.md): save versions and go back to earlier ones.
