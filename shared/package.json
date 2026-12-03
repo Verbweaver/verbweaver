@@ -1,6 +1,6 @@
 {
   "name": "@verbweaver/shared",
-  "version": "1.0.0",
+  "version": "0.9.1",
   "description": "Shared constants, types, and utilities for Verbweaver",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -1,6 +1,6 @@
 {
   "name": "@verbweaver/frontend",
-  "version": "1.0.0",
+  "version": "0.9.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,7 @@
     "@fullcalendar/interaction": "^6.1.11",
     "@fullcalendar/react": "^6.1.11",
     "@monaco-editor/react": "^4.6.0",
-    "@verbweaver/shared": "^1.0.0",
+    "@verbweaver/shared": "^0.9.1",
     "@xyflow/react": "^12.12.1",
     "axios": "^1.6.2",
     "clsx": "^2.0.0",
