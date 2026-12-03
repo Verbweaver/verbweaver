@@ -24,6 +24,7 @@ import matter from 'gray-matter';
 import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
 import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
+import { BackendLog } from './backendLog';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -262,6 +263,22 @@ function setCurrentProject(projectPath: string): void {
 }
 
 let mainWindow: BrowserWindow | null = null;
+
+// Backend console log (#207): recent lines in memory for Settings > Console Log,
+// and a size-capped copy in <userData>/logs/backend.log. Created on first use,
+// once the userData path is settled.
+let backendLogInstance: BackendLog | null = null;
+function backendLogDir(): string {
+  return join(app.getPath('userData'), 'logs');
+}
+function getBackendLogStore(): BackendLog {
+  if (!backendLogInstance) {
+    backendLogInstance = new BackendLog(backendLogDir(), (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('backend:log', entry);
+    });
+  }
+  return backendLogInstance;
+}
 let backendProcess: ChildProcess | null = null;
 let backendPort: number | null = null;
 // Track uvicorn child pid if printed ("Started server process [PID]") so we can kill it explicitly
@@ -555,6 +572,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
     }
 
     const currentProcess = backendProcess;
+    getBackendLogStore().note(`--- Backend starting (Verbweaver ${app.getVersion()}, port ${port}) ---`);
 
     // Settle start-up once: ready, spawn error, early exit, or timeout
     let settled = false;
@@ -580,7 +598,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.stdout?.on('data', (data) => {
       console.log(`Backend: ${data}`);
-      mainWindow?.webContents.send('backend:log', data.toString());
+      getBackendLogStore().append('stdout', data);
       try {
         const m = /Started server process \[(\d+)\]/.exec(String(data));
         if (m && m[1]) backendServerPid = parseInt(m[1], 10);
@@ -594,7 +612,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.stderr?.on('data', (data) => {
       console.error(`Backend Error: ${data}`);
-      mainWindow?.webContents.send('backend:log', `ERROR: ${data}`);
+      getBackendLogStore().append('stderr', data);
       // Keep the last few stderr lines to explain an early exit
       recentStderr.push(...String(data).split(/\r?\n/).filter((line) => line.trim()));
       if (recentStderr.length > 20) recentStderr.splice(0, recentStderr.length - 20);
@@ -616,6 +634,8 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.on('exit', (code) => {
       console.log(`Backend process exited with code ${code}`);
+      getBackendLogStore().flush();
+      getBackendLogStore().note(`--- Backend exited (code ${code}) ---`);
       backendProcess = null;
       backendPort = null;
       backendServerPid = null;
@@ -2949,6 +2969,34 @@ function setupIpcHandlers() {
 
   ipc.handle('shell:showItemInFolder', async (_, itemPath: string) => {
     try { shell.showItemInFolder(itemPath); } catch (e) { console.warn('showItemInFolder failed:', e); }
+  });
+
+  // Backend console log (Settings > Console Log, #207)
+  ipc.handle('backendLog:get', () => getBackendLogStore().getLines());
+  ipc.handle('backendLog:clear', () => { getBackendLogStore().clear(); });
+  ipc.handle('backendLog:save', async () => {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const result = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: dialogDefaultPath(`verbweaver-backend-${stamp}.log`),
+      filters: [
+        { name: 'Log file', extensions: ['log', 'txt'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (!result.canceled && result.filePath) {
+      await writeFile(result.filePath, getBackendLogStore().toText(), 'utf-8');
+      rememberDialogDir(result.filePath);
+    }
+    return { canceled: result.canceled, filePath: result.filePath };
+  });
+  ipc.handle('backendLog:openFolder', async () => {
+    const dir = backendLogDir();
+    try {
+      await mkdir(dir, { recursive: true });
+      return await shell.openPath(dir);
+    } catch (e) {
+      return String((e as Error)?.message || e);
+    }
   });
 
   ipc.handle('shell:openPath', async (_, anyPath: string) => {
