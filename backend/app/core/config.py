@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "Verbweaver"
     VERSION: str = "0.1.0"
     APP_NAME: str = "Verbweaver API"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "0.9.1"
     DEBUG: bool = Field(default=False, alias="DEBUG")
     
     # API
