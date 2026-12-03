@@ -26,6 +26,8 @@ from app.services.font_service import (
     variable_only_error,
 )
 
+from app.services.pdf_errors import known_pdf_error, pdf_engine_error, summarize_engine_output
+
 logger = logging.getLogger(__name__)
 
 # LaTeX preamble added to every PDF export so long lines in code blocks wrap
@@ -1279,12 +1281,10 @@ class TemplateService:
                     # Prefer tectonic if available on PATH (bundled or system), otherwise xelatex/pdflatex
                     try:
                         tect = subprocess.run(['tectonic', '--version'], capture_output=True, text=True, encoding="utf-8", errors="replace")
-                        if tect.returncode == 0:
-                            cmd.extend(['--pdf-engine=tectonic'])
-                        else:
-                            cmd.extend(['--pdf-engine=xelatex'])
+                        pdf_engine = 'tectonic' if tect.returncode == 0 else 'xelatex'
                     except Exception:
-                        cmd.extend(['--pdf-engine=xelatex'])
+                        pdf_engine = 'xelatex'
+                    cmd.append(f'--pdf-engine={pdf_engine}')
                 elif output_format == 'html':
                     cmd.extend(['--standalone', '--self-contained', '--mathml'])
                     tabs_css_path = _write_temp_file(f'<style>\n{tabs_css()}\n</style>\n', '.html')
@@ -1315,23 +1315,28 @@ class TemplateService:
                     error_msg = result.stderr.strip()
                     logger.error(f"Pandoc conversion failed with return code {result.returncode}")
                     logger.error(f"Pandoc stderr: {error_msg}")
-                    logger.error(f"Pandoc stdout: {result.stdout.strip()}")
-                    
-                    if output_format == 'pdf' and ("xelatex" in error_msg or "tectonic" in error_msg):
+                    if result.stdout.strip():
+                        logger.error(f"Pandoc stdout: {result.stdout.strip()}")
+
+                    if output_format != 'pdf':
+                        return False, friendly_font_error(error_msg) or f"Pandoc conversion failed: {error_msg}"
+
+                    attempts = [(pdf_engine, error_msg)]
+                    if "xelatex" in error_msg or "tectonic" in error_msg:
                         # Try with pdflatex as fallback, keeping all other options
+                        pdf_engine = 'pdflatex'
                         cmd = [a for a in cmd if not a.startswith('--pdf-engine=')]
-                        cmd.append('--pdf-engine=pdflatex')
+                        cmd.append(f'--pdf-engine={pdf_engine}')
                         logger.debug(f"Retrying with pdflatex: {' '.join(cmd)}")
                         if working_dir:
                             result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=working_dir)
                         else:
                             result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
                         if result.returncode != 0:
-                            logger.error(f"Pandoc PDF conversion failed with pdflatex: {result.stderr}")
-                            return False, (friendly_font_error(error_msg) or friendly_font_error(result.stderr)
-                                           or f"Pandoc PDF conversion failed: {result.stderr}")
-                    else:
-                        return False, friendly_font_error(error_msg) or f"Pandoc conversion failed: {error_msg}"
+                            logger.error(f"Pandoc PDF conversion failed with pdflatex: {result.stderr.strip()}")
+                            attempts.append((pdf_engine, result.stderr.strip()))
+                    if result.returncode != 0:
+                        return False, pdf_engine_error(attempts)
 
                 # Some PDF engines (MiKTeX's xelatex) report success but leave an
                 # unreadable stub, e.g. when a font can't be embedded. Don't hand that
@@ -1340,9 +1345,9 @@ class TemplateService:
                     stderr_text = (result.stderr or '') + (result.stdout or '')
                     logger.error(f"PDF engine produced an incomplete PDF: {stderr_text}")
                     return False, ((variable_only and variable_only_error(variable_only))
-                                   or friendly_font_error(stderr_text)
+                                   or known_pdf_error(stderr_text)
                                    or "The PDF engine didn't finish the PDF, so it would be unreadable. "
-                                      f"Details: {stderr_text.strip()[-1500:] or 'no message'}")
+                                      f"Details: {summarize_engine_output(stderr_text, pdf_engine) or 'no message'}")
 
                 # Word and OpenDocument have no Pandoc font setting: set the fonts
                 # in the file's styles instead
