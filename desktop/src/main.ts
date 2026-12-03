@@ -500,7 +500,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
       // Development: try to use a local Python + uvicorn
       // Try to use virtual environment first, then fall back to system Python
       let pythonExecutable: string | null = null;
-      // Venv may live at the repo root (setup-backend.ps1 / build-and-run.sh) or in backend/ (README),
+      // Venv may live at the repo root (desktop/build-and-run.ps1 / .sh) or in backend/ (README),
       // with a Windows (Scripts/python.exe) or POSIX (bin/python) layout.
       const venvPythonCandidates = [
         join(backendPath, '..', '.venv', 'Scripts', 'python.exe'),
