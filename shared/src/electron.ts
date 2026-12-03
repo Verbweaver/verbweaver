@@ -16,6 +16,17 @@ export interface DocFile {
   children?: DocFile[];
 }
 
+/** Where a backend log line came from: the backend's stdout/stderr, or the app itself. */
+export type BackendLogStream = 'stdout' | 'stderr' | 'app';
+
+/** One line of the backend console log (Settings > Console Log, #207). */
+export interface BackendLogEntry {
+  /** ISO timestamp when the desktop app received the line */
+  time: string;
+  stream: BackendLogStream;
+  text: string;
+}
+
 /** Result of checking one external tool (IPC 'dependencies:check'). */
 export interface DependencyStatus {
   name: string;
@@ -107,7 +118,15 @@ export interface ElectronAPI {
   
   // Events
   onProjectOpened: (callback: (event: unknown, path: string) => void) => () => void;
-  onBackendLog: (callback: (event: unknown, log: string) => void) => () => void;
+  onBackendLog: (callback: (event: unknown, entry: BackendLogEntry) => void) => () => void;
+
+  // Backend console log (Settings > Console Log)
+  getBackendLog: () => Promise<BackendLogEntry[]>;
+  clearBackendLog: () => Promise<void>;
+  /** Save the log through a save dialog; resolves like the other save dialogs */
+  saveBackendLog: () => Promise<{ canceled: boolean; filePath?: string }>;
+  /** Open the folder holding backend.log; resolves to '' on success or an error message */
+  openBackendLogFolder: () => Promise<string>;
   
   // Menu events
   onMenuNewProject: (callback: () => void) => () => void;

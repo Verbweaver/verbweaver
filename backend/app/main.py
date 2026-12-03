@@ -2,12 +2,18 @@
 Main FastAPI application for Verbweaver
 """
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
+from app.core.logging import configure_logging
+
+# Set up the application log before the routers import and start logging
+configure_logging()
 from app.api.v1.api import api_router
 from app.api.v1.endpoints import oauth as oauth_router
 from app.api.v1.endpoints import passkey as passkey_router
@@ -15,18 +21,24 @@ from app.db.init_db import init_db
 from app.websocket import websocket_endpoint
 from app.db.redis_client import get_redis_client, close_redis_client
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for FastAPI app"""
     # Startup
+    # uvicorn sets up its own loggers after the app is imported (entry.py),
+    # which drops our file handler from them; attach it again now.
+    configure_logging()
+    logger.info("Starting %s %s", settings.APP_NAME, settings.APP_VERSION)
     await init_db()
     if settings.REDIS_URL:
         try:
             get_redis_client()
-            print("Successfully connected to Redis.")
+            logger.info("Connected to Redis.")
         except ConnectionError as e:
-            print(f"Failed to connect to Redis on startup: {e}")
+            logger.error("Failed to connect to Redis on startup: %s", e)
     
     import os
     os.makedirs(settings.GIT_PROJECTS_ROOT, exist_ok=True)
@@ -36,7 +48,7 @@ async def lifespan(app: FastAPI):
     # Shutdown
     if settings.REDIS_URL:
         await close_redis_client()
-        print("Redis client connection closed.")
+        logger.info("Redis client connection closed.")
 
 
 # Create FastAPI app

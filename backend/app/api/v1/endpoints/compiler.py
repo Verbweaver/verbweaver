@@ -2,6 +2,7 @@
 Compiler endpoints
 """
 
+import logging
 from fastapi import APIRouter, HTTPException, Depends, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -31,6 +32,7 @@ def content_disposition(filename: str) -> str:
     return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename, safe="")}'
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 class CompileRequest(BaseModel):
@@ -725,7 +727,7 @@ class ContentAggregator:
                 default_templates = compiler_settings.get('defaultTemplates', {})
                 return default_templates.get(format_type)
         except Exception as e:
-            print(f"Error reading project settings: {e}")
+            logger.warning('Error reading project settings: %s', e)
         
         return None
     
@@ -816,7 +818,7 @@ class ContentAggregator:
                 yaml_content = yaml_match.group(1)
                 return yaml.safe_load(yaml_content) if yaml_content else {}
         except Exception as e:
-            print(f"Error extracting metadata: {e}")
+            logger.warning('Error extracting metadata: %s', e)
         return {}
     
     def _get_attachments(self, content: str, node_path: str) -> List[Dict[str, Any]]:
@@ -854,7 +856,7 @@ class ContentAggregator:
             return valid_files
             
         except Exception as e:
-            print(f"Error processing attachments for {node_path}: {e}")
+            logger.warning('Error processing attachments for %s: %s', node_path, e)
             return []
 
     def _process_image_embeddings(self, content: str, node_path: str, attachments: List[Dict[str, Any]]) -> str:
@@ -931,8 +933,8 @@ class PandocExporter:
         import tempfile
         import os
         
-        print(f"PandocExporter: Starting export to {output_format}")
-        print(f"PandocExporter: Content length: {len(content)} characters")
+        logger.debug('PandocExporter: Starting export to %s', output_format)
+        logger.debug('PandocExporter: Content length: %s characters', len(content))
         
         # Create temporary output file
         with tempfile.NamedTemporaryFile(delete=False, suffix=f'.{output_format}') as temp_output:
@@ -940,7 +942,7 @@ class PandocExporter:
         
         # Ensure output file path is absolute for cross-platform compatibility
         output_file = os.path.abspath(output_file)
-        print(f"PandocExporter: Output file: {output_file}")
+        logger.debug('PandocExporter: Output file: %s', output_file)
         
         try:
             # Convert using Pandoc with proper working directory
@@ -948,7 +950,7 @@ class PandocExporter:
                 content, output_format, output_file, self.project_path, options
             )
             
-            print(f"PandocExporter: Conversion result - Success: {success}, Message: {message}")
+            logger.debug('PandocExporter: Conversion result - Success: %s, Message: %s', success, message)
             
             if not success:
                 raise ValueError(message)  # already says what failed
@@ -956,7 +958,7 @@ class PandocExporter:
             # Read the converted file
             with open(output_file, 'rb') as f:
                 result = f.read()
-                print(f"PandocExporter: Generated file size: {len(result)} bytes")
+                logger.debug('PandocExporter: Generated file size: %s bytes', len(result))
                 return result
                 
         finally:
@@ -965,7 +967,7 @@ class PandocExporter:
                 if os.path.exists(output_file):
                     os.unlink(output_file)
             except Exception as e:
-                print(f"PandocExporter: Failed to clean up output file {output_file}: {e}")
+                logger.warning('PandocExporter: Failed to clean up output file %s: %s', output_file, e)
 
 class ExporterFactory:
     """Factory for creating exporters based on format"""
@@ -991,10 +993,10 @@ async def compile_document(
     """Compile selected nodes into a document"""
     
     try:
-        print(f"Compiling document for project {project_id}")
-        print(f"Request nodes: {request.nodes}")
-        print(f"Request format: {request.format}")
-        print(f"Request options: {request.options}")
+        logger.info('Compiling document for project %s', project_id)
+        logger.debug('Request nodes: %s', request.nodes)
+        logger.debug('Request format: %s', request.format)
+        logger.debug('Request options: %s', request.options)
         
         # Check project access
         result = await db.execute(
@@ -1011,8 +1013,8 @@ async def compile_document(
                 detail="Project not found"
             )
         
-        print(f"Found project: {project.name}")
-        print(f"Project git_config: {project.git_config}")
+        logger.debug('Found project: %s', project.name)
+        logger.debug('Project git_config: %s', project.git_config)
         
         # Get project path
         project_path = project.git_config.get('path')
@@ -1022,7 +1024,7 @@ async def compile_document(
         
         # Ensure project path is absolute and normalized for cross-platform compatibility
         project_path = os.path.abspath(os.path.normpath(project_path))
-        print(f"Project path: {project_path}")
+        logger.debug('Project path: %s', project_path)
         
         # Validate project path exists
         if not os.path.exists(project_path):
@@ -1032,9 +1034,9 @@ async def compile_document(
         aggregator = ContentAggregator(project_path)
         
         # Aggregate content
-        print("Aggregating content...")
-        print(f"Template: {request.template}")
-        print(f"Custom variables: {request.custom_variables}")
+        logger.debug('Aggregating content...')
+        logger.debug('Template: %s', request.template)
+        logger.debug('Custom variables: %s', request.custom_variables)
         content = aggregator.aggregate_content(
             request.nodes, 
             request.options,
@@ -1042,14 +1044,14 @@ async def compile_document(
             request.custom_variables,
             request.node_variables
         )
-        print(f"Content length: {len(content)} characters")
+        logger.debug('Content length: %s characters', len(content))
         
         # Create exporter
-        print(f"Creating exporter for format: {request.format}")
+        logger.debug('Creating exporter for format: %s', request.format)
         exporter = ExporterFactory.create_exporter(request.format, project_path)
         
         # Export content
-        print("Exporting content...")
+        logger.debug('Exporting content...')
         if isinstance(exporter, PandocExporter):
             # Pandoc exporter needs format parameter
             # In a worker thread: a long Pandoc/LaTeX run must not hold up other requests,
@@ -1063,7 +1065,7 @@ async def compile_document(
         title = request.options.get('title', 'document')
         filename = f"{title}.{request.format}"
         
-        print(f"Generated filename: {filename}")
+        logger.debug('Generated filename: %s', filename)
         
         # Return as streaming response
         return StreamingResponse(
@@ -1073,12 +1075,10 @@ async def compile_document(
         )
         
     except ValueError as e:
-        print(f"ValueError in compile_document: {e}")
+        logger.warning('ValueError in compile_document: %s', e)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        print(f"Exception in compile_document: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.exception('Exception in compile_document: %s', e)
         raise HTTPException(status_code=500, detail=f"Compilation failed: {str(e)}")
 
 @router.get("/formats")
@@ -1134,23 +1134,23 @@ async def get_templates(
     
     # Ensure project path is absolute and normalized for cross-platform compatibility
     project_path = os.path.abspath(os.path.normpath(project_path))
-    print(f"Getting templates for project: {project_path}")
+    logger.debug('Getting templates for project: %s', project_path)
     
     # Create template service
     template_service = TemplateService(project_path)
     
     if format_type:
         # Get templates for specific format
-        print(f"Getting templates for format: {format_type}")
+        logger.debug('Getting templates for format: %s', format_type)
         templates = template_service.get_available_templates(format_type)
     else:
         # Get templates for all formats
-        print("Getting templates for all formats")
+        logger.debug('Getting templates for all formats')
         templates = []
         for fmt in template_service.supported_formats:
             templates.extend(template_service.get_available_templates(fmt))
     
-    print(f"Found {len(templates)} templates")
+    logger.debug('Found %s templates', len(templates))
     return {"templates": templates}
 
 @router.get("/{project_id}/templates/{template_path:path}")
@@ -1184,8 +1184,8 @@ async def get_template_content(
     
     # Ensure project path is absolute and normalized for cross-platform compatibility
     project_path = os.path.abspath(os.path.normpath(project_path))
-    print(f"Getting template content for project: {project_path}")
-    print(f"Template path: {template_path}")
+    logger.debug('Getting template content for project: %s', project_path)
+    logger.debug('Template path: %s', template_path)
     
     # Create template service
     template_service = TemplateService(project_path)
@@ -1193,10 +1193,10 @@ async def get_template_content(
     # Get template content
     content = template_service.get_template_content(template_path)
     if not content:
-        print(f"Template not found: {template_path}")
+        logger.warning('Template not found: %s', template_path)
         raise HTTPException(status_code=404, detail="Template not found")
     
-    print(f"Successfully loaded template: {template_path}")
+    logger.debug('Successfully loaded template: %s', template_path)
     
     # Process includes to get the final template content for schema extraction
     # This ensures custom variables are extracted from the actual template that will be used

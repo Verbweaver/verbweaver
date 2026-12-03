@@ -22,6 +22,7 @@ import ProjectSettingsPage from './pages/UserSettings/ProjectSettingsPage'
 import TemplatesSettingsPage from './pages/UserSettings/TemplatesSettingsPage'
 import CollaborationSettingsPage from './pages/UserSettings/CollaborationSettingsPage'
 import DependenciesSettingsPage from './pages/UserSettings/DependenciesSettingsPage'
+import ConsoleLogSettingsPage from './pages/UserSettings/ConsoleLogSettingsPage'
 import DependencyChecker from './components/DependencyChecker'
 import { useProjectStore } from './store/projectStore'
 import { useThemeStore } from './store/themeStore'
@@ -177,6 +178,7 @@ function App() {
             <Route path="collaboration" element={<CollaborationSettingsPage />} />
             <Route path="templates" element={<TemplatesSettingsPage />} />
             <Route path="dependencies" element={<DependenciesSettingsPage />} />
+            {window.electronAPI && <Route path="console-log" element={<ConsoleLogSettingsPage />} />}
           </Route>
           <Route path="help" element={<Help />} />
           <Route path="support" element={<Support />} />

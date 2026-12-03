@@ -93,3 +93,16 @@ Below that, **Fonts** lists the fonts you can use in exported documents, each sh
 <!-- /only -->
 
 Type in the search box to find one. After you install a new font, click **Refresh**. See [Fonts](fonts.md).
+
+<!-- only: desktop -->
+## Console Log
+
+Verbweaver runs a background service that does the work behind the scenes, such as saving, previews and exports. **Console Log** shows its most recent messages. Errors are shown in red.
+
+If something goes wrong, for example a button shows "Request failed", the reason is usually here:
+
+1. Open **Console Log** right after the problem happens.
+2. Click **Save to file…** and attach the file to your bug report. Or click **Copy** and paste it into the report.
+
+**Clear** empties this view so you can start fresh before trying again. **Open log folder** shows the saved log file, which keeps earlier messages too, even after Verbweaver closes.
+<!-- /only -->

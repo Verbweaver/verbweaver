@@ -1,3 +1,4 @@
+import logging
 import httpx
 from fastapi import APIRouter, Request, HTTPException, Depends, status
 from fastapi.responses import RedirectResponse
@@ -12,6 +13,7 @@ from app.crud import user as crud_user # Import the new crud module
 from app.core import security
 # UserModel is not directly needed here anymore as CRUD handles it
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -53,29 +55,29 @@ async def google_login(request: Request):
 
 @router.get("/google/callback", summary="Google OAuth callback", tags=["OAuth"])
 async def google_callback(request: Request, code: str, state: str, db: AsyncSession = Depends(get_db)):
-    print("Google OAuth callback initiated.")
+    logger.debug('Google OAuth callback initiated.')
 
     # Validate state for CSRF protection
     stored_state = request.session.pop("oauth_state", None)
     stored_provider = request.session.pop("oauth_provider", None)
     if not stored_state or stored_state != state or stored_provider != "google":
-        print(f"ERROR: Invalid OAuth state. Stored: {stored_state}, Received: {state}, Provider: {stored_provider}")
+        logger.warning('Invalid OAuth state (provider: %s)', stored_provider)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, 
             detail="Invalid state parameter. Possible CSRF attack or broken OAuth flow."
         )
-    print("OAuth state validated successfully.")
+    logger.debug('OAuth state validated successfully.')
 
     if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
-        print("ERROR: Google OAuth not configured on server.")
+        logger.error('Google OAuth not configured on server.')
         raise HTTPException(status_code=500, detail="Google OAuth not configured")
 
     redirect_uri = str(request.url_for('google_callback'))
-    print(f"Using redirect_uri for token exchange: {redirect_uri}")
+    logger.debug('Using redirect_uri for token exchange: %s', redirect_uri)
     if not settings.DEBUG and not redirect_uri.startswith("https://localhost") and not redirect_uri.startswith("https://127.0.0.1"):
          if redirect_uri.startswith("http://"):
             redirect_uri = redirect_uri.replace("http://", "https://", 1)
-            print(f"Adjusted redirect_uri to HTTPS: {redirect_uri}")
+            logger.debug('Adjusted redirect_uri to HTTPS: %s', redirect_uri)
             
     token_data = {
         "code": code,
@@ -84,76 +86,76 @@ async def google_callback(request: Request, code: str, state: str, db: AsyncSess
         "redirect_uri": redirect_uri,
         "grant_type": "authorization_code",
     }
-    print(f"Exchanging code for token with Google. Token request data (excluding secret): {{code: '{code}', client_id: '{settings.GOOGLE_CLIENT_ID}', redirect_uri: '{redirect_uri}', grant_type: 'authorization_code'}}")
+    logger.debug('Exchanging code for token with Google (client_id: %s, redirect_uri: %s)', settings.GOOGLE_CLIENT_ID, redirect_uri)
 
     async with httpx.AsyncClient() as client:
         try:
             token_response = await client.post(GOOGLE_TOKEN_URL, data=token_data)
-            print(f"Google token API response status: {token_response.status_code}")
+            logger.debug('Google token API response status: %s', token_response.status_code)
             token_response.raise_for_status()
             token_json = token_response.json()
             google_access_token = token_json.get("access_token")
-            print(f"Received Google access token: {'******' if google_access_token else 'None'}")
+            logger.debug('Received Google access token: %s', '******' if google_access_token else 'None')
 
             if not google_access_token:
-                print(f"ERROR: Could not get Google access token from provider. Response: {token_json}")
+                logger.error('Could not get Google access token from provider: %s %s', token_json.get('error'), token_json.get('error_description'))
                 raise HTTPException(status_code=400, detail="Could not get Google access token from provider")
 
             headers = {"Authorization": f"Bearer {google_access_token}"}
-            print("Fetching user info from Google.")
+            logger.debug('Fetching user info from Google.')
             userinfo_response = await client.get(GOOGLE_USERINFO_URL, headers=headers)
-            print(f"Google userinfo API response status: {userinfo_response.status_code}")
+            logger.debug('Google userinfo API response status: %s', userinfo_response.status_code)
             userinfo_response.raise_for_status()
             userinfo_json = userinfo_response.json()
-            print(f"Received userinfo from Google: {userinfo_json}")
+            logger.debug('Received userinfo from Google (fields: %s)', sorted(userinfo_json))
             
             user_email = userinfo_json.get("email")
             user_name = userinfo_json.get("name")
             user_avatar = userinfo_json.get("picture")
 
             if not user_email:
-                print(f"ERROR: Could not get user email from Google. Userinfo: {userinfo_json}")
+                logger.error('Could not get user email from Google (userinfo fields: %s)', sorted(userinfo_json))
                 raise HTTPException(status_code=400, detail="Could not get user email from Google")
-            print(f"User email from Google: {user_email}")
+            logger.debug('User email from Google: %s', user_email)
 
         except httpx.HTTPStatusError as e:
             error_detail = f"Error communicating with Google: {e.response.status_code} - {e.response.text[:500]}"
-            print(f"HTTPStatusError during Google OAuth: {error_detail}")
-            print(f"Request URL: {e.request.url}")
-            # print(f"Request Headers: {e.request.headers}") # Be careful logging headers with secrets
-            # print(f"Request Content: {e.request.content}")
+            logger.warning('HTTPStatusError during Google OAuth: %s', error_detail)
+            logger.debug('Request URL: %s', e.request.url)
+            # logger.debug("Request Headers: %s", e.request.headers) # Be careful logging headers with secrets
+            # logger.debug("Request Content: %s", e.request.content)
             raise HTTPException(status_code=e.response.status_code, detail=error_detail)
         except Exception as e:
-            print(f"Unexpected error during Google OAuth communication: {str(e)}")
+            logger.exception('Unexpected error during Google OAuth communication: %s', e)
             raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
 
-        print(f"Checking database for user: {user_email}")
+        logger.debug('Checking database for user: %s', user_email)
         db_user = await crud_user.get_user_by_email(db, email=user_email)
         
         if db_user:
-            print(f"User {user_email} found in database. Current provider: {db_user.provider}")
+            logger.debug('User %s found in database. Current provider: %s', user_email, db_user.provider)
             if db_user.provider != "google":
-                print(f"Updating user {user_email} provider to google.")
+                logger.debug('Updating user %s provider to google.', user_email)
                 update_data = {"provider": "google"}
                 if not db_user.name and user_name:
                     update_data["name"] = user_name
-                    print(f"Updating name for {user_email}.")
+                    logger.debug('Updating name for %s.', user_email)
                 if not db_user.avatar and user_avatar:
                     update_data["avatar"] = user_avatar
-                    print(f"Updating avatar for {user_email}.")
+                    logger.debug('Updating avatar for %s.', user_email)
                 if not db_user.is_verified:
                     update_data["is_verified"] = True
-                    print(f"Marking {user_email} as verified.")
+                    logger.debug('Marking %s as verified.', user_email)
                 db_user = await crud_user.update_user_internal(db, db_obj=db_user, obj_in=update_data)
             
-            print(f"Updating last login for user: {user_email}")
+            logger.debug('Updating last login for user: %s', user_email)
             db_user = await crud_user.update_last_login(db, user_id=str(db_user.id))
             if not db_user:
-                 print(f"ERROR: Failed to update user session after login for {user_email}.")
+                 logger.error('Failed to update user session after login for %s.', user_email)
                  raise HTTPException(status_code=500, detail="Failed to update user session after login.")
-            print(f"User {user_email} successfully processed for login.")
+            logger.info('User %s successfully processed for login.', user_email)
         else:
-            print(f"User {user_email} not found in database. Creating new user.")
+            logger.info('User %s not found in database. Creating new user.', user_email)
             new_user_data = {
                 "email": user_email,
                 "name": user_name,
@@ -164,12 +166,12 @@ async def google_callback(request: Request, code: str, state: str, db: AsyncSess
                 "hashed_password": None,
             }
             db_user = await crud_user.create_user_direct(db, obj_in=new_user_data)
-            print(f"New user {user_email} created with provider google.")
+            logger.info('New user %s created with provider google.', user_email)
 
-        print(f"Generating JWT tokens for user: {user_email} (ID: {db_user.id})")
+        logger.debug('Generating JWT tokens for user: %s (ID: %s)', user_email, db_user.id)
         access_token = security.create_access_token(subject=str(db_user.id))
         refresh_token = security.create_refresh_token(subject=str(db_user.id))
-        print("JWT tokens generated.")
+        logger.debug('JWT tokens generated.')
         
         user_response_data = UserResponse.model_validate(db_user).model_dump()
 
@@ -179,7 +181,7 @@ async def google_callback(request: Request, code: str, state: str, db: AsyncSess
         encoded_user = urllib.parse.quote(user_json_str)
         
         redirect_url = f"{settings.FRONTEND_URL}/login#access_token={access_token}&refresh_token={refresh_token}&user={encoded_user}"
-        print(f"Redirecting to frontend: {settings.FRONTEND_URL}/login#access_token=******&refresh_token=******&user=******")
+        logger.debug('Redirecting to frontend: %s/login#access_token=******&refresh_token=******&user=******', settings.FRONTEND_URL)
         
         return RedirectResponse(redirect_url)
 
@@ -220,6 +222,7 @@ async def github_callback(request: Request, code: str, state: str, db: AsyncSess
         )
 
     if not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
+        logger.error('GitHub OAuth not configured on server.')
         raise HTTPException(status_code=500, detail="GitHub OAuth not configured")
 
     redirect_uri = str(request.url_for('github_callback'))
@@ -276,10 +279,10 @@ async def github_callback(request: Request, code: str, state: str, db: AsyncSess
 
         except httpx.HTTPStatusError as e:
             error_detail = f"Error communicating with GitHub: {e.response.status_code} - {e.response.text[:500]}"
-            print(error_detail)
+            logger.warning('%s', error_detail)
             raise HTTPException(status_code=e.response.status_code, detail=error_detail)
         except Exception as e:
-            print(f"Unexpected error during GitHub OAuth callback: {str(e)}")
+            logger.exception('Unexpected error during GitHub OAuth callback: %s', e)
             raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
 
         db_user = await crud_user.get_user_by_email(db, email=user_email)
@@ -297,6 +300,7 @@ async def github_callback(request: Request, code: str, state: str, db: AsyncSess
             
             db_user = await crud_user.update_last_login(db, user_id=str(db_user.id))
             if not db_user:
+                 logger.error('Failed to update user session after GitHub login for %s.', user_email)
                  raise HTTPException(status_code=500, detail="Failed to update user session after GitHub login.")
         else:
             new_user_data = {

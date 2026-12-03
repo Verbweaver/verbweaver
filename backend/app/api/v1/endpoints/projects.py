@@ -262,7 +262,7 @@ async def get_project_settings(
             settings = yaml.safe_load(f)
         return {"settings": settings or {}}
     except Exception as e:
-        logger.error(f"Error reading project settings: {e}")
+        logger.exception("Error reading project settings: %s", e)
         raise HTTPException(status_code=500, detail="Error reading project settings")
 
 
@@ -303,7 +303,7 @@ async def update_project_settings(
         
         return {"message": "Project settings updated successfully"}
     except Exception as e:
-        logger.error(f"Error updating project settings: {e}")
+        logger.exception("Error updating project settings: %s", e)
         raise HTTPException(status_code=500, detail="Error updating project settings")
 
 
@@ -373,7 +373,7 @@ async def reseed_project_templates(
 
         return {"message": "Templates re-seeded (overwrote existing files)"}
     except Exception as e:
-        logger.error(f"Re-seed templates failed: {e}")
+        logger.exception("Re-seed templates failed: %s", e)
         raise HTTPException(status_code=500, detail="Failed to re-seed templates")
 
 
@@ -413,7 +413,7 @@ async def get_compiler_settings(
         compiler_settings = settings.get('compiler', {})
         return {"compiler": compiler_settings}
     except Exception as e:
-        logger.error(f"Error reading compiler settings: {e}")
+        logger.exception("Error reading compiler settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error reading compiler settings"
@@ -490,7 +490,7 @@ async def get_tasks_settings(
         return {"tasks": tasks_response}
 
     except Exception as e:
-        logger.error(f"Error reading tasks settings: {e}")
+        logger.exception("Error reading tasks settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error reading tasks settings"
@@ -565,7 +565,7 @@ async def update_tasks_settings(
         return {"message": "Tasks settings updated successfully"}
 
     except Exception as e:
-        logger.error(f"Error updating tasks settings: {e}")
+        logger.exception("Error updating tasks settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error updating tasks settings"
@@ -631,5 +631,5 @@ async def update_compiler_settings(
         
         return {"message": "Compiler settings updated successfully"}
     except Exception as e:
-        logger.error(f"Error updating compiler settings: {e}")
+        logger.exception("Error updating compiler settings: %s", e)
         raise HTTPException(status_code=500, detail="Error updating compiler settings") 

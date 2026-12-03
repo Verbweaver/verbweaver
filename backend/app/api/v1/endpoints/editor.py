@@ -2,6 +2,7 @@
 Editor endpoints
 """
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Body, File, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +29,7 @@ except Exception:  # pragma: no cover
     PathSpec = None  # type: ignore
     GitWildMatchPattern = None  # type: ignore
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -132,6 +134,7 @@ async def read_file(
             detail=str(e)
         )
     except Exception as e:
+        logger.exception('Error reading %s in project %s', file_path, project_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -191,6 +194,7 @@ async def write_file(
             detail="File not found"
         )
     except Exception as e:
+        logger.exception('Error writing %s in project %s', file_path, project_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)

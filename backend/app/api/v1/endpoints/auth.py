@@ -330,7 +330,9 @@ async def request_password_reset(
 
     # TODO: Send actual email with the reset link
     reset_link = f"{settings.FRONTEND_URL}/reset-password?token={token}" # Adjust FRONTEND_URL in config
-    print(f"Password Reset Link (for user {user.email}): {reset_link}") # For debugging
+    # Email sending isn't set up yet. The link holds a reset token, so it is only logged at DEBUG level.
+    logger.warning('Password reset requested for %s, but email sending is not set up. Set LOG_LEVEL=DEBUG to log the reset link.', user.email)
+    logger.debug('Password Reset Link (for user %s): %s', user.email, reset_link)
     # if background_tasks: # Example of how email sending could be offloaded
     #     background_tasks.add_task(send_password_reset_email, user.email, reset_link)
     # else:

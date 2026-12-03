@@ -1,6 +1,7 @@
 """
 Templates API endpoints
 """
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from app.services.node_service import NodeService
 from app.services.project_readme import default_project_readme
 from app.schemas.template import TemplateResponse, CreateTemplateData, CreateNodeFromTemplateData
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -50,23 +52,23 @@ def _seed_defaults() -> None:
         repo_root = os.path.normpath(os.path.join(current_file, '..', '..', '..', '..', '..'))
         assets_base = os.path.join(repo_root, 'assets', 'templates', 'nodes')
         src_empty = os.path.join(assets_base, 'Empty.md')
-        print(f"Looking for node template in: {src_empty}")
+        logger.debug('Looking for node template in: %s', src_empty)
         
         if os.path.exists(src_empty):
             if not empty_nodes_path.exists():
-                print(f"Copying node template to: {empty_nodes_path}")
+                logger.debug('Copying node template to: %s', empty_nodes_path)
                 with open(src_empty, 'r', encoding='utf-8') as f:
                     content = f.read()
                 empty_nodes_path.write_text(content, encoding='utf-8')
             if not empty_flat_path.exists():
-                print(f"Copying node template to: {empty_flat_path}")
+                logger.debug('Copying node template to: %s', empty_flat_path)
                 with open(src_empty, 'r', encoding='utf-8') as f:
                     content = f.read()
                 empty_flat_path.write_text(content, encoding='utf-8')
         else:
-            print(f"Node template not found: {src_empty}")
+            logger.warning('Node template not found: %s', src_empty)
     except Exception as e:
-        print(f"Error seeding node templates: {e}")
+        logger.warning('Error seeding node templates: %s', e)
 
     # Compiler templates: copy from repository assets (Markdown for all formats)
     try:
@@ -75,13 +77,13 @@ def _seed_defaults() -> None:
         current_file = os.path.abspath(__file__)
         repo_root = os.path.normpath(os.path.join(current_file, '..', '..', '..', '..', '..'))
         assets_compiler = os.path.join(repo_root, 'assets', 'templates', 'compiler')
-        print(f"Looking for compiler templates in: {assets_compiler}")
+        logger.debug('Looking for compiler templates in: %s', assets_compiler)
         
         for fmt in ['markdown', 'html', 'pdf', 'docx', 'epub', 'odt']:
             fmt_dir = os.path.join(root, 'templates', 'compiler', fmt)
             os.makedirs(fmt_dir, exist_ok=True)
             src_fmt = os.path.join(assets_compiler, fmt)
-            print(f"Checking format {fmt}: src={src_fmt}, dst={fmt_dir}")
+            logger.debug('Checking format %s: src=%s, dst=%s', fmt, src_fmt, fmt_dir)
             
             if os.path.exists(src_fmt) and os.path.isdir(src_fmt):
                 for filename in os.listdir(src_fmt):
@@ -89,17 +91,17 @@ def _seed_defaults() -> None:
                         src_file = os.path.join(src_fmt, filename)
                         dst_file = os.path.join(fmt_dir, filename)
                         if not os.path.exists(dst_file):
-                            print(f"Copying template: {src_file} -> {dst_file}")
+                            logger.debug('Copying template: %s -> %s', src_file, dst_file)
                             with open(src_file, 'r', encoding='utf-8') as f:
                                 content = f.read()
                             with open(dst_file, 'w', encoding='utf-8') as f:
                                 f.write(content)
                         else:
-                            print(f"Template already exists: {dst_file}")
+                            logger.debug('Template already exists: %s', dst_file)
             else:
-                print(f"Source format directory not found: {src_fmt}")
+                logger.warning('Source format directory not found: %s', src_fmt)
     except Exception as e:
-        print(f"Error seeding compiler templates: {e}")
+        logger.warning('Error seeding compiler templates: %s', e)
 
 
 def _require_admin(user: User):

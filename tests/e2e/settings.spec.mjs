@@ -1,7 +1,8 @@
 /**
  * Settings view, end to end (#107, #108): Appearance theme export, import, Save as Custom and
  * swatches; Profile Data Locations defaults and the restart prompt; Templates keeping edits and
- * restoring defaults, and new projects and Re-seed using the global templates (#201).
+ * restoring defaults, and new projects and Re-seed using the global templates (#201); the
+ * Console Log keeping, following, saving and clearing the backend output (#207).
  * One app and project for the file.
  */
 import { test as base, expect } from '@playwright/test';
@@ -278,5 +279,57 @@ test.describe('Settings → Templates (#201)', () => {
     await win.getByRole('button', { name: /Re-seed templates into this project/ }).click();
     await expect(win.getByText('Templates re-seeded into this project')).toBeVisible();
     expect(await fs.readFile(projectBasic, 'utf-8')).toContain('MY GLOBAL BASIC');
+  });
+});
+
+test.describe('Settings → Console Log (#207)', () => {
+  /** Send junk to the backend port; uvicorn logs "Invalid HTTP request received". */
+  async function pokeBackend(win) {
+    const { port } = await win.evaluate(() => window.electronAPI.getBackendStatus());
+    const net = await import('node:net');
+    await new Promise((resolve) => {
+      const sock = net.connect(port, '127.0.0.1', () => sock.write('NOT-HTTP console-log-e2e\r\n\r\n'));
+      const done = () => { clearTimeout(timer); sock.destroy(); resolve(); };
+      const timer = setTimeout(done, 3000);
+      sock.on('data', done);
+      sock.on('close', done);
+      sock.on('error', done);
+    });
+  }
+
+  test('shows earlier backend output, follows new lines, saves, clears, and keeps a log file', async ({ settings }) => {
+    const { app, win, tmp, profileDir } = settings;
+    await goTo(win, '#/settings/console-log');
+    const log = win.getByTestId('console-log');
+
+    // Lines from before the page was opened come from the main process buffer
+    await expect(log).toContainText('--- Backend starting');
+    await expect(log).toContainText('Uvicorn running on');
+
+    // New lines show up while the page is open
+    await pokeBackend(win);
+    await expect(log).toContainText('Invalid HTTP request received', { timeout: 10_000 });
+
+    // Save to file… writes what is shown
+    const saved = path.join(tmp, 'console.log');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, saved);
+    await win.getByRole('button', { name: 'Save to file…' }).click();
+    await expect.poll(async () => (await fs.readFile(saved, 'utf-8').catch(() => '')), { timeout: 10_000 })
+      .toContain('Invalid HTTP request received');
+
+    // Clear empties the view, and survives leaving and coming back
+    await win.getByRole('button', { name: 'Clear' }).click();
+    await expect(log).toContainText('No messages yet.');
+    await goTo(win, '#/settings/appearance');
+    await goTo(win, '#/settings/console-log');
+    await expect(win.getByTestId('console-log')).toContainText('No messages yet.');
+
+    // The log file in the profile keeps everything, including what was cleared
+    const file = path.join(profileDir, 'logs', 'backend.log');
+    await expect.poll(async () => (await fs.readFile(file, 'utf-8').catch(() => '')), { timeout: 10_000 })
+      .toContain('Invalid HTTP request received');
+    expect(await fs.readFile(file, 'utf-8')).toContain('--- Backend starting');
   });
 });

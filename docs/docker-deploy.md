@@ -38,7 +38,7 @@ Requirements: Docker 24+ with the Compose plugin.
 
 Then open `https://localhost`. The backend answers directly at `http://localhost:8000/health`.
 
-Compose passes only `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` and `DEBUG` to the backend. Add other settings from [the settings table](install-server.md#settings), such as OAuth credentials or `FRONTEND_URL`, to the `backend` service's `environment` list.
+Compose passes only `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `DEBUG` and `LOG_LEVEL` to the backend. Add other settings from [the settings table](install-server.md#settings), such as OAuth credentials or `FRONTEND_URL`, to the `backend` service's `environment` list.
 
 ## Data
 
@@ -47,6 +47,27 @@ Compose passes only `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` and `DEBUG` to the
 - Database and Redis: the `postgres_data` and `redis_data` Docker volumes.
 
 Back up `./git-repos`, `./uploads` and the database (`docker compose exec postgres pg_dump -U verbweaver verbweaver > backup.sql`).
+
+## Logs
+
+The backend writes its application log to standard output, one line per message with the time, level and source, for example:
+
+```
+2026-12-03 14:02:11,512 ERROR app.api.v1.endpoints.compiler: Font refresh failed
+Traceback (most recent call last):
+  ...
+```
+
+Errors include the full traceback. Read the log with `docker compose logs -f backend`, or collect it with your usual log tooling. Users never see these details in the app.
+
+To change what is logged, add these to the `backend` service's `environment` list:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
+| `LOG_FILE` | not set | Also write the log to this file, for example `/app/logs/backend.log`. Mount a volume there (`./logs:/app/logs`) to keep it. |
+| `LOG_MAX_BYTES` | `10485760` (10 MB) | Size at which `LOG_FILE` is rotated. |
+| `LOG_BACKUP_COUNT` | `5` | Rotated files to keep (`backend.log.1` … `.5`). |
 
 ## TLS
 
