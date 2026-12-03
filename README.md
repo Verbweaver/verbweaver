@@ -49,7 +49,7 @@ cd verbweaver
 
 On Windows, run `desktop\build-and-run.ps1` from PowerShell instead.
 
-The script runs `npm ci`, creates a Python virtual environment in `.venv`, builds the shared package, starts the frontend dev server on port 3000, and launches Electron, which starts the backend itself. It uses `python3.13`, `python3.12` or `python3.11` if found; set `PYTHON=/path/to/python` to choose another. Optional settings: `SKIP_INSTALL=true` skips `npm ci`, `REINSTALL_BACKEND=true` re-runs `pip install`, `START_BACKEND=false` stops Electron starting the backend, and `KEEP_FRONTEND=true` leaves the dev server running after Electron exits.
+The script runs `npm ci`, creates a Python virtual environment in `.venv`, builds the shared package, starts the frontend dev server on port 3000, and launches Electron, which starts the backend itself. It uses `python3.13`, `python3.12` or `python3.11` (on Windows, `py -3.13`, `-3.12` or `-3.11`) if found; set `PYTHON=/path/to/python` to choose another. Optional settings: `SKIP_INSTALL=true` skips `npm ci`, `REINSTALL_BACKEND=true` re-runs `pip install`, `START_BACKEND=false` stops Electron starting the backend, and `KEEP_FRONTEND=true` leaves the dev server running after Electron exits.
 
 To run the pieces by hand:
 
