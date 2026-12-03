@@ -2,6 +2,7 @@
 Node service for managing nodes as Markdown files in Git repositories.
 Implements the unified model where nodes, tasks, and files are all the same thing.
 """
+import logging
 import os
 import re
 import yaml
@@ -14,6 +15,8 @@ import shutil
 from app.models import Project
 from app.services.git_service import GitService
 from app.services.project_paths import resolve_in_project
+
+logger = logging.getLogger(__name__)
 
 
 class NodeService:
@@ -42,12 +45,22 @@ class NodeService:
         sanitized = re.sub(r'-+', '-', sanitized)
         return sanitized
     
-    async def parse_markdown_with_frontmatter(self, content: str) -> Tuple[Dict[str, Any], str]:
-        """Parse Markdown content with YAML front matter."""
+    async def parse_markdown_with_frontmatter(self, content: str, source: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+        """Parse Markdown content with YAML front matter.
+
+        Front matter that is invalid YAML, or valid YAML but not `key: value` fields
+        (a list, a bare value), is ignored: no metadata, and the whole file is the content.
+        """
         match = re.match(r'^---\n(.*?)\n---\n(.*)$', content, re.DOTALL)
         if match:
             try:
                 metadata = yaml.safe_load(match.group(1)) or {}
+                if not isinstance(metadata, dict):
+                    logger.warning(
+                        "Ignored front matter in %s: expected key: value fields, got a %s",
+                        source or "a page", type(metadata).__name__,
+                    )
+                    return {}, content
                 # Normalize position keys: accept quoted or coerced keys and ensure numeric values
                 try:
                     pos = metadata.get('position')
@@ -145,7 +158,7 @@ class NodeService:
             try:
                 async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
                     file_content = await f.read()
-                parsed_metadata, parsed_content = await self.parse_markdown_with_frontmatter(file_content)
+                parsed_metadata, parsed_content = await self.parse_markdown_with_frontmatter(file_content, source=path)
                 metadata.update(parsed_metadata)
                 content = parsed_content
             except Exception:
@@ -157,7 +170,7 @@ class NodeService:
                 try:
                     async with aiofiles.open(metadata_path, 'r', encoding='utf-8') as f:
                         metadata_content = await f.read()
-                    parsed_metadata, _ = await self.parse_markdown_with_frontmatter(metadata_content)
+                    parsed_metadata, _ = await self.parse_markdown_with_frontmatter(metadata_content, source=f"{path}.metadata.md")
                     metadata.update(parsed_metadata)
                 except Exception:
                     pass
@@ -174,6 +187,7 @@ class NodeService:
             except Exception:
                 pass
         
+        task = metadata.get('task')
         return {
             'path': path,
             'name': name,
@@ -187,8 +201,8 @@ class NodeService:
             },
             # Preserve raw metadata.links; softLinks will be normalized where nodes are aggregated
             'softLinks': metadata.get('links', []),
-            'hasTask': 'task' in metadata,
-            'taskStatus': metadata.get('task', {}).get('status') if 'task' in metadata else None
+            'hasTask': isinstance(task, dict),
+            'taskStatus': task.get('status') if isinstance(task, dict) else None
         }
     
     async def create_node(self, parent_path: str, name: str, node_type: str, 

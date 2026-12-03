@@ -121,7 +121,7 @@ async def read_file(
             return FileContent(
                 path=node["path"],
                 name=node["name"],
-                content=node.get("content", ""),
+                content=node.get("content") or "",
                 metadata=node["metadata"],
                 is_directory=False,
                 is_markdown=node["isMarkdown"]
@@ -181,7 +181,7 @@ async def write_file(
         return FileContent(
             path=updated_node["path"],
             name=updated_node["name"],
-            content=updated_node.get("content", ""),
+            content=updated_node.get("content") or "",
             metadata=updated_node["metadata"],
             is_directory=updated_node["isDirectory"],
             is_markdown=updated_node["isMarkdown"]
@@ -232,7 +232,7 @@ async def create_file(
         return FileContent(
             path=created_node["path"],
             name=created_node["name"],
-            content=created_node.get("content", ""),
+            content=created_node.get("content") or "",
             metadata=created_node["metadata"],
             is_directory=created_node["isDirectory"],
             is_markdown=created_node["isMarkdown"]
