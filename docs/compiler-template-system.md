@@ -847,6 +847,9 @@ Format-specific conversion errors are handled gracefully:
 **Pandoc or the PDF engine not found:**
 - Open **Settings → Dependencies** and follow [Export Tools](dependency-checker.md).
 
+**PDF export fails with another message:**
+- The message shows the PDF engine's own error. In the desktop app, **Settings → Console Log** has the full output.
+
 **Template validation errors:**
 - Check for balanced `$` delimiters
 - Verify loop syntax: `$for(var)$...$endfor$`

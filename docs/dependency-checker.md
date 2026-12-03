@@ -36,4 +36,6 @@ You can also install them from a terminal:
 | Fedora | `sudo dnf install pandoc` | `sudo dnf install texlive-xetex` |
 
 With MiKTeX on Windows, open **MiKTeX Console → Settings → General** and set **Install missing packages on-the-fly** to **Always**. Otherwise some PDF exports stop with a "file not found" error.
+
+On a new MiKTeX install, also click **Check for updates** in MiKTeX Console once. Until you do, MiKTeX won't make PDFs.
 <!-- /only -->
