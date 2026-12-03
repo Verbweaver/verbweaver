@@ -31,8 +31,9 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
+          # Docker Hub only when its secrets are set; without them the push would be denied.
           images: |
-            docker.io/${{ env.DOCKERHUB_OWNER }}/verbweaver-backend
+            name=docker.io/${{ env.DOCKERHUB_OWNER }}/verbweaver-backend,enable=${{ env.DOCKERHUB_USERNAME != '' }}
             ghcr.io/${{ github.repository_owner }}/verbweaver-backend
           tags: |
             type=semver,pattern=v{{version}}

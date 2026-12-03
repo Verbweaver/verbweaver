@@ -7,14 +7,26 @@ on:
 jobs:
   homebrew:
     runs-on: ubuntu-latest
+    env:
+      # Tap repository (e.g. Verbweaver/homebrew-tap) and a token that can push to it.
+      # Until both are set, the job skips with a notice. See dev-docs/RELEASE_CHECKLIST.md.
+      TAP_REPO: ${{ secrets.HOMEBREW_TAP_REPO }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
+      - name: Skip when the Homebrew tap secrets are not set
+        if: env.TAP_REPO == '' || env.TAP_TOKEN == ''
+        shell: bash
+        run: echo "::notice::HOMEBREW_TAP_REPO or HOMEBREW_TAP_TOKEN is not set; skipping the Homebrew cask update."
+
       - name: Checkout tap repository
+        if: env.TAP_REPO != '' && env.TAP_TOKEN != ''
         uses: actions/checkout@v6
         with:
-          repository: ${{ secrets.HOMEBREW_TAP_REPO }}
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ env.TAP_TOKEN }}
 
       - name: Update cask file
+        if: env.TAP_REPO != '' && env.TAP_TOKEN != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -55,6 +67,7 @@ jobs:
           cat "$CASK_FILE"
 
       - name: Commit and push
+        if: env.TAP_REPO != '' && env.TAP_TOKEN != ''
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"

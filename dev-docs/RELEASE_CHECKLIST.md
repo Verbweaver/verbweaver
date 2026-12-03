@@ -23,12 +23,12 @@ Signing steps are skipped when a secret is missing, so an unsigned build still s
   - [ ] `APPLE_ID`
   - [ ] `APPLE_APP_SPECIFIC_PASSWORD`
   - [ ] `APPLE_TEAM_ID`
-- [ ] Homebrew tap (`publish-homebrew.yml`)
+- [ ] Homebrew tap (`publish-homebrew.yml`; if either secret is missing, the Homebrew job is skipped)
   - [ ] `HOMEBREW_TAP_REPO`
   - [ ] `HOMEBREW_TAP_TOKEN` (token with push access to the tap)
 - [ ] winget (`publish-winget.yml`)
   - [ ] `WINGET_TOKEN` (classic token with `public_repo` scope; if it is missing, the winget job is skipped)
-- [ ] Docker Hub (`publish-docker.yml`; GHCR uses `GITHUB_TOKEN`)
+- [ ] Docker Hub (`publish-docker.yml`; GHCR uses `GITHUB_TOKEN`; without `DOCKERHUB_USERNAME`, images go to GHCR only)
   - [ ] `DOCKERHUB_ORG`
   - [ ] `DOCKERHUB_USERNAME`
   - [ ] `DOCKERHUB_TOKEN`
@@ -43,7 +43,7 @@ Signing steps are skipped when a secret is missing, so an unsigned build still s
   - [ ] Windows: `Verbweaver-Setup-X.Y.Z.exe`
   - [ ] macOS: `Verbweaver-vX.Y.Z-arm64.dmg` and `-x64.dmg`, plus the matching `.zip` files
   - [ ] Linux: `.AppImage`, `.deb` and `.rpm`
-- [ ] Server packages: `verbweaver-backend_vX.Y.Z_amd64.deb` and `.rpm`, built by `publish-deb-rpm.yml`
+- [ ] Server packages: `verbweaver-backend_X.Y.Z_amd64.deb` and `.rpm`, built by `publish-deb-rpm.yml`
 
 ## 3) Backend bundling (desktop)
 - [ ] Local test: `cd backend && pyinstaller --onefile entry.py --name verbweaver-backend`
