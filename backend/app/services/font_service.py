@@ -85,19 +85,37 @@ _font_cache: Optional[List[str]] = None
 _font_lock = threading.Lock()
 
 
-def _fonts_from_fc_list() -> Optional[List[str]]:
+# Don't flash a console window when the packaged (windowless) backend runs fc-list.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform.startswith("win") else {}
+
+
+def _run_fc_list(args: List[str]) -> Optional[str]:
+    """fc-list's output, or None if it isn't installed or fails.
+
+    fontconfig writes UTF-8, so decode it as UTF-8 ourselves. Text mode would use the
+    Windows code page, and one undecodable byte (MiKTeX ships fc-list) left stdout
+    as None and broke the font list (#199).
+    """
     exe = shutil.which("fc-list")
     if not exe:
         return None
     try:
-        result = subprocess.run([exe, ":", "family"], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([exe, *args], capture_output=True, timeout=30, **_NO_WINDOW)
     except Exception as e:
         logger.warning(f"fc-list failed: {e}")
         return None
-    if result.returncode != 0:
+    if result.returncode != 0 or result.stdout is None:
+        logger.warning(f"fc-list exited with code {result.returncode}")
+        return None
+    return result.stdout.decode("utf-8", errors="replace")
+
+
+def _fonts_from_fc_list() -> Optional[List[str]]:
+    out = _run_fc_list([":", "family"])
+    if out is None:
         return None
     names: Set[str] = set()
-    for line in result.stdout.splitlines():
+    for line in out.splitlines():
         # One font can list several family names ("Cantarell,Cantarell Light"):
         # the first is the main family, the rest are style-specific aliases.
         first = line.split(",")[0].strip()
@@ -191,20 +209,12 @@ def _font_files(refresh: bool = False) -> List[tuple]:
         if _font_files_cache is not None and not refresh:
             return _font_files_cache
         rows: List[tuple] = []
-        exe = shutil.which("fc-list")
-        if exe:
-            try:
-                out = subprocess.run(
-                    [exe, "--format", "%{family[0]}\t%{style[0]}\t%{variable}\t%{file}\n"],
-                    capture_output=True, text=True, timeout=30,
-                ).stdout
-                for line in out.splitlines():
-                    parts = line.split("\t")
-                    if len(parts) == 4 and parts[0]:
-                        family, style, variable, path = parts
-                        rows.append((family.strip(), style.strip().lower(), variable.strip() in ("True", "1"), path))
-            except Exception as e:
-                logger.warning(f"fc-list failed: {e}")
+        out = _run_fc_list(["--format", "%{family[0]}\t%{style[0]}\t%{variable}\t%{file}\n"])
+        for line in (out or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4 and parts[0]:
+                family, style, variable, path = parts
+                rows.append((family.strip(), style.strip().lower(), variable.strip() in ("True", "1"), path))
         _font_files_cache = rows
         return rows
 

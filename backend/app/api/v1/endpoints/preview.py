@@ -104,7 +104,7 @@ async def preview_markdown(
     try:
         # Verify pandoc availability (PATH is augmented by Electron main when packaged)
         try:
-            _chk = subprocess.run(["pandoc", "--version"], text=True, capture_output=True)
+            _chk = subprocess.run(["pandoc", "--version"], text=True, encoding="utf-8", errors="replace", capture_output=True)
             if _chk.returncode != 0:
                 raise FileNotFoundError("pandoc --version returned non-zero")
         except FileNotFoundError:
@@ -218,7 +218,7 @@ async def preview_markdown(
             if project_root:
                 result = subprocess.run(
                     cmd + [temp_file_path],
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     capture_output=True,
                     cwd=project_root,
                     env=os.environ
@@ -228,7 +228,7 @@ async def preview_markdown(
                 result = subprocess.run(
                     cmd,
                     input=normalized_markdown,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     capture_output=True,
                     env=os.environ
                 )
