@@ -1170,7 +1170,7 @@ class TemplateService:
         """Convert markdown content to target format using Pandoc"""
         try:
             # Check if Pandoc is available (PATH is augmented by Electron main)
-            result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True)
+            result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode != 0:
                 return False, "Pandoc is not installed. Please install Pandoc to use this feature."
             
@@ -1256,7 +1256,7 @@ class TemplateService:
                     # --css replaces Pandoc's default EPUB stylesheet, so pass both
                     default_css = subprocess.run(
                         ['pandoc', '--print-default-data-file', 'epub.css'],
-                        capture_output=True, text=True,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
                     )
                     if default_css.returncode == 0 and default_css.stdout:
                         default_css_path = _write_temp_file(default_css.stdout, '.css')
@@ -1278,7 +1278,7 @@ class TemplateService:
                     cmd.append(f'--lua-filter={filter_file_path}')
                     # Prefer tectonic if available on PATH (bundled or system), otherwise xelatex/pdflatex
                     try:
-                        tect = subprocess.run(['tectonic', '--version'], capture_output=True, text=True)
+                        tect = subprocess.run(['tectonic', '--version'], capture_output=True, text=True, encoding="utf-8", errors="replace")
                         if tect.returncode == 0:
                             cmd.extend(['--pdf-engine=tectonic'])
                         else:
@@ -1307,9 +1307,9 @@ class TemplateService:
                 
                 # Run pandoc with working directory if provided
                 if working_dir:
-                    result = subprocess.run(cmd, capture_output=True, text=True, cwd=working_dir)
+                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=working_dir)
                 else:
-                    result = subprocess.run(cmd, capture_output=True, text=True)
+                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
                 
                 if result.returncode != 0:
                     error_msg = result.stderr.strip()
@@ -1323,9 +1323,9 @@ class TemplateService:
                         cmd.append('--pdf-engine=pdflatex')
                         logger.debug(f"Retrying with pdflatex: {' '.join(cmd)}")
                         if working_dir:
-                            result = subprocess.run(cmd, capture_output=True, text=True, cwd=working_dir)
+                            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=working_dir)
                         else:
-                            result = subprocess.run(cmd, capture_output=True, text=True)
+                            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
                         if result.returncode != 0:
                             logger.error(f"Pandoc PDF conversion failed with pdflatex: {result.stderr}")
                             return False, (friendly_font_error(error_msg) or friendly_font_error(result.stderr)
