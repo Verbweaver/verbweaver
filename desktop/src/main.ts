@@ -768,6 +768,19 @@ function createWindow() {
   });
 }
 
+// Send a menu event to the renderer. On macOS the menu stays usable after the
+// window is closed, so open a new window first and wait until it has loaded.
+function sendToWindow(channel: string) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel);
+    return;
+  }
+  createWindow();
+  mainWindow?.webContents.once('did-finish-load', () => {
+    mainWindow?.webContents.send(channel);
+  });
+}
+
 // Create app menu
 function createMenu() {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -779,11 +792,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+N',
           click: () => {
             console.log('New Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-new-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-new-project');
           }
         },
         {
@@ -791,11 +800,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+O',
           click: () => {
             console.log('Open Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-open-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-open-project');
           }
         },
         { type: 'separator' },
@@ -804,11 +809,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+,',
           click: () => {
             console.log('Settings menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-settings');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-settings');
           }
         },
         { type: 'separator' },
@@ -873,13 +874,19 @@ function createMenu() {
         {
           label: 'About',
           click: () => {
-            dialog.showMessageBox(mainWindow!, {
+            const aboutOptions: Electron.MessageBoxOptions = {
               type: 'info',
               title: 'About Verbweaver',
               message: 'Verbweaver Desktop',
               detail: `Version: ${app.getVersion()}\nElectron: ${process.versions.electron}\nNode: ${process.versions.node}`,
               buttons: ['OK']
-            });
+            };
+            // On macOS the window may be closed while the menu is still usable
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              dialog.showMessageBox(mainWindow, aboutOptions);
+            } else {
+              dialog.showMessageBox(aboutOptions);
+            }
           }
         }
       ]
@@ -3264,6 +3271,15 @@ app.whenReady().then(async () => {
   createWindow();
   createMenu();
   setupIpcHandlers();
+
+  // macOS keeps the app running after its last window closes; clicking the
+  // Dock icon should open a new window. IPC handlers, menu and backend are
+  // still alive, so only the window is recreated.
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
   setupAutoUpdater();
   // Persist userData path early so renderer can derive defaults
   try { store.set('userDataPath', app.getPath('userData')); } catch {}
