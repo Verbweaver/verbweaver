@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, IpcRendererEvent, webUtils } from 'electron';
-import type { ElectronAPI, FileChangeEvent } from '@verbweaver/shared';
+import type { BackendLogEntry, ElectronAPI, FileChangeEvent } from '@verbweaver/shared';
 
 
 // Expose protected methods that allow the renderer process to use
@@ -31,6 +31,8 @@ const electronAPI: ElectronAPI = {
   pruneRecentProjects: () => ipcRenderer.invoke('project:pruneRecent'),
   reseedTemplates: (projectPath: string) => ipcRenderer.invoke('project:reseedTemplates', projectPath),
   seedGlobalTemplates: (baseDir?: string) => ipcRenderer.invoke('templates:seedGlobalDefaults', baseDir),
+  describeTemplateDefaults: (baseDir?: string) => ipcRenderer.invoke('templates:describeDefaults', baseDir),
+  restoreTemplateDefaults: (baseDir?: string, paths?: string[]) => ipcRenderer.invoke('templates:restoreDefaults', baseDir, paths),
   
   // Git operations
   gitInit: (projectPath: string) => ipcRenderer.invoke('git:init', projectPath),
@@ -77,10 +79,14 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.on('project:opened', callback);
     return () => ipcRenderer.removeListener('project:opened', callback);
   },
-  onBackendLog: (callback: (event: IpcRendererEvent, log: string) => void) => {
+  onBackendLog: (callback: (event: IpcRendererEvent, entry: BackendLogEntry) => void) => {
     ipcRenderer.on('backend:log', callback);
     return () => ipcRenderer.removeListener('backend:log', callback);
   },
+  getBackendLog: () => ipcRenderer.invoke('backendLog:get'),
+  clearBackendLog: () => ipcRenderer.invoke('backendLog:clear'),
+  saveBackendLog: () => ipcRenderer.invoke('backendLog:save'),
+  openBackendLogFolder: () => ipcRenderer.invoke('backendLog:openFolder'),
   
   // Menu events
   onMenuNewProject: (callback: () => void) => {

@@ -23,6 +23,8 @@ import * as fs from 'fs/promises';
 import matter from 'gray-matter';
 import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
+import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
+import { BackendLog } from './backendLog';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -261,6 +263,22 @@ function setCurrentProject(projectPath: string): void {
 }
 
 let mainWindow: BrowserWindow | null = null;
+
+// Backend console log (#207): recent lines in memory for Settings > Console Log,
+// and a size-capped copy in <userData>/logs/backend.log. Created on first use,
+// once the userData path is settled.
+let backendLogInstance: BackendLog | null = null;
+function backendLogDir(): string {
+  return join(app.getPath('userData'), 'logs');
+}
+function getBackendLogStore(): BackendLog {
+  if (!backendLogInstance) {
+    backendLogInstance = new BackendLog(backendLogDir(), (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('backend:log', entry);
+    });
+  }
+  return backendLogInstance;
+}
 let backendProcess: ChildProcess | null = null;
 let backendPort: number | null = null;
 // Track uvicorn child pid if printed ("Started server process [PID]") so we can kill it explicitly
@@ -280,19 +298,44 @@ async function resolveTemplatesDefaultsRoot(): Promise<string | null> {
   return null;
 }
 
-async function copyTree(src: string, dst: string) {
-  const entries = await fs.readdir(src, { withFileTypes: true });
-  for (const e of entries) {
-    const s = path.join(src, e.name);
-    const d = path.join(dst, e.name);
-    if (e.isDirectory()) {
-      await fs.mkdir(d, { recursive: true });
-      await copyTree(s, d);
-    } else {
-      await fs.mkdir(path.dirname(d), { recursive: true });
-      await fs.copyFile(s, d);
-    }
+// The global templates folder (Settings → Templates → Folder)
+function globalTemplatesBase(): string {
+  return (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates');
+}
+
+// Bring the global templates up to date with the shipped defaults (adds missing ones and updates
+// untouched ones; never replaces the user's edits), then say where to copy templates from.
+async function prepareGlobalTemplates(base = globalTemplatesBase()) {
+  const defaults = await resolveTemplatesDefaultsRoot();
+  if (defaults) {
+    try { await syncGlobalTemplates(base, defaults); } catch (e) { console.warn('Failed to sync global templates:', e); }
   }
+  return { base, defaults, sources: await templateSources(base, defaults) };
+}
+
+function renderProjectReadme(raw: string, name: string, description?: string): string {
+  return raw
+    .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, () => name)
+    .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, () => (description || '').trim());
+}
+
+// Write README.md into a project from the template. Keeps an existing README unless overwrite is set.
+async function writeProjectReadme(
+  projectPath: string,
+  name: string,
+  description: string | undefined,
+  globalBase: string,
+  overwrite: boolean,
+): Promise<boolean> {
+  const dst = join(projectPath, 'README.md');
+  if (!overwrite) {
+    try { await fs.stat(dst); return false } catch {}
+  }
+  const src = (await templateSources(globalBase, await resolveTemplatesDefaultsRoot())).readme;
+  if (!src) return false;
+  const raw = await fs.readFile(src, 'utf-8');
+  await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
+  return true;
 }
 
 const BACKEND_STARTUP_TIMEOUT = 60000; // 60 seconds
@@ -474,7 +517,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
       // Development: try to use a local Python + uvicorn
       // Try to use virtual environment first, then fall back to system Python
       let pythonExecutable: string | null = null;
-      // Venv may live at the repo root (setup-backend.ps1 / build-and-run.sh) or in backend/ (README),
+      // Venv may live at the repo root (desktop/build-and-run.ps1 / .sh) or in backend/ (README),
       // with a Windows (Scripts/python.exe) or POSIX (bin/python) layout.
       const venvPythonCandidates = [
         join(backendPath, '..', '.venv', 'Scripts', 'python.exe'),
@@ -529,6 +572,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
     }
 
     const currentProcess = backendProcess;
+    getBackendLogStore().note(`--- Backend starting (Verbweaver ${app.getVersion()}, port ${port}) ---`);
 
     // Settle start-up once: ready, spawn error, early exit, or timeout
     let settled = false;
@@ -554,7 +598,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.stdout?.on('data', (data) => {
       console.log(`Backend: ${data}`);
-      mainWindow?.webContents.send('backend:log', data.toString());
+      getBackendLogStore().append('stdout', data);
       try {
         const m = /Started server process \[(\d+)\]/.exec(String(data));
         if (m && m[1]) backendServerPid = parseInt(m[1], 10);
@@ -568,7 +612,7 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.stderr?.on('data', (data) => {
       console.error(`Backend Error: ${data}`);
-      mainWindow?.webContents.send('backend:log', `ERROR: ${data}`);
+      getBackendLogStore().append('stderr', data);
       // Keep the last few stderr lines to explain an early exit
       recentStderr.push(...String(data).split(/\r?\n/).filter((line) => line.trim()));
       if (recentStderr.length > 20) recentStderr.splice(0, recentStderr.length - 20);
@@ -590,6 +634,8 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
 
     currentProcess.on('exit', (code) => {
       console.log(`Backend process exited with code ${code}`);
+      getBackendLogStore().flush();
+      getBackendLogStore().note(`--- Backend exited (code ${code}) ---`);
       backendProcess = null;
       backendPort = null;
       backendServerPid = null;
@@ -722,6 +768,19 @@ function createWindow() {
   });
 }
 
+// Send a menu event to the renderer. On macOS the menu stays usable after the
+// window is closed, so open a new window first and wait until it has loaded.
+function sendToWindow(channel: string) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel);
+    return;
+  }
+  createWindow();
+  mainWindow?.webContents.once('did-finish-load', () => {
+    mainWindow?.webContents.send(channel);
+  });
+}
+
 // Create app menu
 function createMenu() {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -733,11 +792,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+N',
           click: () => {
             console.log('New Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-new-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-new-project');
           }
         },
         {
@@ -745,11 +800,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+O',
           click: () => {
             console.log('Open Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-open-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-open-project');
           }
         },
         { type: 'separator' },
@@ -758,11 +809,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+,',
           click: () => {
             console.log('Settings menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-settings');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-settings');
           }
         },
         { type: 'separator' },
@@ -827,13 +874,19 @@ function createMenu() {
         {
           label: 'About',
           click: () => {
-            dialog.showMessageBox(mainWindow!, {
+            const aboutOptions: Electron.MessageBoxOptions = {
               type: 'info',
               title: 'About Verbweaver',
               message: 'Verbweaver Desktop',
               detail: `Version: ${app.getVersion()}\nElectron: ${process.versions.electron}\nNode: ${process.versions.node}`,
               buttons: ['OK']
-            });
+            };
+            // On macOS the window may be closed while the menu is still usable
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              dialog.showMessageBox(mainWindow, aboutOptions);
+            } else {
+              dialog.showMessageBox(aboutOptions);
+            }
           }
         }
       ]
@@ -1414,81 +1467,15 @@ function setupIpcHandlers() {
       
       // README.md: do not generate; copy from templates if present
 
-      // Seed templates from the global templates directory if configured
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string) 
-        || join(app.getPath('userData'), 'templates');
+      // Copy the global templates (Settings → Templates) into the project, after bringing them up
+      // to date with the shipped defaults; fall back to the shipped defaults if there are none
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (await exists(userTemplatesRoot)) return userTemplatesRoot;
-        if (defaults) return defaults;
-        return null;
-      };
-
-      // If user's global templates are missing, copy from defaults (repo assets in dev; packaged in prod)
+      // README from the global template, else the shipped default
       try {
-        const userTemplatesRoot = userGlobalTemplatesBase;
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Seed if base doesn't exist or lacks compiler/nodes
-        const needsSeed = !(await exists(userTemplatesRoot))
-          || !(await exists(path.join(userTemplatesRoot, 'compiler')))
-          || !(await exists(path.join(userTemplatesRoot, 'nodes')))
-          || !(await exists(path.join(userTemplatesRoot, 'project')))
-        if (needsSeed && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
+        await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, true);
       } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      // Choose source root and copy
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? userGlobalTemplatesBase;
-
-      // Copy README from templates if found (support projects/ or project/ and nested under templates/)
-      try {
-        const candidates = [
-          join(srcTemplates, 'projects', 'README.md'),
-          join(srcTemplates, 'project', 'README.md'),
-          join(srcTemplates, 'templates', 'projects', 'README.md'),
-          join(srcTemplates, 'templates', 'project', 'README.md'),
-        ];
-        for (const c of candidates) {
-          try {
-            await fs.access(c);
-            // Copy then substitute placeholders for project name/description
-            const dst = join(projectPath, 'README.md');
-            const raw = await fs.readFile(c, 'utf-8');
-            const replaced = raw
-              .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, projectName)
-              .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, (projectDescription || '').trim());
-            await ensureDir(path.dirname(dst));
-            await fs.writeFile(dst, replaced, 'utf-8');
-            break;
-          } catch {}
-        }
-        // If not found, skip creating README; user can add later or via reseed
-      } catch (e) {
-        console.warn('Failed to copy README from templates:', e);
-      }
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
-
-      async function ensureDir(p: string) {
-        await fs.mkdir(p, { recursive: true });
-      }
-
-      async function copyFileOverwrite(src: string, dst: string) {
-        await ensureDir(path.dirname(dst));
-        await fs.copyFile(src, dst);
+        console.warn('Failed to write README from templates:', e);
       }
 
       async function copyTemplatesRecursive(srcRoot: string, dstRoot: string) {
@@ -1498,34 +1485,14 @@ function setupIpcHandlers() {
           if (entry.isDirectory()) {
             await copyTemplatesRecursive(srcPath, path.join(dstRoot, entry.name));
           } else {
-            await copyFileOverwrite(srcPath, path.join(dstRoot, entry.name));
+            await fs.mkdir(dstRoot, { recursive: true });
+            await fs.copyFile(srcPath, path.join(dstRoot, entry.name));
           }
         }
       }
 
-      // Copy only node templates into project/templates/nodes and compiler templates as-is
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyTemplatesRecursive(srcNodes, join(templatesDir, 'nodes'));
-      } else if (await pathExists(srcTemplates)) {
-        // Legacy: if user kept templates/*.md directly, migrate them into templates/nodes/
-        const entries = await fs.readdir(srcTemplates, { withFileTypes: true });
-        for (const entry of entries) {
-          const srcPath = path.join(srcTemplates, entry.name);
-          if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-            await copyFileOverwrite(srcPath, join(templatesDir, 'nodes', entry.name));
-          }
-        }
-      }
-
-      // Copy compiler templates subtree if present (handle both rooted-at-base and nested under base/templates)
-      let srcCompiler = join(srcTemplates, 'compiler');
-      if (!(await pathExists(srcCompiler))) {
-        srcCompiler = join(srcTemplates, 'templates', 'compiler');
-      }
-      if (await pathExists(srcCompiler)) {
-        await copyTemplatesRecursive(srcCompiler, join(templatesDir, 'compiler'));
-      }
+      if (sources.nodes) await copyTemplatesRecursive(sources.nodes, join(templatesDir, 'nodes'));
+      if (sources.compiler) await copyTemplatesRecursive(sources.compiler, join(templatesDir, 'compiler'));
 
       // Do not auto-generate Empty.md; only copy templates that exist in defaults
       
@@ -1618,44 +1585,9 @@ function setupIpcHandlers() {
       const templatesDir = join(projectPath, 'templates');
       await fs.mkdir(templatesDir, { recursive: true });
 
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string)
-        || join(app.getPath('userData'), 'templates');
+      // Same source as a new project: the global templates, brought up to date with the defaults
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Prefer base if it looks like a templates root (has compiler or nodes)
-        const baseHasTemplates = (await (async () => {
-          const c = path.join(userGlobalTemplatesBase, 'compiler');
-          const n = path.join(userGlobalTemplatesBase, 'nodes');
-          return (await exists(c)) || (await exists(n));
-        })());
-        if (baseHasTemplates) return userGlobalTemplatesBase;
-        if (defaults) return defaults;
-        return userGlobalTemplatesBase; // fallback to base even if empty
-      };
-
-      // If user's global templates are missing, seed from defaults before reseed
-      try {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (!(await exists(userTemplatesRoot)) && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
-      } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? join(userGlobalTemplatesBase, 'templates');
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
       async function ensureDir(p: string) { await fs.mkdir(p, { recursive: true }); }
       async function copyFileOverwrite(src: string, dst: string) {
         await ensureDir(path.dirname(dst));
@@ -1674,16 +1606,14 @@ function setupIpcHandlers() {
       }
 
       // Copy node templates
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyRecursive(srcNodes, join(templatesDir, 'nodes'));
+      if (sources.nodes) {
+        await copyRecursive(sources.nodes, join(templatesDir, 'nodes'));
       }
 
       // Copy compiler templates (ensure default ones exist if missing)
-      const srcCompiler = join(srcTemplates, 'compiler');
       const dstCompiler = join(templatesDir, 'compiler');
-      if (await pathExists(srcCompiler)) {
-        await copyRecursive(srcCompiler, dstCompiler);
+      if (sources.compiler) {
+        await copyRecursive(sources.compiler, dstCompiler);
       }
       // If compiler folder is still empty/missing, seed minimal defaults for markdown/pdf/docx/html/epub/odt
       try {
@@ -1892,6 +1822,20 @@ function setupIpcHandlers() {
         }
       } catch {}
 
+      // README: write it only if the project has none (never replace the user's own)
+      try {
+        let name = path.basename(projectPath);
+        let description: string | undefined;
+        try {
+          const cfg = JSON.parse(await fs.readFile(join(projectPath, '.verbweaver', 'project.json'), 'utf-8'));
+          if (typeof cfg?.name === 'string' && cfg.name.trim()) name = cfg.name;
+          if (typeof cfg?.description === 'string') description = cfg.description;
+        } catch {}
+        await writeProjectReadme(projectPath, name, description, userGlobalTemplatesBase, false);
+      } catch (e) {
+        console.warn('Failed to write README during reseed:', e);
+      }
+
       return { success: true };
     } catch (e) {
       console.error('Failed to reseed templates for desktop project:', e);
@@ -1900,40 +1844,32 @@ function setupIpcHandlers() {
   });
 
   // Seed global templates directory from defaults (repo assets in dev; packaged in prod)
+  // Settings → Templates: add missing global templates and update untouched ones (never replaces edits)
   ipc.handle('templates:seedGlobalDefaults', async (_evt, baseDir?: string) => {
     try {
-      const base = baseDir || (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates')
-      const dstRoot = base
+      const base = baseDir || globalTemplatesBase()
       const defaults = await resolveTemplatesDefaultsRoot()
       if (!defaults) return { success: false, message: 'No defaults found' }
-      try { await fs.mkdir(dstRoot, { recursive: true }) } catch {}
-      // Always copy defaults (overwrite policy mirrors reseed/new project logic)
-      // Copy compiler and nodes into base/templates/**
-      const srcCompiler = join(defaults, 'compiler')
-      const srcNodes = join(defaults, 'nodes')
-      const dstTemplates = join(dstRoot, 'templates')
-      try { await fs.mkdir(dstTemplates, { recursive: true }) } catch {}
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcCompiler)) {
-        await copyTree(srcCompiler, join(dstTemplates, 'compiler'))
-      }
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcNodes)) {
-        await copyTree(srcNodes, join(dstTemplates, 'nodes'))
-      }
-      // Also seed project README
-      const projectsDefaults = join(defaults, 'projects')
-      const projectDst = join(dstRoot, 'project')
-      try { await fs.mkdir(projectDst, { recursive: true }) } catch {}
-      try {
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } }
-        if (await exists(projectsDefaults)) {
-          await copyTree(projectsDefaults, projectDst)
-        }
-      } catch {}
-      return { success: true }
+      const result = await syncGlobalTemplates(base, defaults)
+      return { success: true, ...result }
     } catch (e) {
       console.warn('templates:seedGlobalDefaults failed:', e)
       return { success: false, message: String(e) }
     }
+  })
+
+  // Which global templates have a shipped default, and which differ from it
+  ipc.handle('templates:describeDefaults', async (_evt, baseDir?: string) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) return { withDefault: [], changed: [] }
+    return describeDefaults(baseDir || globalTemplatesBase(), defaults)
+  })
+
+  // Replace global templates with the shipped defaults: the given ones, or every changed one
+  ipc.handle('templates:restoreDefaults', async (_evt, baseDir?: string, paths?: string[]) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) throw new Error('No default templates found')
+    return { restored: await restoreDefaults(baseDir || globalTemplatesBase(), defaults, paths) }
   })
 
   ipc.handle('project:open', async (_, projectPath: string) => {
@@ -3042,6 +2978,34 @@ function setupIpcHandlers() {
     try { shell.showItemInFolder(itemPath); } catch (e) { console.warn('showItemInFolder failed:', e); }
   });
 
+  // Backend console log (Settings > Console Log, #207)
+  ipc.handle('backendLog:get', () => getBackendLogStore().getLines());
+  ipc.handle('backendLog:clear', () => { getBackendLogStore().clear(); });
+  ipc.handle('backendLog:save', async () => {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const result = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: dialogDefaultPath(`verbweaver-backend-${stamp}.log`),
+      filters: [
+        { name: 'Log file', extensions: ['log', 'txt'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (!result.canceled && result.filePath) {
+      await writeFile(result.filePath, getBackendLogStore().toText(), 'utf-8');
+      rememberDialogDir(result.filePath);
+    }
+    return { canceled: result.canceled, filePath: result.filePath };
+  });
+  ipc.handle('backendLog:openFolder', async () => {
+    const dir = backendLogDir();
+    try {
+      await mkdir(dir, { recursive: true });
+      return await shell.openPath(dir);
+    } catch (e) {
+      return String((e as Error)?.message || e);
+    }
+  });
+
   ipc.handle('shell:openPath', async (_, anyPath: string) => {
     // Open a folder or file path via shell.openPath. It reports failure (e.g. a missing file) by
     // returning an error message rather than throwing; pass it on ('' means success).
@@ -3307,6 +3271,15 @@ app.whenReady().then(async () => {
   createWindow();
   createMenu();
   setupIpcHandlers();
+
+  // macOS keeps the app running after its last window closes; clicking the
+  // Dock icon should open a new window. IPC handlers, menu and backend are
+  // still alive, so only the window is recreated.
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
   setupAutoUpdater();
   // Persist userData path early so renderer can derive defaults
   try { store.set('userDataPath', app.getPath('userData')); } catch {}

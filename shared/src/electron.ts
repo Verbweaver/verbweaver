@@ -16,6 +16,17 @@ export interface DocFile {
   children?: DocFile[];
 }
 
+/** Where a backend log line came from: the backend's stdout/stderr, or the app itself. */
+export type BackendLogStream = 'stdout' | 'stderr' | 'app';
+
+/** One line of the backend console log (Settings > Console Log, #207). */
+export interface BackendLogEntry {
+  /** ISO timestamp when the desktop app received the line */
+  time: string;
+  stream: BackendLogStream;
+  text: string;
+}
+
 /** Result of checking one external tool (IPC 'dependencies:check'). */
 export interface DependencyStatus {
   name: string;
@@ -61,7 +72,12 @@ export interface ElectronAPI {
   getRecentProjects: () => Promise<string[]>;
   pruneRecentProjects: () => Promise<string[]>;
   reseedTemplates: (projectPath: string) => Promise<{ success: boolean }>;
-  seedGlobalTemplates: (baseDir?: string) => Promise<{ success: boolean; message?: string }>;
+  /** Add missing global templates and update untouched ones; never replaces the user's edits. */
+  seedGlobalTemplates: (baseDir?: string) => Promise<{ success: boolean; message?: string; added?: string[]; updated?: string[]; kept?: string[] }>;
+  /** Global templates (paths like templates/nodes/Basic.md) that have a shipped default, and which differ from it. */
+  describeTemplateDefaults: (baseDir?: string) => Promise<{ withDefault: string[]; changed: string[] }>;
+  /** Replace global templates with the shipped defaults: the given paths, or every changed one. */
+  restoreTemplateDefaults: (baseDir?: string, paths?: string[]) => Promise<{ restored: string[] }>;
   
   // Git operations
   gitInit: (projectPath: string) => Promise<void>;
@@ -102,7 +118,15 @@ export interface ElectronAPI {
   
   // Events
   onProjectOpened: (callback: (event: unknown, path: string) => void) => () => void;
-  onBackendLog: (callback: (event: unknown, log: string) => void) => () => void;
+  onBackendLog: (callback: (event: unknown, entry: BackendLogEntry) => void) => () => void;
+
+  // Backend console log (Settings > Console Log)
+  getBackendLog: () => Promise<BackendLogEntry[]>;
+  clearBackendLog: () => Promise<void>;
+  /** Save the log through a save dialog; resolves like the other save dialogs */
+  saveBackendLog: () => Promise<{ canceled: boolean; filePath?: string }>;
+  /** Open the folder holding backend.log; resolves to '' on success or an error message */
+  openBackendLogFolder: () => Promise<string>;
   
   // Menu events
   onMenuNewProject: (callback: () => void) => () => void;

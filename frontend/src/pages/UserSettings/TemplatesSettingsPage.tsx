@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import Editor from '@monaco-editor/react'
-import { Save, RefreshCcw } from 'lucide-react'
+import { Save, RefreshCcw, RotateCcw } from 'lucide-react'
 import { apiClient } from '../../api/client'
 import toast from 'react-hot-toast'
 import { isElectron } from '@verbweaver/shared'
+import ConfirmDialog from '../../components/ConfirmDialog'
 
 // Admin-only for web; desktop allows local editing freely
 
@@ -15,6 +16,20 @@ export default function TemplatesSettingsPage() {
   const [content, setContent] = useState('')
   const [dirty, setDirty] = useState(false)
   const [desktopDir, setDesktopDir] = useState<string | null>(null)
+  // Desktop: global templates that have a shipped default, and which of them differ from it
+  const [withDefault, setWithDefault] = useState<string[]>([])
+  const [changed, setChanged] = useState<string[]>([])
+  const [confirmRestore, setConfirmRestore] = useState<'one' | 'all' | null>(null)
+
+  const refreshDefaults = async (base: string) => {
+    try {
+      const d = await window.electronAPI!.describeTemplateDefaults(base)
+      setWithDefault(d.withDefault)
+      setChanged(d.changed)
+    } catch (e) {
+      console.warn('[TemplatesSettingsPage] Could not compare templates with the defaults:', e)
+    }
+  }
 
   const listDesktopTemplates = async (root: string): Promise<TemplateItem[]> => {
     // Recursively list *.md under root
@@ -73,29 +88,21 @@ export default function TemplatesSettingsPage() {
           setDesktopDir(base)
           console.log(`[TemplatesSettingsPage] Using base directory: "${base}"`)
           
-          // Seed from main using assets or packaged defaults
-          try { 
-            console.log(`[TemplatesSettingsPage] Attempting to seed global templates...`)
-            await window.electronAPI!.seedGlobalTemplates(base) 
-            console.log(`[TemplatesSettingsPage] Seeding completed successfully`)
+          // Add missing templates and update untouched ones from the shipped defaults.
+          // This never replaces a template you've edited.
+          try {
+            await window.electronAPI!.seedGlobalTemplates(base)
           } catch (error) {
             console.error(`[TemplatesSettingsPage] Seeding failed:`, error)
           }
-          
-          // List both project and templates subtrees
-          console.log(`[TemplatesSettingsPage] Listing project templates from: "${base}/project"`)
+          await refreshDefaults(base)
+
+          // Only the templates new projects and Re-seed use: project/ (README) and templates/
           const filesProject = await listDesktopTemplates(`${base}/project`)
-          console.log(`[TemplatesSettingsPage] Listing templates from: "${base}/templates"`)
           const filesTemplates = await listDesktopTemplates(`${base}/templates`)
-          
-          // Also list the root level templates (compiler, nodes, etc.)
-          console.log(`[TemplatesSettingsPage] Listing root templates from: "${base}"`)
-          const filesRoot = await listDesktopTemplates(base)
-          
           const files = [
-            ...filesProject.map(i => ({ path: `project/${i.path}`, name: i.name })), 
+            ...filesProject.map(i => ({ path: `project/${i.path}`, name: i.name })),
             ...filesTemplates.map(i => ({ path: `templates/${i.path}`, name: i.name })),
-            ...filesRoot.map(i => ({ path: i.path, name: i.name }))
           ]
           // Deduplicate by path to avoid duplicate React keys and confusing duplicates in UI
           const seen = new Set<string>()
@@ -152,6 +159,7 @@ export default function TemplatesSettingsPage() {
         await window.electronAPI!.writeFile(abs, content)
         toast.success('Saved')
         setDirty(false)
+        await refreshDefaults(base)
       } else {
         await apiClient.put(`/templates/global/${encodeURIComponent(activePath)}`, { content })
         toast.success('Saved')
@@ -162,6 +170,28 @@ export default function TemplatesSettingsPage() {
       toast.error('Save failed')
     }
   }
+
+  // Replace the open template, or every changed one, with Verbweaver's default
+  const restore = async (which: 'one' | 'all') => {
+    setConfirmRestore(null)
+    try {
+      const base = await window.electronAPI!.getStoreValue('globalTemplatesDir')
+      if (!base) throw new Error('No desktop templates directory configured')
+      const { restored } = await window.electronAPI!.restoreTemplateDefaults(base, which === 'one' && activePath ? [activePath] : undefined)
+      if (which === 'one') {
+        toast.success('Default restored')
+      } else {
+        toast.success(restored.length === 1 ? 'Restored 1 template' : `Restored ${restored.length} templates`)
+      }
+      await loadList()
+      if (activePath && (which === 'one' || restored.includes(activePath))) await loadFile(activePath)
+    } catch (e) {
+      toast.error('Could not restore the default')
+    }
+  }
+
+  const activeHasDefault = !!activePath && withDefault.includes(activePath)
+  const activeDiffers = !!activePath && (dirty || changed.includes(activePath))
 
   useEffect(() => { loadList() }, [])
 
@@ -226,6 +256,14 @@ export default function TemplatesSettingsPage() {
                 }
               }}
             >Copy</button>
+            <button
+              className="px-2 py-0.5 border rounded"
+              title="Replace every template you've changed with Verbweaver's default"
+              onClick={() => {
+                if (changed.length === 0) { toast.success('All templates already match the defaults'); return }
+                setConfirmRestore('all')
+              }}
+            ><RotateCcw className="w-3 h-3 inline"/> Restore All Defaults</button>
           </div>
         </div>
       )}
@@ -264,6 +302,14 @@ export default function TemplatesSettingsPage() {
         <div className="col-span-8 flex flex-col">
           <div className="flex items-center gap-2 mb-2">
             <button className="px-2 py-1 border rounded disabled:opacity-50" disabled={!activePath || !dirty} onClick={saveFile}><Save className="w-4 h-4 inline"/> Save</button>
+            {isElectron() && (
+              <button
+                className="px-2 py-1 border rounded disabled:opacity-50"
+                disabled={!activeHasDefault || !activeDiffers}
+                title={activeHasDefault ? "Replace this template with Verbweaver's default" : 'This template has no default'}
+                onClick={() => setConfirmRestore('one')}
+              ><RotateCcw className="w-4 h-4 inline"/> Restore Default</button>
+            )}
             <div className="ml-auto text-xs text-muted-foreground">{activePath || 'Select a template'}</div>
           </div>
           <div className="flex-1 border rounded overflow-hidden">
@@ -284,6 +330,25 @@ export default function TemplatesSettingsPage() {
           <li>Compiler templates use Pandoc variables and conditionals.</li>
         </ul>
       </div>
+      <ConfirmDialog
+        isOpen={confirmRestore === 'one'}
+        title="Restore Default"
+        message={`Replace ${activePath ?? 'this template'} with Verbweaver's default? Your changes to it will be lost.`}
+        confirmLabel="Restore"
+        onConfirm={() => restore('one')}
+        onCancel={() => setConfirmRestore(null)}
+      />
+      <ConfirmDialog
+        isOpen={confirmRestore === 'all'}
+        title="Restore All Defaults"
+        message={changed.length === 1
+          ? "Replace this template with Verbweaver's default? Your changes to it will be lost."
+          : `Replace these ${changed.length} templates with Verbweaver's defaults? Your changes to them will be lost.`}
+        items={changed.map((p) => ({ label: p }))}
+        confirmLabel="Restore"
+        onConfirm={() => restore('all')}
+        onCancel={() => setConfirmRestore(null)}
+      />
     </div>
   )
 }

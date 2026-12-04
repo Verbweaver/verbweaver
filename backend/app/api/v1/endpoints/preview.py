@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import get_current_user
@@ -10,6 +11,7 @@ from app.services.template_service import PREVIEW_FILTER, TABS_FILTER, _render_b
 from pydantic import BaseModel
 import yaml
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 import subprocess, tempfile, os
@@ -104,10 +106,11 @@ async def preview_markdown(
     try:
         # Verify pandoc availability (PATH is augmented by Electron main when packaged)
         try:
-            _chk = subprocess.run(["pandoc", "--version"], text=True, capture_output=True)
+            _chk = subprocess.run(["pandoc", "--version"], text=True, encoding="utf-8", errors="replace", capture_output=True)
             if _chk.returncode != 0:
                 raise FileNotFoundError("pandoc --version returned non-zero")
         except FileNotFoundError:
+            logger.error('Pandoc is not installed or not on PATH; preview unavailable')
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Pandoc not installed on server")
 
         # Build pandoc command
@@ -218,7 +221,7 @@ async def preview_markdown(
             if project_root:
                 result = subprocess.run(
                     cmd + [temp_file_path],
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     capture_output=True,
                     cwd=project_root,
                     env=os.environ
@@ -228,7 +231,7 @@ async def preview_markdown(
                 result = subprocess.run(
                     cmd,
                     input=normalized_markdown,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     capture_output=True,
                     env=os.environ
                 )
@@ -366,6 +369,7 @@ async def preview_markdown(
             # Fallback to original HTML if body extraction fails
             return Response(content=output, media_type="text/html")
     except FileNotFoundError:
+        logger.exception('Pandoc (or a file it needed) was not found during preview')
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Pandoc not installed on server")
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

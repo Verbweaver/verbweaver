@@ -1,8 +1,11 @@
+import logging
 import redis.asyncio as redis
 from typing import Optional, Any, Dict
 import json
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 _redis_client: Optional[redis.Redis] = None
 
@@ -40,7 +43,7 @@ async def store_webauthn_challenge(
     redis_key = f"{WEBAUTHN_CHALLENGE_PREFIX}{challenge}"
     # Store user_info as JSON string
     await client.set(redis_key, json.dumps(user_info), ex=ttl_seconds)
-    print(f"Stored challenge {challenge} for user_info {user_info} in Redis with TTL {ttl_seconds}s")
+    logger.debug('Stored WebAuthn challenge in Redis with TTL %ss', ttl_seconds)
 
 async def retrieve_webauthn_challenge_data(challenge: str) -> Optional[Dict[str, Any]]:
     """Retrieves and deletes WebAuthn challenge data from Redis.
@@ -63,10 +66,10 @@ async def retrieve_webauthn_challenge_data(challenge: str) -> Optional[Dict[str,
     user_info_json = results[0]
     
     if user_info_json:
-        print(f"Retrieved and deleted challenge {challenge} from Redis.")
+        logger.debug('Retrieved and deleted WebAuthn challenge from Redis.')
         return json.loads(user_info_json) # user_info_json will be bytes if decode_responses=False for client
     
-    print(f"Challenge {challenge} not found in Redis or already used.")
+    logger.warning('WebAuthn challenge not found in Redis or already used.')
     return None
 
 async def clear_webauthn_challenge(challenge: str):
@@ -74,7 +77,7 @@ async def clear_webauthn_challenge(challenge: str):
     client = get_redis_client()
     redis_key = f"{WEBAUTHN_CHALLENGE_PREFIX}{challenge}"
     await client.delete(redis_key)
-    print(f"Explicitly cleared challenge {challenge} from Redis.")
+    logger.debug('Explicitly cleared WebAuthn challenge from Redis.')
 
 # Add to startup/shutdown events in main.py if you want to manage connection lifecycle
 # app.add_event_handler("startup", get_redis_client) # To connect on startup

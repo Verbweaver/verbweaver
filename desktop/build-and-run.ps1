@@ -10,7 +10,7 @@ Set-Location $projectRoot
 $keepFrontend = $false
 if ($env:KEEP_FRONTEND) {
     $val = $env:KEEP_FRONTEND.ToString().ToLower()
-    if ($val -in @('0','false','no')) { $keepFrontend = $false }
+    if ($val -in @('1','true','yes')) { $keepFrontend = $true }
 }
 
 # Detect running dev processes (vite/electron-vite) to avoid file locks during installs
@@ -41,18 +41,70 @@ if ($devRunning -and -not ($env:FORCE_INSTALL -and ($env:FORCE_INSTALL.ToString(
     }
 }
 
-# Check if backend is set up
+# Backend virtual environment (same location desktop/src/main.ts looks in).
+# Pinned backend deps (pydantic-core via PyO3) don't build on Python > 3.13; CI uses 3.11.
+# Set PYTHON to choose the interpreter, or REINSTALL_BACKEND=true to re-run pip install.
 Write-Host "`nChecking backend setup..." -ForegroundColor Yellow
 $venvPath = Join-Path $projectRoot ".venv"
 $venvPythonPath = Join-Path $venvPath "Scripts\python.exe"
+$requirementsPath = Join-Path $projectRoot "backend\requirements.txt"
+# Stamp written only after a successful install, so a half-built venv is never treated as ready
+$depsStamp = Join-Path $venvPath ".verbweaver-deps-installed"
+
+# Returns e.g. 313 for Python 3.13, or $null if the interpreter can't be run
+function Get-PythonVersion([string]$exe, [string[]]$pyArgs = @()) {
+    try {
+        $out = & $exe @pyArgs -c "import sys; print(sys.version_info[0] * 100 + sys.version_info[1])" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $out) { return [int]"$out".Trim() }
+    } catch {}
+    return $null
+}
 
 if (-not (Test-Path $venvPythonPath)) {
-    Write-Host "Virtual environment not found. Running setup..." -ForegroundColor Yellow
-    & "$projectRoot\setup-backend.ps1"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Backend setup failed. Please run setup-backend.ps1 manually." -ForegroundColor Red
+    $pyExe = $null
+    $pyArgs = @()
+    if ($env:PYTHON) {
+        $pyExe = $env:PYTHON
+    } else {
+        # Prefer the Windows py launcher with a supported version, newest first
+        if (Get-Command py -ErrorAction SilentlyContinue) {
+            foreach ($v in @('3.13', '3.12', '3.11')) {
+                if (Get-PythonVersion 'py' @("-$v")) { $pyExe = 'py'; $pyArgs = @("-$v"); break }
+            }
+        }
+        if (-not $pyExe -and (Get-Command python -ErrorAction SilentlyContinue)) { $pyExe = 'python' }
+    }
+    if (-not $pyExe) {
+        Write-Host "No Python interpreter found. Install Python 3.11-3.13 (e.g. 'winget install Python.Python.3.13') or set PYTHON=..." -ForegroundColor Red
         exit 1
     }
+    Write-Host "Creating Python virtual environment at $venvPath with $pyExe $pyArgs..." -ForegroundColor Yellow
+    & $pyExe @pyArgs -m venv $venvPath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPythonPath)) {
+        Write-Host "Failed to create the virtual environment with $pyExe $pyArgs" -ForegroundColor Red
+        exit 1
+    }
+}
+
+$venvVersion = Get-PythonVersion $venvPythonPath
+if (-not $venvVersion -or $venvVersion -lt 311 -or $venvVersion -gt 313) {
+    $shown = if ($venvVersion) { "Python $([math]::Floor($venvVersion / 100)).$($venvVersion % 100)" } else { "an unusable Python" }
+    Write-Host "$venvPath uses $shown, but the pinned backend dependencies need Python 3.11-3.13." -ForegroundColor Red
+    Write-Host "Install one (e.g. 'winget install Python.Python.3.13'), then: Remove-Item -Recurse -Force .venv; .\desktop\build-and-run.ps1" -ForegroundColor Red
+    exit 1
+}
+
+$reinstallBackend = $env:REINSTALL_BACKEND -and ($env:REINSTALL_BACKEND.ToString().ToLower() -in @('1','true','yes'))
+$depsStale = (-not (Test-Path $depsStamp)) -or ((Get-Item $requirementsPath).LastWriteTime -gt (Get-Item $depsStamp).LastWriteTime)
+if ($reinstallBackend -or $depsStale) {
+    Write-Host "Installing backend dependencies..." -ForegroundColor Yellow
+    & $venvPythonPath -m pip install --upgrade pip
+    if ($LASTEXITCODE -eq 0) { & $venvPythonPath -m pip install -r $requirementsPath }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Failed to install backend dependencies" -ForegroundColor Red
+        exit 1
+    }
+    New-Item -ItemType File -Force -Path $depsStamp | Out-Null
 } else {
     Write-Host "Backend environment found" -ForegroundColor Green
 }

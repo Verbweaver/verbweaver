@@ -87,6 +87,50 @@ def test_installed_fonts_fall_back_to_font_files(monkeypatch):
     assert list_installed_fonts() == ["From Files"]
 
 
+def _fake_fc_list(monkeypatch, stdout=b"", returncode=0, error=None):
+    """Make fc-list "installed" and return raw bytes, the way it does on Windows (#199)."""
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(kwargs)
+        if error:
+            raise error
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=b"")
+
+    monkeypatch.setattr(font_service.shutil, "which", lambda name: "/fake/fc-list" if name == "fc-list" else None)
+    monkeypatch.setattr(font_service.subprocess, "run", run)
+    return calls
+
+
+def test_fc_list_output_is_decoded_as_utf8(monkeypatch):
+    # "“" encodes to e2 80 9c and "”" to e2 80 9d; 0x9d isn't valid cp1252, which
+    # left stdout as None and broke Refresh Fonts on Windows with MiKTeX (#199).
+    calls = _fake_fc_list(monkeypatch, "Noto Sans “Test”,Alias\nCaladea\n".encode("utf-8"))
+    assert font_service._fonts_from_fc_list() == ["Caladea", "Noto Sans “Test”"]
+    assert "text" not in calls[0] and "encoding" not in calls[0]
+
+
+def test_fc_list_bad_bytes_are_replaced_not_fatal(monkeypatch):
+    _fake_fc_list(monkeypatch, b"Good Font\nBad \xff Font\n")
+    assert font_service._fonts_from_fc_list() == ["Bad � Font", "Good Font"]
+
+
+def test_font_files_reads_fc_list_bytes(monkeypatch):
+    monkeypatch.setattr(font_service, "_font_files_cache", None)
+    _fake_fc_list(monkeypatch, "Café Sans\tRegular\tFalse\t/f/cafe.otf\n".encode("utf-8"))
+    assert font_service._font_files(refresh=True) == [("Café Sans", "regular", False, "/f/cafe.otf")]
+
+
+@pytest.mark.parametrize("kwargs", [{"returncode": 1}, {"error": OSError("no console")}])
+def test_failing_fc_list_falls_back_to_font_files(monkeypatch, kwargs):
+    _fake_fc_list(monkeypatch, **kwargs)
+    monkeypatch.setattr(font_service, "_fonts_from_files", lambda: ["From Files"])
+    monkeypatch.setattr(font_service, "_font_files_cache", None)
+    assert list_installed_fonts(refresh=True) == ["From Files"]
+    assert font_service._font_files(refresh=True) == []
+    assert font_service.variable_only_fonts() == []
+
+
 @pytest.mark.skipif(shutil.which("fc-list") is None, reason="fontconfig not installed")
 def test_real_installed_fonts(monkeypatch):
     monkeypatch.setattr(font_service, "_font_cache", None)

@@ -139,6 +139,10 @@ test.describe('Viewer', () => {
     // The tab is named after the open file, like an Editor tab
     await expect(selectedTab(win)).toHaveText(/^Viewer - README\.md/);
     await expect(preview(win).locator('h1')).toHaveText('Viewer Project');
+    // The default README template (#200): description filled in, and the Viewer is listed
+    await expect(preview(win)).toContainText('Viewer tests');
+    await expect(preview(win)).toContainText('Viewer: read your project the way it will look when exported');
+    await expect(preview(win)).not.toContainText('{{');
     const v = win.getByTestId('viewer');
     // The file list keeps Find and Refresh but nothing that changes files
     await expect(v.getByTitle('Find in Files')).toBeVisible();

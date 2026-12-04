@@ -42,7 +42,7 @@ Settings for the project you have open.
 - **Manage Statuses:** sets up the task columns, such as To Do and Done. This is the same as **Manage Columns** on the [Tasks](tasks.md) page.
 - **Automatically git commit when Task details change:** saves a version of your project every time you edit a task, so you never lose a change. See [Version Control](version-control.md).
 - **Default Template:** the starting layout used when you create a new page or task.
-- **Re-seed templates into this project:** replaces this project's templates with fresh copies of the standard ones. Any changes you've made to the project's templates will be overwritten.
+- **Re-seed templates into this project:** replaces this project's templates with fresh copies of the ones in [Templates](#templates). Any changes you've made to the project's templates will be overwritten. If the project has no `README.md`, it adds a fresh one; an existing `README.md` is left as it is.
 - **Compiler Default Templates:** the layout used for each export format when you don't pick one on the [Compiler](compiler.md) page. Click **Save Compiler Settings** after changing these.
 
 ## Collaboration
@@ -58,13 +58,15 @@ Tick either one, choose how often (in seconds, minutes, or hours), then click **
 
 ## Templates
 
-Templates are the starting layouts given to every **new** project. Existing projects keep their own copies.
+Templates are the starting layouts given to every **new** project. Existing projects keep their own copies; to update a project, use **Re-seed templates into this project** in [Project](#project).
 
 ![Settings, Templates: the templates folder and the list of template files](images/settings-templates.png)
 
 - Click a file in the **Files** list to open it, make your changes, then click **Save**.
 <!-- only: desktop -->
 - The **Folder** bar shows where templates are kept. **Open** shows the folder, and **Choose Folder** picks a different one.
+- Your changes are kept. When a new version of Verbweaver improves a template, you get the new version only if you haven't changed that template.
+- **Restore Default** puts back Verbweaver's version of the open template. **Restore All Defaults** lists every template you've changed and puts back Verbweaver's versions of them all. Either way, you're asked first.
 <!-- /only -->
 <!-- only: web -->
 - Only administrators can change templates.
@@ -91,3 +93,16 @@ Below that, **Fonts** lists the fonts you can use in exported documents, each sh
 <!-- /only -->
 
 Type in the search box to find one. After you install a new font, click **Refresh**. See [Fonts](fonts.md).
+
+<!-- only: desktop -->
+## Console Log
+
+Verbweaver runs a background service that does the work behind the scenes, such as saving, previews and exports. **Console Log** shows its most recent messages. Errors are shown in red.
+
+If something goes wrong, for example a button shows "Request failed", the reason is usually here:
+
+1. Open **Console Log** right after the problem happens.
+2. Click **Save to file…** and attach the file to your bug report. Or click **Copy** and paste it into the report.
+
+**Clear** empties this view so you can start fresh before trying again. **Open log folder** shows the saved log file, which keeps earlier messages too, even after Verbweaver closes.
+<!-- /only -->

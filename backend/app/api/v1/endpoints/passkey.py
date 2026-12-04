@@ -1,3 +1,4 @@
+import logging
 import secrets
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +45,7 @@ from app.core import security
 from app.models.user import User as UserModel
 from typing import List, Dict, Any, Optional
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 def get_rp_id() -> str:
@@ -76,7 +78,7 @@ async def passkey_register_options(
         user_email_to_use = current_user_optional.email
         user_name_for_passkey = current_user_optional.name or current_user_optional.email
         user_display_name_to_use = user_display_name_to_use or current_user_optional.name or current_user_optional.email
-        print(f"Authenticated user {user_email_to_use} is adding a new passkey.")
+        logger.info('Authenticated user %s is adding a new passkey.', user_email_to_use)
     else:
         # No authenticated user, proceed with email from request (new user registration or adding passkey by email)
         existing_user_by_email = await crud_user.get_user_by_email(db, email=user_email_to_use)
@@ -85,7 +87,7 @@ async def passkey_register_options(
             user_id_for_passkey = existing_user_by_email.id
             user_name_for_passkey = existing_user_by_email.name or existing_user_by_email.email
             user_display_name_to_use = user_display_name_to_use or existing_user_by_email.name or existing_user_by_email.email
-            print(f"Existing user {user_email_to_use} found for passkey registration.")
+            logger.info('Existing user %s found for passkey registration.', user_email_to_use)
         else:
             # Create a new user
             user_creation_flow = True
@@ -104,9 +106,10 @@ async def passkey_register_options(
             user_id_for_passkey = created_user.id
             user_name_for_passkey = created_user.name # This will be effective_display_name
             user_display_name_to_use = effective_display_name # Ensure consistency
-            print(f"New user {created_user.email} created for passkey registration flow.")
+            logger.info('New user %s created for passkey registration flow.', created_user.email)
 
     if not user_id_for_passkey or not user_object_for_options:
+        logger.error('Could not determine user for passkey registration.')
         raise HTTPException(status_code=500, detail="Could not determine user for passkey registration.")
 
     user_handle_bytes = user_id_for_passkey.encode('utf-8')
@@ -139,7 +142,7 @@ async def passkey_register_options(
             attestation=AttestationFormat.NONE # Default to 'none' for simplicity, can be configured
         )
     except WebAuthnException as e:
-        print(f"WebAuthn library error during registration options: {str(e)}")
+        logger.exception('WebAuthn library error during registration options: %s', e)
         raise HTTPException(status_code=500, detail=f"Error generating passkey registration options: {str(e)}")
 
     # Store challenge in Redis
@@ -176,6 +179,7 @@ async def passkey_register_verify(
     user_id_from_challenge = challenge_user_info.get("user_id")
     if not user_id_from_challenge:
         await clear_webauthn_challenge(client_challenge_b64url) # Clean up if malformed
+        logger.error('User information missing from passkey registration challenge data.')
         raise HTTPException(status_code=500, detail="User information missing from challenge data.")
 
     user = await crud_user.get_user_by_id(db, user_id=user_id_from_challenge)
@@ -215,7 +219,7 @@ async def passkey_register_verify(
             sign_count=verified_credential.sign_count,
             transports=registration_cred.response.get("transports") # from client if available
         )
-        print(f"Passkey registered successfully for user {user.email}, DB ID: {new_passkey.id}")
+        logger.info('Passkey registered successfully for user %s, DB ID: %s', user.email, new_passkey.id)
 
         # Update user provider and verification status
         update_data = {"provider": "passkey", "is_verified": True}
@@ -227,12 +231,12 @@ async def passkey_register_verify(
         return UserResponse.model_validate(user)
 
     except WebAuthnException as e:
-        print(f"Passkey registration verification failed: {str(e)}")
+        logger.warning('Passkey registration verification failed: %s', e)
         # Note: challenge data is auto-deleted by retrieve_webauthn_challenge_data on first successful get
         # If it failed before retrieval or if retrieval failed, it might still be in Redis or already gone.
         raise HTTPException(status_code=400, detail=f"Passkey verification failed: {str(e)}")
     except Exception as e:
-        print(f"Unexpected error during passkey registration verification: {str(e)}")
+        logger.exception('Unexpected error during passkey registration verification: %s', e)
         # Consider clearing challenge if it might still exist and this error is recoverable
         # await clear_webauthn_challenge(client_challenge_b64url) 
         raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
@@ -271,7 +275,7 @@ async def passkey_login_options(
             timeout=settings.WEBAUTHN_CHALLENGE_TIMEOUT_SECONDS * 1000
         )
     except WebAuthnException as e:
-        print(f"WebAuthn library error during login options: {str(e)}")
+        logger.exception('WebAuthn library error during login options: %s', e)
         raise HTTPException(status_code=500, detail=f"Error generating passkey login options: {str(e)}")
 
     user_info_for_challenge = {
@@ -320,7 +324,7 @@ async def passkey_login_verify(
     if user_id_from_user_handle and user_id_from_user_handle != user_id_to_load:
         # This is a mismatch, could be an issue or an attempt to use someone else's userHandle.
         # Prioritize the ID linked to the credential itself.
-        print(f"Warning: User handle {user_id_from_user_handle} differs from credential's user_id {user_id_to_load}")
+        logger.warning("User handle %s differs from credential's user_id %s", user_id_from_user_handle, user_id_to_load)
     
     # If it was a discoverable credential flow, challenge_user_info["user_id"] would be None.
     # We must rely on the user_id from the stored_credential or user_handle.
@@ -385,11 +389,11 @@ async def passkey_login_verify(
         )
 
     except WebAuthnException as e:
-        print(f"Passkey login verification failed: {str(e)}")
+        logger.warning('Passkey login verification failed: %s', e)
         raise HTTPException(status_code=400, detail=f"Passkey login failed: {str(e)}")
     except Exception as e:
         # Log the full error for server-side debugging
-        print(f"Unexpected error during passkey login verification: {type(e).__name__} - {str(e)}")
+        logger.exception('Unexpected error during passkey login verification: %s - %s', type(e).__name__, e)
         # Consider clearing challenge if it might still exist and this error is recoverable
         # await clear_webauthn_challenge(client_challenge_b64url)
         raise HTTPException(status_code=500, detail=f"An unexpected error occurred during login verification.")

@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -9,6 +10,7 @@ from app.core.security import get_current_user
 from app.services.node_service import NodeService
 from pydantic import BaseModel
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -354,7 +356,7 @@ async def delete_edge(
     db: AsyncSession = Depends(get_db)
 ):
     """Delete an edge from the graph."""
-    print(f"DEBUG: DELETE endpoint hit with project_id: {project_id}, edge_id: {edge_id}")
+    logger.debug('DELETE endpoint hit with project_id: %s, edge_id: %s', project_id, edge_id)
     # Check project access
     result = await db.execute(
         select(Project).where(
@@ -379,9 +381,9 @@ async def delete_edge(
     
     # Extract source and target from edge ID
     # Format: soft_source_id_target_id (using node IDs instead of paths)
-    print(f"DEBUG: Received edge_id: {edge_id}")
+    logger.debug('Received edge_id: %s', edge_id)
     parts = edge_id.split("_", 3)
-    print(f"DEBUG: Split parts: {parts}")
+    logger.debug('Split parts: %s', parts)
     if len(parts) < 3:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -390,7 +392,7 @@ async def delete_edge(
     
     source_id = parts[1]
     target_id = parts[2]
-    print(f"DEBUG: Node IDs - source: {source_id}, target: {target_id}")
+    logger.debug('Node IDs - source: %s, target: %s', source_id, target_id)
     
     # Delete soft link using NodeService
     node_service = NodeService(project)
@@ -411,7 +413,7 @@ async def delete_edge(
         if not target_node:
             raise FileNotFoundError("Target node not found")
         
-        print(f"DEBUG: Removing soft link from {source_node['path']} to {target_node['path']}")
+        logger.debug('Removing soft link from %s to %s', source_node['path'], target_node['path'])
         await node_service.remove_soft_link(source_node['path'], target_id)
         return {"message": "Edge deleted", "edge_id": edge_id}
     except FileNotFoundError as e:

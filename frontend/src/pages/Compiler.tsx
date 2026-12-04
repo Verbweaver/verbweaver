@@ -834,19 +834,16 @@ function CompilerView() {
           detail = error.response.data.detail
         }
 
-        // Classify and surface helpful guidance
-        if (/Pandoc (PDF )?conversion failed:.*rerunfilecheck\.sty/i.test(detail)) {
-          toast.error('PDF export failed: LaTeX package rerunfilecheck.sty is missing. Enable "Install missing packages on-the-fly" in MiKTeX Console (Settings → General → Always), then retry.')
-        } else if (/Pandoc (PDF )?conversion failed:.*xelatex/i.test(detail)) {
-          toast.error('PDF export failed: xelatex not found. Install a LaTeX distribution (MiKTeX/TeX Live) and ensure it is on PATH.')
-        } else if (/Pandoc (PDF )?conversion failed:.*pdflatex/i.test(detail)) {
-          toast.error('PDF export failed: pdflatex not found. Install a LaTeX distribution (MiKTeX/TeX Live) and ensure it is on PATH.')
-        } else if (/Template not found/i.test(detail)) {
+        // The backend already turns PDF engine errors into plain language (#212),
+        // so show its message as-is rather than guessing from the text.
+        if (/Template not found/i.test(detail)) {
           toast.error('Template not found. Please reselect a template or reseed templates in project settings.')
         } else if (/No default template found/i.test(detail)) {
           toast.error('No default template found for this format. Please select a template or add compiler templates to your project.')
         } else if (detail) {
-          toast.error(detail)
+          // Console Log only exists in the desktop app (#207)
+          const more = isElectron() ? ' Full details: Settings → Console Log.' : ''
+          toast.error(`${detail}${more}`, { duration: 10000 })
         } else {
           toast.error('Failed to compile document')
         }

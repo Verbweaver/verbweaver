@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { GitBranch, Shield, LogOut, UserCircle, Palette, FolderOpen, FileCode, AlertTriangle } from 'lucide-react';
+import { GitBranch, Shield, LogOut, UserCircle, Palette, FolderOpen, FileCode, AlertTriangle, ScrollText } from 'lucide-react';
 import { useAuthStore } from '../services/auth';
 import clsx from 'clsx';
 import { HELP_DOCS, isElectron } from '@verbweaver/shared';
@@ -17,12 +17,14 @@ const settingsTabs = [
   { name: 'Templates', href: '/settings/templates', icon: FileCode, exact: false },
   // Desktop checks the export tools here; both versions list the installed fonts (#52)
   { name: 'Dependencies', href: '/settings/dependencies', icon: AlertTriangle, exact: false },
+  // Backend log for bug reports; desktop only. The server edition writes a normal application log instead (#207)
+  ...(isElectron() ? [{ name: 'Console Log', href: '/settings/console-log', icon: ScrollText, exact: false }] : []),
 ];
 
 export default function Settings() {
   const { logout } = useAuthStore();
   const location = useLocation();
-  // Open the Settings guide at the section for the current tab (its heading slug is the lower-cased tab name)
+  // Open the Settings guide at the section for the current tab (its heading slug: lower-cased, spaces to dashes)
   const currentPath = location.pathname.replace(/\/$/, '');
   const activeTab = settingsTabs.find((tab) => (tab.exact ? currentPath === tab.href : currentPath.startsWith(tab.href)));
 
@@ -36,7 +38,7 @@ export default function Settings() {
       <div className="md:w-1/4 mb-6 md:mb-0 md:max-h-[calc(100vh-2rem)] md:overflow-auto">
         <div className="flex items-center gap-1 mb-6">
           <h1 className="text-2xl font-bold text-foreground">Settings</h1>
-          <HelpButton doc={HELP_DOCS.SETTINGS} label="Settings" section={activeTab?.name.toLowerCase()} />
+          <HelpButton doc={HELP_DOCS.SETTINGS} label="Settings" section={activeTab?.name.toLowerCase().replace(/\s+/g, '-')} />
         </div>
         <nav className="space-y-1">
           {settingsTabs.map((tab) => (

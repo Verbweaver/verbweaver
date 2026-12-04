@@ -1,0 +1,79 @@
+{
+  "compiler/docx/academic.md": [
+    "b5402aff8c472f064fea293c1047c179df8096a834217561c9deca39649742e9"
+  ],
+  "compiler/docx/simple.md": [
+    "6e0e8db01a1ad356c32e92f83a212ee89d6bfcaf5bf70ab01162649ec5a7edd1"
+  ],
+  "compiler/docx/technical-report.md": [
+    "761be38fd69c49c958510f07fae7dbdcd2068f55116ebb48fed7a3b17961730a"
+  ],
+  "compiler/epub/academic.md": [
+    "b5402aff8c472f064fea293c1047c179df8096a834217561c9deca39649742e9"
+  ],
+  "compiler/epub/simple.md": [
+    "6e0e8db01a1ad356c32e92f83a212ee89d6bfcaf5bf70ab01162649ec5a7edd1"
+  ],
+  "compiler/epub/technical-report.md": [
+    "761be38fd69c49c958510f07fae7dbdcd2068f55116ebb48fed7a3b17961730a"
+  ],
+  "compiler/html/academic.md": [
+    "b5402aff8c472f064fea293c1047c179df8096a834217561c9deca39649742e9"
+  ],
+  "compiler/html/simple.md": [
+    "6e0e8db01a1ad356c32e92f83a212ee89d6bfcaf5bf70ab01162649ec5a7edd1"
+  ],
+  "compiler/html/technical-report.md": [
+    "761be38fd69c49c958510f07fae7dbdcd2068f55116ebb48fed7a3b17961730a"
+  ],
+  "compiler/markdown/academic.md": [
+    "0fcbf6e76f8f202cc13f840bd853873fd24a848de46c42ece6f947bf847cc000",
+    "81504e1152d4508ccc4113a5af8b94e3751a13b3c182df358f4078518252a0be",
+    "8c8088fc60c773a2373a467b116e0e53b7cbc4c07e21d380e2a8db597bad00c7",
+    "a2a91008a1472c3384ff3b6c734c4d115a3e17b7f5677e3175f6e1887ad00a2e",
+    "b2c2b385e952cfdb7309964caf16e0e425ac21dd597501f12c6034221f57d848"
+  ],
+  "compiler/markdown/simple.md": [
+    "1084d5072fa172dbc7390f37fad64e1d753b30e382840ec23e03f04172710fdb",
+    "2b6d6104f8540c27f90eb92436e3c811fe3ff9391e248765ff241aae2d24303f",
+    "511159feb058300078b36a2294bcbfb60f32e26eb01fbc60db909e169edf6620",
+    "6cff55b77058763063ddead84e94382eac32167b2aea3aa80fcc12d1ae0fd820"
+  ],
+  "compiler/markdown/technical-report.md": [
+    "2609d6c9a864a6f727bb4b2c4ab86ab5417fda98f8f8b650bd1f8464124fd358",
+    "3f87c4efceb929e81ac0ffa19449447b8b245e8eb7feabc21b0e42bec42a37f4",
+    "45fc345c77ed90b21d80f806b7a2819bee32d61ca96df5b407cc0368eb7efef4",
+    "573af49de54529db18ece5a22f99278ee8b7f0abbdd581f39f715bd48f82bb1f",
+    "b8bb8c984baa17e30db663dd2619be31bdd13e9f1273088d4860071a91c7701c",
+    "e964dc156da38b3ce50800b65ff166f583d8e990880930f0968d32ec9a5d8342"
+  ],
+  "compiler/odt/academic.md": [
+    "b5402aff8c472f064fea293c1047c179df8096a834217561c9deca39649742e9"
+  ],
+  "compiler/odt/simple.md": [
+    "6e0e8db01a1ad356c32e92f83a212ee89d6bfcaf5bf70ab01162649ec5a7edd1"
+  ],
+  "compiler/odt/technical-report.md": [
+    "761be38fd69c49c958510f07fae7dbdcd2068f55116ebb48fed7a3b17961730a"
+  ],
+  "compiler/pdf/academic.md": [
+    "b5402aff8c472f064fea293c1047c179df8096a834217561c9deca39649742e9"
+  ],
+  "compiler/pdf/simple.md": [
+    "6e0e8db01a1ad356c32e92f83a212ee89d6bfcaf5bf70ab01162649ec5a7edd1"
+  ],
+  "compiler/pdf/technical-report.md": [
+    "761be38fd69c49c958510f07fae7dbdcd2068f55116ebb48fed7a3b17961730a"
+  ],
+  "nodes/Basic.md": [
+    "01681486510844ef42a5350ac6e9b081c77814e15e32af1d6437094b0039f43f",
+    "ccd14ffa4a6c9772714bfda016e42f0d23bb758bd377e7bfe09217e6a5597163"
+  ],
+  "projects/README.md": [
+    "1531dd2b90daee354a35a93cd39e745d1ffdc0d36b276d563e0a9057434c8d09",
+    "181b42bd64861e0d534c9c075e88e91c466157032fc7f3870d9d4088ca6e5ce0",
+    "71a96d2d0ee122fbe32b0170d66ce6788a439488a327a73453e41abafd2024b2",
+    "7c745e308e80a7328df6dd0e77821b26324aa65675525f86fcae508978b7657a",
+    "dab25220d177754896d47e147736c576f9981ba61754bd9b1246b0d60e2c1956"
+  ]
+}

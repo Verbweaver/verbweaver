@@ -1,6 +1,8 @@
 /**
  * Settings view, end to end (#107, #108): Appearance theme export, import, Save as Custom and
- * swatches; Profile Data Locations defaults and the restart prompt.
+ * swatches; Profile Data Locations defaults and the restart prompt; Templates keeping edits and
+ * restoring defaults, and new projects and Re-seed using the global templates (#201); the
+ * Console Log keeping, following, saving and clearing the backend output (#207).
  * One app and project for the file.
  */
 import { test as base, expect } from '@playwright/test';
@@ -203,5 +205,131 @@ test.describe('Settings', () => {
         Object.assign(electronApp, globalThis.__e2eOrig);
       });
     }
+  });
+});
+
+test.describe('Settings → Templates (#201)', () => {
+  const assetsReadme = () => fs.readFile(path.join(process.cwd(), 'assets', 'templates', 'projects', 'README.md'), 'utf-8');
+  const fileButton = (win, p) => win.locator('ul li button', { hasText: new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`) });
+  const setEditorText = (win, text) => win.evaluate((t) => window.monaco.editor.getModels().at(-1).setValue(t), text);
+
+  test('keeps your edits, and restores defaults only when asked', async ({ settings }) => {
+    const { win, profileDir } = settings;
+    const base = path.join(profileDir, 'templates');
+    const readme = path.join(base, 'project', 'README.md');
+    const basic = path.join(base, 'templates', 'nodes', 'Basic.md');
+
+    await goTo(win, '#/settings/templates');
+    // Only the templates new projects and Re-seed use are listed
+    await expect(fileButton(win, 'project/README.md')).toBeVisible();
+    const listed = await win.locator('ul li button').allTextContents();
+    expect(listed.every((t) => /^(project|templates)\//.test(t))).toBe(true);
+
+    // Save an edit through the page; Refresh and reopening the page keep it
+    await fileButton(win, 'project/README.md').click();
+    await sleep(800);
+    await setEditorText(win, 'MY README {{ PROJECT_NAME }}\n');
+    await win.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => fs.readFile(readme, 'utf-8')).toBe('MY README {{ PROJECT_NAME }}\n');
+    await win.getByRole('button', { name: /Refresh/ }).click();
+    await sleep(1500);
+    await goTo(win, '#/settings/appearance');
+    await goTo(win, '#/settings/templates');
+    await sleep(1500);
+    expect(await fs.readFile(readme, 'utf-8')).toBe('MY README {{ PROJECT_NAME }}\n');
+
+    // Restore Default replaces just the open template
+    await fs.writeFile(basic, 'MY BASIC\n');
+    await fileButton(win, 'project/README.md').click();
+    await win.getByRole('button', { name: 'Restore Default' }).click();
+    await win.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect.poll(() => fs.readFile(readme, 'utf-8')).toBe(await assetsReadme());
+    await expect(win.getByRole('button', { name: 'Restore Default' })).toBeDisabled();
+    expect(await fs.readFile(basic, 'utf-8')).toBe('MY BASIC\n');
+
+    // Restore All Defaults lists what it will replace
+    await win.getByRole('button', { name: /Refresh/ }).click();
+    await sleep(1500);
+    await win.getByRole('button', { name: /Restore All Defaults/ }).click();
+    const dialog = win.locator('.fixed').filter({ hasText: 'Restore All Defaults' });
+    await expect(dialog.getByText('templates/nodes/Basic.md', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect.poll(() => fs.readFile(basic, 'utf-8')).not.toBe('MY BASIC\n');
+    await win.getByRole('button', { name: /Restore All Defaults/ }).click();
+    await expect(win.getByText('All templates already match the defaults')).toBeVisible();
+  });
+
+  test('new projects and Re-seed both use your global templates', async ({ settings }) => {
+    const { win, tmp, profileDir } = settings;
+    const basic = path.join(profileDir, 'templates', 'templates', 'nodes', 'Basic.md');
+    await goTo(win, '#/settings/templates');
+    await sleep(1500);
+    await fs.writeFile(basic, '---\ntitle: Basic\n---\nMY GLOBAL BASIC\n');
+
+    const projectPath = path.join(tmp, 'Templates Project');
+    await createProject(win, { name: 'Templates Project' }, projectPath);
+    const projectBasic = path.join(projectPath, 'templates', 'nodes', 'Basic.md');
+    expect(await fs.readFile(projectBasic, 'utf-8')).toContain('MY GLOBAL BASIC');
+    // No second copy of the templates at the top of the folder
+    expect(await fs.readdir(path.join(profileDir, 'templates'))).not.toContain('nodes');
+
+    await openProject(win, projectPath);
+    await fs.writeFile(projectBasic, 'changed in the project\n');
+    await goTo(win, '#/settings/project');
+    await win.getByRole('button', { name: /Re-seed templates into this project/ }).click();
+    await expect(win.getByText('Templates re-seeded into this project')).toBeVisible();
+    expect(await fs.readFile(projectBasic, 'utf-8')).toContain('MY GLOBAL BASIC');
+  });
+});
+
+test.describe('Settings → Console Log (#207)', () => {
+  /** Send junk to the backend port; uvicorn logs "Invalid HTTP request received". */
+  async function pokeBackend(win) {
+    const { port } = await win.evaluate(() => window.electronAPI.getBackendStatus());
+    const net = await import('node:net');
+    await new Promise((resolve) => {
+      const sock = net.connect(port, '127.0.0.1', () => sock.write('NOT-HTTP console-log-e2e\r\n\r\n'));
+      const done = () => { clearTimeout(timer); sock.destroy(); resolve(); };
+      const timer = setTimeout(done, 3000);
+      sock.on('data', done);
+      sock.on('close', done);
+      sock.on('error', done);
+    });
+  }
+
+  test('shows earlier backend output, follows new lines, saves, clears, and keeps a log file', async ({ settings }) => {
+    const { app, win, tmp, profileDir } = settings;
+    await goTo(win, '#/settings/console-log');
+    const log = win.getByTestId('console-log');
+
+    // Lines from before the page was opened come from the main process buffer
+    await expect(log).toContainText('--- Backend starting');
+    await expect(log).toContainText('Uvicorn running on');
+
+    // New lines show up while the page is open
+    await pokeBackend(win);
+    await expect(log).toContainText('Invalid HTTP request received', { timeout: 10_000 });
+
+    // Save to file… writes what is shown
+    const saved = path.join(tmp, 'console.log');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, saved);
+    await win.getByRole('button', { name: 'Save to file…' }).click();
+    await expect.poll(async () => (await fs.readFile(saved, 'utf-8').catch(() => '')), { timeout: 10_000 })
+      .toContain('Invalid HTTP request received');
+
+    // Clear empties the view, and survives leaving and coming back
+    await win.getByRole('button', { name: 'Clear' }).click();
+    await expect(log).toContainText('No messages yet.');
+    await goTo(win, '#/settings/appearance');
+    await goTo(win, '#/settings/console-log');
+    await expect(win.getByTestId('console-log')).toContainText('No messages yet.');
+
+    // The log file in the profile keeps everything, including what was cleared
+    const file = path.join(profileDir, 'logs', 'backend.log');
+    await expect.poll(async () => (await fs.readFile(file, 'utf-8').catch(() => '')), { timeout: 10_000 })
+      .toContain('Invalid HTTP request received');
+    expect(await fs.readFile(file, 'utf-8')).toContain('--- Backend starting');
   });
 });

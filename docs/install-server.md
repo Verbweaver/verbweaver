@@ -54,6 +54,7 @@ There is no `.env.example`. Set these as environment variables, or in `backend/.
 | `REDIS_URL` | not set | Needed only for passkeys. |
 | `GLOBAL_TEMPLATES_DIR` | under `DATA_DIR` (`./app_data`) | Default templates copied into new projects. |
 | `PANDOC_PATH` | not set | Use a specific Pandoc binary. |
+| `LOG_LEVEL`, `LOG_FILE` | `INFO`, not set | Application log: always to standard output, and also to a rotating file if `LOG_FILE` is set. See [Logs](docker-deploy.md#logs). |
 | `GOOGLE_*`, `GITHUB_*` | not set | See [OAuth Login Setup](oauth-setup.md). |
 | `WEBAUTHN_*` | see guide | See [Passkey Setup](passkey-setup.md). |
 
