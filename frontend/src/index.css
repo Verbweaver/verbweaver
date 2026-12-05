@@ -19,6 +19,9 @@
   --input: 0 0% 40%;
   --ring: 0 0% 100%;
   --radius: 0.5rem;
+  --chart-bar: 60 100% 50%;
+  --chart-actual: 180 100% 50%;
+  --chart-ideal: 300 100% 70%;
 }
 
 /* Colorblind-friendly theme (optimized for deuteranopia) */
@@ -43,6 +46,9 @@
   --input: 210 20% 85%;
   --ring: 217 91% 60%;
   --radius: 0.5rem;
+  --chart-bar: 217 91% 60%;
+  --chart-actual: 47 100% 50%;
+  --chart-ideal: 280 60% 60%;
 }
 
 .dark.colorblind {
@@ -66,6 +72,9 @@
   --input: 210 20% 25%;
   --ring: 217 91% 60%;
   --radius: 0.5rem;
+  --chart-bar: 217 91% 60%;
+  --chart-actual: 47 100% 50%;
+  --chart-ideal: 280 60% 60%;
 } 
 
 /* Ensure High Contrast defaults to dark-friendly values as defined above; light override if needed */
@@ -90,4 +99,7 @@
   --input: 0 0% 70%;
   --ring: 0 0% 0%;
   --radius: 0.5rem;
+  --chart-bar: 230 100% 35%;
+  --chart-actual: 160 100% 22%;
+  --chart-ideal: 330 100% 35%;
 }
