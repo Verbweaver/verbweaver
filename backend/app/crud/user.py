@@ -1,13 +1,9 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import update
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 
 from app.models.user import User as UserModel
-from app.schemas.oauth import OAuthProviderUser as OAuthProviderUserSchema # For type hinting
-from app.schemas.user import UserCreate # For creating email user
-from app.core.security import get_password_hash # For email user creation
 
 async def get_user_by_id(db: AsyncSession, user_id: str) -> Optional[UserModel]:
     result = await db.execute(select(UserModel).filter(UserModel.id == user_id))
@@ -27,38 +23,6 @@ async def create_user_direct(db: AsyncSession, obj_in: Dict[str, Any]) -> UserMo
         raise ValueError("Email is required to create a user.")
 
     db_user = UserModel(**obj_in)
-    db.add(db_user)
-    await db.commit()
-    await db.refresh(db_user)
-    return db_user
-
-async def create_oauth_user(db: AsyncSession, provider_user_data: OAuthProviderUserSchema) -> UserModel:
-    db_user = UserModel(
-        email=provider_user_data.email,
-        name=provider_user_data.name,
-        avatar=provider_user_data.avatar_url,
-        provider=provider_user_data.provider,
-        is_active=True,
-        is_verified=True,  # Email is verified by the OAuth provider
-        hashed_password=None, # No password for OAuth users
-        password_changed_at=datetime.now(timezone.utc) # Set this for consistency
-    )
-    db.add(db_user)
-    await db.commit()
-    await db.refresh(db_user)
-    return db_user
-    
-async def create_email_user(db: AsyncSession, user_in: UserCreate) -> UserModel:
-    hashed_password = get_password_hash(user_in.password)
-    db_user = UserModel(
-        email=user_in.email,
-        name=user_in.name, # Assuming UserCreate has name, adjust if not
-        hashed_password=hashed_password,
-        provider="email",
-        is_active=True, # Or False, if email verification is required
-        is_verified=False, # Or True, if no email verification step
-        password_changed_at=datetime.now(timezone.utc)
-    )
     db.add(db_user)
     await db.commit()
     await db.refresh(db_user)

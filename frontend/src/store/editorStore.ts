@@ -32,7 +32,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   loadFile: async (projectId: string, filePath: string) => {
     set({ isLoading: true, error: null })
     try {
-      const file = await editorApi.getFile(projectId, filePath)
+      // Raw: the Editor shows and saves the whole page, details block included (#177)
+      const file = await editorApi.getFile(projectId, filePath, { raw: true })
       const editorFile: EditorFile = {
         id: file.path,
         name: file.name,
@@ -63,7 +64,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   saveFile: async (projectId: string, filePath: string, content: string) => {
     set({ isLoading: true, error: null })
     try {
-      await editorApi.writeFile(projectId, filePath, content)
+      await editorApi.writeFile(projectId, filePath, content, undefined, { raw: true })
       set({ isLoading: false })
     } catch (error) {
       set({ error: (error as Error).message, isLoading: false })

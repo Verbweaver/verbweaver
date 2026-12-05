@@ -2,11 +2,10 @@
 Configuration settings for Verbweaver backend
 """
 
-from typing import Optional, List, Any, Dict, Union
+from typing import Optional, List, Union
 from pydantic_settings import BaseSettings
 from pydantic import Field, field_validator, ConfigDict
 import secrets
-import json
 import os
 
 
@@ -17,9 +16,15 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "Verbweaver"
     VERSION: str = "0.1.0"
     APP_NAME: str = "Verbweaver API"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "0.9.1"
     DEBUG: bool = Field(default=False, alias="DEBUG")
-    
+
+    # Logging (application log: stdout, plus an optional rotating file)
+    LOG_LEVEL: str = Field(default="INFO", alias="LOG_LEVEL")
+    LOG_FILE: Optional[str] = Field(default=None, alias="LOG_FILE")
+    LOG_MAX_BYTES: int = Field(default=10 * 1024 * 1024, alias="LOG_MAX_BYTES")
+    LOG_BACKUP_COUNT: int = Field(default=5, alias="LOG_BACKUP_COUNT")
+
     # API
     API_V1_STR: str = "/api/v1"
     FRONTEND_URL: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")

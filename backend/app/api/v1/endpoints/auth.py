@@ -8,7 +8,6 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession # Import AsyncSession
 from sqlalchemy import select # Import select
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 import secrets # For generating secure tokens
 
 from app.db.session import get_db
@@ -22,20 +21,15 @@ from app.core.security import (
     decode_token,
     validate_password,
     generate_verification_token,
-    generate_reset_token,
-    ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS,
     MAX_LOGIN_ATTEMPTS, LOCKOUT_DURATION_MINUTES,
-    RESET_TOKEN_EXPIRE_MINUTES, # Define this constant
-    add_jti_to_blacklist, 
+    add_jti_to_blacklist,
     is_jti_blacklisted,
-    JRL_PREFIX # If needed directly, though unlikely for auth.py
 )
 from app.schemas.user import (
     UserCreate,
     UserResponse,
     PasswordResetRequest,
-    PasswordReset,  # Renamed from ResetPasswordPayload
-    UserUpdate
+    PasswordReset,
 )
 from app.schemas.token import Token
 from app.core.config import settings
@@ -151,10 +145,6 @@ async def login(
             logger.warning(f"Failed login attempt for {user.email} due to incorrect password. Attempt count: {user.failed_login_attempts}")
         else: # User was not found
             logger.warning(f"Failed login attempt for non-existent user: {form_data.username}")
-        
-        # Log failed attempt (client_ip part already exists)
-        client_ip = request.client.host if request else "unknown"
-        # Logger warning now more specific based on user existence or password mismatch
         
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -340,7 +330,9 @@ async def request_password_reset(
 
     # TODO: Send actual email with the reset link
     reset_link = f"{settings.FRONTEND_URL}/reset-password?token={token}" # Adjust FRONTEND_URL in config
-    print(f"Password Reset Link (for user {user.email}): {reset_link}") # For debugging
+    # Email sending isn't set up yet. The link holds a reset token, so it is only logged at DEBUG level.
+    logger.warning('Password reset requested for %s, but email sending is not set up. Set LOG_LEVEL=DEBUG to log the reset link.', user.email)
+    logger.debug('Password Reset Link (for user %s): %s', user.email, reset_link)
     # if background_tasks: # Example of how email sending could be offloaded
     #     background_tasks.add_task(send_password_reset_email, user.email, reset_link)
     # else:

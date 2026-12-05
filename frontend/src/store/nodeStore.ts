@@ -1,14 +1,12 @@
 import { create } from 'zustand'
-import { NodeType, TaskState, MarkdownMetadata, GraphNode } from '@verbweaver/shared'
+import { NodeType, TaskState, MarkdownMetadata, isElectron } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { useProjectStore } from './projectStore'
-import * as yaml from 'js-yaml'
-import { getApiUrl } from '@verbweaver/shared'
 import { apiClient } from '../api/client'
 import { gitApi } from '../api/gitApi'
+import { parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter } from '../utils/frontMatter'
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 // Helper function to join paths safely in the frontend
 function joinPaths(...parts: string[]): string {
@@ -25,7 +23,8 @@ interface NodeState {
   error: string | null
   
   // Core operations
-  loadNodes: () => Promise<void>
+  /** `background` skips the loading flag, so refreshes don't flash spinners. */
+  loadNodes: (opts?: { background?: boolean }) => Promise<void>
   getNode: (path: string) => VerbweaverNode | undefined
   getNodesByFilter: (filter: NodeFilter) => VerbweaverNode[]
   
@@ -42,10 +41,31 @@ interface NodeState {
   createSoftLink: (sourcePath: string, targetPath: string) => Promise<void>
   removeSoftLink: (sourcePath: string, targetPath: string) => Promise<void>
   
-  // File watching
+  // File watching (issue #172): outside changes to project files refresh the views
+  /** The most recent batch of outside changes, for views that show file content (Editor). */
+  lastExternalChange: ExternalChange | null
+  /** Record a batch of changed paths and reload nodes once the burst settles. */
+  handleExternalChange: (paths: string[]) => void
   watchForChanges: () => void
   stopWatching: () => void
 }
+
+/** Project-relative paths ('/' separators) that changed outside the app. Empty = unknown. */
+export interface ExternalChange {
+  paths: string[]
+  at: number
+}
+
+/** Wait this long after the last change of a burst before reloading. */
+const EXTERNAL_CHANGE_DEBOUNCE_MS = 250
+
+// Debounce state for handleExternalChange (module level: one store per window)
+let externalTimer: ReturnType<typeof setTimeout> | null = null
+let externalPaths = new Set<string>()
+let externalUnknown = false
+let reloadRunning = false
+let reloadQueued = false
+let unwatchElectron: (() => void) | null = null
 
 // Define VerbweaverNode interface
 interface VerbweaverNode {
@@ -74,31 +94,6 @@ interface NodeFilter {
   searchTerm?: string
 }
 
-// Robust frontmatter detection: allow BOM, leading blank lines, and CRLF
-const FRONTMATTER_RE = /^\uFEFF?(?:\s*\r?\n)*---\s*[\r\n]([\s\S]*?)[\r\n]---\s*(?:\r?\n)?([\s\S]*)$/
-
-// Helper function to parse YAML front matter
-function parseMarkdownWithFrontMatter(content: string): { metadata: any, content: string } {
-  const match = content.match(FRONTMATTER_RE)
-  if (match) {
-    try {
-      const metadata = yaml.load(match[1]) as any
-      return { metadata, content: match[2] }
-    } catch (e) {
-      console.error('Failed to parse YAML front matter:', e)
-    }
-  }
-  return { metadata: {}, content }
-}
-
-// Helper function to stringify content with YAML front matter
-function stringifyMarkdownWithFrontMatter(metadata: any, content: string): string {
-  // Guard against callers passing content that already contains frontmatter
-  const body = (content || '').replace(FRONTMATTER_RE, '$2')
-  const yamlStr = yaml.dump(metadata, { indent: 2, lineWidth: -1 })
-  return `---\n${yamlStr}---\n${body}`
-}
-
 // Helper to generate a unique ID
 function generateId(): string {
   return `node-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
@@ -110,9 +105,64 @@ function sanitizeFilename(name: string): string {
   return name.replace(/[<>:"/\\|?*]/g, '-').trim();
 }
 
+// Normalize a list of link entries (IDs or paths) to a unique array of target IDs
+function resolveLinksToIds(rawLinks: unknown, nodesMap: Map<string, VerbweaverNode>): string[] {
+  const result = new Set<string>()
+  if (!Array.isArray(rawLinks)) return []
+  // Precompute indexes
+  const idSet = new Set<string>()
+  const pathToId = new Map<string, string>()
+  const pathToIdLower = new Map<string, string>()
+  // basename (lowercased, with .md ensured) -> unique id (empty string if ambiguous)
+  const basenameToUniqueIdLower = new Map<string, string>()
+  for (const n of nodesMap.values()) {
+    const nid = String(n?.metadata?.id || '')
+    if (!nid) continue
+    idSet.add(nid)
+    // Only index paths that have valid IDs to avoid capturing folders without IDs
+    const normPath = n.path.replace(/\\/g,'/')
+    pathToId.set(normPath, nid)
+    pathToIdLower.set(normPath.toLowerCase(), nid)
+    const base = (normPath.split('/')?.pop() || '')
+    if (base) {
+      const baseLower = base.toLowerCase()
+      const existing = basenameToUniqueIdLower.get(baseLower)
+      if (existing === undefined) {
+        basenameToUniqueIdLower.set(baseLower, nid)
+      } else if (existing && existing !== nid) {
+        // Mark ambiguous
+        basenameToUniqueIdLower.set(baseLower, '')
+      }
+    }
+  }
+  for (const entry of rawLinks) {
+    const val = String(entry || '')
+    if (!val) continue
+    // Prefer exact ID match
+    if (idSet.has(val)) { result.add(val); continue }
+    // Try as normalized path (repo-relative); accept with or without .md
+    const norm = val.replace(/\\/g,'/')
+    const withMd = norm.endsWith('.md') ? norm : `${norm}.md`
+    const normLower = norm.toLowerCase()
+    const withMdLower = withMd.toLowerCase()
+    // Prefer file variant first to avoid matching similarly named folder without ID
+    const mdHit = pathToId.get(withMd) || pathToIdLower.get(withMdLower)
+    if (mdHit) { result.add(mdHit); continue }
+    const normHit = pathToId.get(norm) || pathToIdLower.get(normLower)
+    if (normHit) { result.add(normHit); continue }
+    // Fallback: unique basename match (no path separators in source value)
+    if (!norm.includes('/')) {
+      const baseLower = (withMdLower.split('/')?.pop() || '')
+      const maybeId = basenameToUniqueIdLower.get(baseLower)
+      if (maybeId) { result.add(maybeId); continue }
+    }
+  }
+  return Array.from(result)
+}
+
 // Helper to load a node from file (Electron only)
 async function loadNodeFromFile(filePath: string, isDirectory: boolean): Promise<VerbweaverNode | null> {
-  if (!isElectron || !window.electronAPI) return null;
+  if (!isElectron() || !window.electronAPI) return null;
   
   const { currentProjectPath } = useProjectStore.getState();
   if (!currentProjectPath) {
@@ -202,14 +252,13 @@ async function loadNodeFromFile(filePath: string, isDirectory: boolean): Promise
   };
 }
 
-const API_BASE = getApiUrl();
-
 export const useNodeStore = create<NodeState>((set, get) => ({
   nodes: new Map(),
   isLoading: false,
   error: null,
+  lastExternalChange: null,
 
-  loadNodes: async () => {
+  loadNodes: async (opts) => {
     const { currentProject, currentProjectPath } = useProjectStore.getState();
     if (!currentProject && !currentProjectPath) {
       console.log('[NodeStore] No project selected');
@@ -217,10 +266,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     }
 
     console.log('[NodeStore] Loading nodes for project:', currentProjectPath || currentProject?.id);
-    set({ isLoading: true, error: null });
+    set(opts?.background === true ? { error: null } : { isLoading: true, error: null });
 
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // Electron: Read files from filesystem
         const files = await window.electronAPI.readProjectFiles(currentProjectPath);
         console.log('[NodeStore] All files found:', files.map(f => f.path));
@@ -261,19 +310,47 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           }
         }
         
-        console.log('[NodeStore] Loaded nodes:', Array.from(nodes.keys()));
-        set({ nodes, isLoading: false });
+        // The user switched projects while this load was reading files: drop the result rather
+        // than show (and later write to) the old project's nodes; the new project loads its own (#182)
+        if (useProjectStore.getState().currentProjectPath !== currentProjectPath) {
+          console.log('[NodeStore] Project changed during load; discarding nodes for', currentProjectPath);
+          return;
+        }
+
+        // After initial load, normalize link entries to IDs for softLinks
+        try {
+          const normalized = new Map<string, VerbweaverNode>()
+          nodes.forEach((n, p) => {
+            const softIds = resolveLinksToIds((n.metadata as any)?.links || [], nodes)
+            normalized.set(p, { ...n, softLinks: softIds })
+          })
+          console.log('[NodeStore] Loaded nodes:', Array.from(normalized.keys()))
+          set({ nodes: normalized, isLoading: false })
+        } catch {
+          console.log('[NodeStore] Loaded nodes:', Array.from(nodes.keys()))
+          set({ nodes, isLoading: false })
+        }
       } else if (currentProject) {
         // Web: Fetch from API
         const response = await apiClient.get(`/projects/${currentProject.id}/nodes`);
         const data = response.data;
-        
+        if (useProjectStore.getState().currentProject?.id !== currentProject.id) return;
+
         const nodes = new Map<string, VerbweaverNode>();
         for (const node of data.nodes) {
           nodes.set(node.path, node);
         }
-        
-        set({ nodes, isLoading: false });
+        // Normalize softLinks from backend too, just in case older projects contain path links
+        try {
+          const normalized = new Map<string, VerbweaverNode>()
+          nodes.forEach((n, p) => {
+            const softIds = resolveLinksToIds((n.metadata as any)?.links || n.softLinks || [], nodes)
+            normalized.set(p, { ...n, softLinks: softIds })
+          })
+          set({ nodes: normalized, isLoading: false })
+        } catch {
+          set({ nodes, isLoading: false })
+        }
       }
     } catch (error) {
       console.error('[NodeStore] Failed to load nodes:', error);
@@ -309,7 +386,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   createNode: async (parentPath: string, name: string, type: NodeType, initialMetadata?: Partial<MarkdownMetadata>, initialContent?: string) => {
     const { currentProjectPath } = useProjectStore.getState();
-    if (!currentProjectPath && isElectron) {
+    if (!currentProjectPath && isElectron()) {
       throw new Error('No project path set');
     }
 
@@ -330,10 +407,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     const fileContent = stringifyMarkdownWithFrontMatter(metadata, content);
     
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Electron: pass project-relative path; main process joins with project path
         await window.electronAPI.writeFile(relativePath, fileContent);
-      } else if (!isElectron) {
+      } else if (!isElectron()) {
         // Web API call
         await apiClient.post(`/projects/${useProjectStore.getState().currentProject?.id}/nodes`, { path: relativePath, metadata, content });
       }
@@ -367,9 +444,20 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   updateNode: async (path: string, updates: { metadata?: Partial<MarkdownMetadata>, content?: string }) => {
     const { currentProject, currentProjectPath } = useProjectStore.getState();
-    const node = get().nodes.get(path);
-    if (!node) throw new Error('Node not found');
-    
+    const cached = get().nodes.get(path);
+    if (!cached) throw new Error('Node not found');
+
+    // Desktop: start from the file as it is on disk. The Editor saves by writing the file
+    // directly, and the cached copy only catches up when the folder watcher reloads, so building
+    // on the cache right after a save would write the old text back (#182).
+    let node = cached;
+    if (isElectron() && window.electronAPI && currentProjectPath && cached.isMarkdown) {
+      try {
+        const parsed = parseMarkdownWithFrontMatter(await window.electronAPI.readFile(path));
+        node = { ...cached, metadata: { ...cached.metadata, ...parsed.metadata }, content: parsed.content };
+      } catch { /* fall back to the cached copy */ }
+    }
+
     const updatedMetadata = {
       ...node.metadata,
       ...updates.metadata,
@@ -391,10 +479,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
       const fileContent = stringifyMarkdownWithFrontMatter(updatedMetadata, updatedContent);
       
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           // Electron: send project-relative path; main process resolves
           await window.electronAPI.writeFile(path, fileContent);
-        } else if (!isElectron) {
+        } else if (!isElectron()) {
           await apiClient.put(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}`, { metadata: updatedMetadata, content: updatedContent });
         }
         
@@ -403,7 +491,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           ...node,
           metadata: updatedMetadata,
           content: updatedContent,
-          softLinks: updatedMetadata.links || [],
+          softLinks: resolveLinksToIds((updatedMetadata as any)?.links || [], get().nodes),
           hasTask: !node.isDirectory && ((updatedMetadata as any)?.task?.tracked !== false),
           taskStatus: (updatedMetadata as any).task?.status
         };
@@ -416,7 +504,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           try {
             // Read tasks settings to check flag; tolerate failures silently
             const projectId = currentProject?.id
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               // Desktop: read settings file via backend API (same as web) since client is configured
               // If no currentProject (desktop), skip auto-commit
               if (projectId) {
@@ -426,7 +514,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
                   await window.electronAPI.gitCommit(currentProjectPath, `chore(task): update ${node.metadata?.title || node.name}`, [path])
                 }
               }
-            } else if (!isElectron && projectId) {
+            } else if (!isElectron() && projectId) {
               const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
               if (ts?.autoCommitOnTaskUpdate) {
                 await gitApi.commit(projectId, `chore(task): update ${node.metadata?.title || node.name}`, [path])
@@ -444,10 +532,10 @@ export const useNodeStore = create<NodeState>((set, get) => ({
       const metadataContent = stringifyMarkdownWithFrontMatter(updatedMetadata, '');
       
       try {
-        if (isElectron && window.electronAPI && currentProjectPath) {
+        if (isElectron() && window.electronAPI && currentProjectPath) {
           // Electron: send project-relative metadata path
           await window.electronAPI.writeFile(metadataPath, metadataContent);
-        } else if (!isElectron) {
+        } else if (!isElectron()) {
           await apiClient.put(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}/metadata`, { metadata: updatedMetadata });
         }
         
@@ -455,7 +543,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         const updatedNode: VerbweaverNode = {
           ...node,
           metadata: updatedMetadata,
-          softLinks: updatedMetadata.links || [],
+          softLinks: resolveLinksToIds((updatedMetadata as any)?.links || [], get().nodes),
           hasTask: !node.isDirectory && ((updatedMetadata as any)?.task?.tracked !== false),
           taskStatus: (updatedMetadata as any).task?.status
         };
@@ -468,14 +556,14 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         if (taskChanged) {
           try {
             const projectId = currentProject?.id
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               if (projectId) {
                 const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
                 if (ts?.autoCommitOnTaskUpdate) {
                   await window.electronAPI.gitCommit(currentProjectPath, `chore(task): update ${node.metadata?.title || node.name}`, [metadataPath])
                 }
               }
-            } else if (!isElectron && projectId) {
+            } else if (!isElectron() && projectId) {
               const ts = await (await apiClient.get(`/projects/${projectId}/settings/tasks`)).data?.tasks
               if (ts?.autoCommitOnTaskUpdate) {
                 await gitApi.commit(projectId, `chore(task): update ${node.metadata?.title || node.name}`, [path])
@@ -493,7 +581,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
       const updatedNode: VerbweaverNode = {
         ...node,
         metadata: updatedMetadata,
-        softLinks: updatedMetadata.links || [],
+        softLinks: resolveLinksToIds((updatedMetadata as any)?.links || [], get().nodes),
         hasTask: !node.isDirectory && ((updatedMetadata as any)?.task?.tracked !== false),
         taskStatus: (updatedMetadata as any).task?.status
       };
@@ -508,7 +596,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     const { currentProjectPath } = useProjectStore.getState();
     
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Prefer dedicated Node deletion handler that also cleans backlinks
         if (window.electronAPI.deleteNodeFile) {
           await window.electronAPI.deleteNodeFile(path);
@@ -517,7 +605,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
           const absolutePath = path.startsWith(currentProjectPath) ? path : joinPaths(currentProjectPath, path);
           await window.electronAPI.deleteFile(absolutePath);
         }
-      } else if (!isElectron) {
+      } else if (!isElectron()) {
         await apiClient.delete(`/projects/${useProjectStore.getState().currentProject?.id}/nodes/${encodeURIComponent(path)}`);
       }
       
@@ -530,15 +618,16 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         if (deletedId) {
           for (const [nodePath, node] of newNodes) {
             const links = Array.isArray(node.metadata?.links) ? node.metadata.links : [];
-            if (links.includes(deletedId)) {
-              const filtered = links.filter((id: string) => id !== deletedId);
+            const removeBy = new Set<string>([deletedId, path.replace(/\\/g,'/')])
+            const filtered = links.filter((v: string) => !removeBy.has(String(v)) && !removeBy.has(String(v).replace(/\\/g,'/')))
+            if (filtered.length !== links.length) {
               const updated = {
                 ...node,
                 metadata: {
                   ...node.metadata,
                   links: filtered,
                 },
-                softLinks: filtered,
+                softLinks: resolveLinksToIds(filtered, newNodes as any),
               } as any;
               newNodes.set(nodePath, updated);
             }
@@ -609,30 +698,27 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     
     if (!sourceNode || !targetNode) throw new Error('Node not found');
     
-    // Create edge ID using node IDs instead of paths to avoid URL encoding issues
-    // Use a delimiter that won't appear in node IDs
-    const edgeId = `soft_${sourceNode.metadata.id}_${targetNode.metadata.id}`;
-    
-    // Get current project
-    const { currentProject } = useProjectStore.getState();
-    if (!currentProject) throw new Error('No project selected');
-    
+    // Mirror createSoftLink: soft links live only in front-matter, so remove them from both
+    // nodes via updateNode (desktop: direct file write; web: node PUT). No backend edge call,
+    // so removal works whenever creation does and each file is written once.
     try {
-      // Call the backend API to remove the edge
-      await apiClient.delete(`/projects/${currentProject.id}/edges/${edgeId}`);
-      
-      // Update local state using the existing updateNode function to preserve all metadata
       const sourceId = sourceNode.metadata.id;
       const targetId = targetNode.metadata.id;
       
       // Remove link from source node
-      const updatedSourceLinks = (sourceNode.metadata.links || []).filter(id => id !== targetId);
+      const updatedSourceLinks = (sourceNode.metadata.links || []).filter(v => {
+        const s = String(v).replace(/\\/g,'/')
+        return s !== targetId && s !== targetPath.replace(/\\/g,'/')
+      });
       await get().updateNode(sourcePath, {
         metadata: { links: updatedSourceLinks }
       });
       
       // Remove link from target node
-      const updatedTargetLinks = (targetNode.metadata.links || []).filter(id => id !== sourceId);
+      const updatedTargetLinks = (targetNode.metadata.links || []).filter(v => {
+        const s = String(v).replace(/\\/g,'/')
+        return s !== sourceId && s !== sourcePath.replace(/\\/g,'/')
+      });
       await get().updateNode(targetPath, {
         metadata: { links: updatedTargetLinks }
       });
@@ -642,26 +728,53 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     }
   },
 
-  watchForChanges: () => {
-    // Set up file watching
-    if (isElectron && window.electronAPI?.watchProject) {
-      // Use Electron's file watching API
-      window.electronAPI.watchProject((event: any) => {
-        if (event.type === 'change') {
-          // Reload the affected node
-          get().loadNodes();
+  handleExternalChange: (paths: string[]) => {
+    if (paths.length === 0) externalUnknown = true
+    paths.forEach(p => externalPaths.add(p.replace(/\\/g, '/')))
+    // Trailing debounce: every event pushes the reload back, so a burst ends in one reload
+    if (externalTimer) clearTimeout(externalTimer)
+    externalTimer = setTimeout(async () => {
+      externalTimer = null
+      const batch = externalUnknown ? [] : [...externalPaths]
+      externalPaths = new Set()
+      externalUnknown = false
+      if (reloadRunning) {
+        // A reload is in flight and may have read the files before this change; run one more
+        reloadQueued = true
+      } else {
+        reloadRunning = true
+        try {
+          do {
+            reloadQueued = false
+            await get().loadNodes({ background: true })
+          } while (reloadQueued)
+        } catch (error) {
+          console.error('[NodeStore] Refresh after outside change failed:', error)
+        } finally {
+          reloadRunning = false
         }
-      });
-    } else {
-      // Use WebSocket for web version
-      // Implementation depends on backend WebSocket setup
+      }
+      set({ lastExternalChange: { paths: batch, at: Date.now() } })
+    }, EXTERNAL_CHANGE_DEBOUNCE_MS)
+  },
+
+  watchForChanges: () => {
+    // Desktop: the main process watches the project folder. Web: the project websocket
+    // (services/websocket.ts) calls handleExternalChange.
+    get().stopWatching()
+    if (isElectron() && window.electronAPI?.watchProject) {
+      unwatchElectron = window.electronAPI.watchProject(change => {
+        get().handleExternalChange(change?.paths ?? [])
+      })
     }
   },
 
   stopWatching: () => {
-    // Clean up file watching
-    if (isElectron && window.electronAPI?.unwatchProject) {
-      window.electronAPI.unwatchProject();
-    }
+    unwatchElectron?.()
+    unwatchElectron = null
+    if (externalTimer) clearTimeout(externalTimer)
+    externalTimer = null
+    externalPaths = new Set()
+    externalUnknown = false
   }
 })) 

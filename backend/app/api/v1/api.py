@@ -4,8 +4,7 @@ Main API router
 
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import auth, users, projects, git, editor, tasks, compiler, oauth, passkey, docs, templates, preview
-from app.api.endpoints import graph as graph_full
+from app.api.v1.endpoints import auth, users, projects, git, editor, graph, compiler, docs, templates, preview
 
 api_router = APIRouter()
 
@@ -21,11 +20,8 @@ api_router.include_router(users.router, prefix="/users", tags=["users"])
 api_router.include_router(projects.router, prefix="/projects", tags=["projects"])
 api_router.include_router(git.router, prefix="/git", tags=["git"])
 api_router.include_router(editor.router, prefix="/editor", tags=["editor"])
-api_router.include_router(graph_full.router, tags=["graph"])
-api_router.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
+api_router.include_router(graph.router, tags=["graph"])
 api_router.include_router(compiler.router, prefix="/compiler", tags=["compiler"])
-api_router.include_router(oauth.router, prefix="/oauth", tags=["oauth"])
-api_router.include_router(passkey.router, prefix="/passkey", tags=["passkey"])
 api_router.include_router(docs.router, prefix="/docs", tags=["documentation"])
 api_router.include_router(templates.router, prefix="/templates", tags=["templates"])
 api_router.include_router(preview.router, tags=["preview"]) 

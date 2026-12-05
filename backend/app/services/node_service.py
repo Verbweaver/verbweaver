@@ -2,6 +2,7 @@
 Node service for managing nodes as Markdown files in Git repositories.
 Implements the unified model where nodes, tasks, and files are all the same thing.
 """
+import logging
 import os
 import re
 import yaml
@@ -9,12 +10,13 @@ import aiofiles
 from typing import List, Dict, Optional, Any, Tuple
 from datetime import datetime
 import uuid
-from pathlib import Path
-import json
 import shutil
 
 from app.models import Project
 from app.services.git_service import GitService
+from app.services.project_paths import resolve_in_project
+
+logger = logging.getLogger(__name__)
 
 
 class NodeService:
@@ -24,6 +26,10 @@ class NodeService:
         self.project = project
         self.git_service = GitService(project)
         self.project_path = self.git_service.repo_path
+
+    def _abs(self, *parts: str) -> str:
+        """Absolute path for project-relative parts; raises PathOutsideProjectError if it leaves the project."""
+        return resolve_in_project(self.project_path, *parts)
     
     @staticmethod
     def generate_id() -> str:
@@ -39,12 +45,55 @@ class NodeService:
         sanitized = re.sub(r'-+', '-', sanitized)
         return sanitized
     
-    async def parse_markdown_with_frontmatter(self, content: str) -> Tuple[Dict[str, Any], str]:
-        """Parse Markdown content with YAML front matter."""
+    async def parse_markdown_with_frontmatter(self, content: str, source: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+        """Parse Markdown content with YAML front matter.
+
+        Front matter that is invalid YAML, or valid YAML but not `key: value` fields
+        (a list, a bare value), is ignored: no metadata, and the whole file is the content.
+        """
         match = re.match(r'^---\n(.*?)\n---\n(.*)$', content, re.DOTALL)
         if match:
             try:
                 metadata = yaml.safe_load(match.group(1)) or {}
+                if not isinstance(metadata, dict):
+                    logger.warning(
+                        "Ignored front matter in %s: expected key: value fields, got a %s",
+                        source or "a page", type(metadata).__name__,
+                    )
+                    return {}, content
+                # Normalize position keys: accept quoted or coerced keys and ensure numeric values
+                try:
+                    pos = metadata.get('position')
+                    if isinstance(pos, dict):
+                        normalized: Dict[str, Any] = {}
+                        keys = list(pos.keys())
+                        x_key = next((k for k in keys if str(k).lower() == 'x'), None)
+                        y_key = next((k for k in keys if str(k).lower() == 'y'), None)
+                        # Sometimes YAML 1.1 may coerce 'y' into True; capture that if present
+                        if y_key is None and True in pos:
+                            y_key = True  # type: ignore
+                        if x_key is not None:
+                            xv = pos.get(x_key)
+                            try:
+                                xv_num = float(xv) if isinstance(xv, str) else xv
+                            except Exception:
+                                xv_num = xv
+                            normalized['x'] = xv_num
+                        if y_key is not None:
+                            yv = pos.get(y_key)
+                            try:
+                                yv_num = float(yv) if isinstance(yv, str) else yv
+                            except Exception:
+                                yv_num = yv
+                            normalized['y'] = yv_num
+                        # Preserve any additional custom keys
+                        for k in keys:
+                            kl = str(k).lower()
+                            if kl not in ('x', 'y') and k is not True:
+                                normalized[k] = pos.get(k)
+                        metadata['position'] = normalized
+                except Exception:
+                    pass
                 return metadata, match.group(2)
             except yaml.YAMLError:
                 # Invalid YAML, return empty metadata
@@ -53,19 +102,20 @@ class NodeService:
     
     async def stringify_markdown_with_frontmatter(self, metadata: Dict[str, Any], content: str) -> str:
         """Convert metadata and content back to Markdown with YAML front matter."""
+        # Prefer YAML 1.2-friendly dumping to avoid quoting simple keys like 'y'
         yaml_str = yaml.dump(metadata, default_flow_style=False, allow_unicode=True, sort_keys=False)
         return f"---\n{yaml_str}---\n{content}"
     
     async def read_node(self, path: str) -> Optional[Dict[str, Any]]:
         """Read a node from a file path."""
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         if not os.path.exists(full_path):
             # Fallback: attempt to resolve common mismatches (case, spaces vs hyphens/underscores)
             try:
                 dir_rel = os.path.dirname(path)
                 base = os.path.basename(path)
-                dir_abs = os.path.join(self.project_path, dir_rel)
+                dir_abs = self._abs(dir_rel)
                 if os.path.isdir(dir_abs):
                     name_no_ext, req_ext = os.path.splitext(base)
                     def normalize_name(n: str) -> str:
@@ -108,7 +158,7 @@ class NodeService:
             try:
                 async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
                     file_content = await f.read()
-                parsed_metadata, parsed_content = await self.parse_markdown_with_frontmatter(file_content)
+                parsed_metadata, parsed_content = await self.parse_markdown_with_frontmatter(file_content, source=path)
                 metadata.update(parsed_metadata)
                 content = parsed_content
             except Exception:
@@ -120,7 +170,7 @@ class NodeService:
                 try:
                     async with aiofiles.open(metadata_path, 'r', encoding='utf-8') as f:
                         metadata_content = await f.read()
-                    parsed_metadata, _ = await self.parse_markdown_with_frontmatter(metadata_content)
+                    parsed_metadata, _ = await self.parse_markdown_with_frontmatter(metadata_content, source=f"{path}.metadata.md")
                     metadata.update(parsed_metadata)
                 except Exception:
                     pass
@@ -137,6 +187,7 @@ class NodeService:
             except Exception:
                 pass
         
+        task = metadata.get('task')
         return {
             'path': path,
             'name': name,
@@ -148,9 +199,10 @@ class NodeService:
                 'parent': parent,
                 'children': children
             },
+            # Preserve raw metadata.links; softLinks will be normalized where nodes are aggregated
             'softLinks': metadata.get('links', []),
-            'hasTask': 'task' in metadata,
-            'taskStatus': metadata.get('task', {}).get('status') if 'task' in metadata else None
+            'hasTask': isinstance(task, dict),
+            'taskStatus': task.get('status') if isinstance(task, dict) else None
         }
     
     async def create_node(self, parent_path: str, name: str, node_type: str, 
@@ -166,10 +218,10 @@ class NodeService:
         
         if parent_path:
             path = os.path.join(parent_path, filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, filename)
+            full_path = self._abs(parent_path, filename)
         else:
             path = filename
-            full_path = os.path.join(self.project_path, filename)
+            full_path = self._abs(filename)
         
         # Ensure parent directory exists
         parent_dir = os.path.dirname(full_path)
@@ -218,7 +270,7 @@ class NodeService:
         if not node:
             raise FileNotFoundError(f"Node not found: {path}")
         
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         # Update metadata
         updated_metadata = node['metadata'].copy()
@@ -252,9 +304,36 @@ class NodeService:
         # Return updated node
         return await self.read_node(path)
     
+    async def read_raw(self, path: str) -> str:
+        """Return a file's text exactly as stored, front matter included."""
+        full_path = self._abs(path)
+        if not os.path.isfile(full_path):
+            raise FileNotFoundError(f"File not found: {path}")
+        # newline='' keeps CRLF line endings as they are on disk
+        async with aiofiles.open(full_path, 'r', encoding='utf-8', newline='') as f:
+            return await f.read()
+
+    async def write_raw(self, path: str, content: str) -> None:
+        """Replace a file's text verbatim (no front matter merge) and commit it.
+
+        Written to a temp file and renamed so a failed write never leaves a half-written page.
+        """
+        full_path = self._abs(path)
+        if not os.path.isfile(full_path):
+            raise FileNotFoundError(f"File not found: {path}")
+        tmp_path = f"{full_path}.{uuid.uuid4().hex}.tmp"
+        try:
+            async with aiofiles.open(tmp_path, 'w', encoding='utf-8', newline='') as f:
+                await f.write(content)
+            os.replace(tmp_path, full_path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        await self.git_service.add_and_commit([path], f"Updated file: {os.path.basename(path)}")
+
     async def delete_node(self, path: str) -> None:
         """Delete a node (file or directory)."""
-        full_path = os.path.join(self.project_path, path)
+        full_path = self._abs(path)
         
         if not os.path.exists(full_path):
             raise FileNotFoundError(f"Node not found: {path}")
@@ -263,14 +342,41 @@ class NodeService:
         try:
             node_to_delete = await self.read_node(path)
             target_id = node_to_delete['metadata'].get('id') if node_to_delete else None
-            if target_id:
+            # Build a removal set including id and path variants
+            norm_path = str(path or '').replace('\\', '/')
+            with_md = norm_path if norm_path.endswith('.md') else f"{norm_path}.md"
+            without_md = norm_path[:-3] if norm_path.endswith('.md') else norm_path
+            remove_values = {v for v in [target_id, norm_path, with_md, without_md] if v}
+
+            if remove_values:
                 all_nodes = await self.list_nodes()
                 for other in all_nodes:
-                    if other['path'] == path:
+                    if other.get('path') == path:
                         continue
-                    other_links = other['metadata'].get('links', [])
-                    if target_id in other_links:
-                        cleaned_links = [lid for lid in other_links if lid != target_id]
+                    raw_links = other.get('metadata', {}).get('links', []) or []
+                    if not isinstance(raw_links, list):
+                        continue
+                    def should_keep(val: Any) -> bool:
+                        try:
+                            s = str(val or '')
+                            if not s:
+                                return False
+                            if s in remove_values:
+                                return False
+                            s_norm = s.replace('\\', '/')
+                            if s_norm in remove_values:
+                                return False
+                            s_with_md = s_norm if s_norm.endswith('.md') else f"{s_norm}.md"
+                            if s_with_md in remove_values:
+                                return False
+                            s_without_md = s_norm[:-3] if s_norm.endswith('.md') else s_norm
+                            if s_without_md in remove_values:
+                                return False
+                            return True
+                        except Exception:
+                            return True
+                    cleaned_links = [v for v in raw_links if should_keep(v)]
+                    if len(cleaned_links) != len(raw_links):
                         await self.update_node(other['path'], {'links': cleaned_links})
         except Exception:
             # Don't block deletion if cleanup fails
@@ -356,8 +462,8 @@ class NodeService:
         if directory is None:
             directory = "nodes"
 
-        nodes = []
-        start_path = os.path.join(self.project_path, directory)
+        nodes: List[Dict[str, Any]] = []
+        start_path = self._abs(directory)
         
         for root, dirs, files in os.walk(start_path):
             # Prune directories we never want to enter ( hidden folders like .git )
@@ -395,64 +501,48 @@ class NodeService:
                 node = await self.read_node(file_path)
                 if node:
                     nodes.append(node)
-        
+
+        # Normalize softLinks: allow entries to be either node IDs or repository-relative paths
+        try:
+            # Build path->id index
+            path_to_id = {}
+            id_set = set()
+            for n in nodes:
+                nid = str(n.get('metadata', {}).get('id') or '')
+                if nid:
+                    id_set.add(nid)
+                p = str(n.get('path') or '').replace('\\', '/')
+                if p:
+                    path_to_id[p] = nid
+            for n in nodes:
+                raw = n.get('metadata', {}).get('links', []) or []
+                resolved: List[str] = []
+                for entry in raw if isinstance(raw, list) else []:
+                    try:
+                        s = str(entry or '')
+                        if not s:
+                            continue
+                        if s in id_set:
+                            if s not in resolved:
+                                resolved.append(s)
+                            continue
+                        norm = s.replace('\\', '/')
+                        with_md = norm if norm.endswith('.md') else f"{norm}.md"
+                        tid = path_to_id.get(norm) or path_to_id.get(with_md)
+                        if tid and tid not in resolved:
+                            resolved.append(tid)
+                    except Exception:
+                        continue
+                n['softLinks'] = resolved
+        except Exception:
+            # On any failure, leave softLinks as-is
+            pass
+
         return nodes
-    
-    async def search_nodes(self, query: str, node_type: Optional[str] = None, 
-                          has_task: Optional[bool] = None) -> List[Dict[str, Any]]:
-        """Search for nodes based on various criteria."""
-        all_nodes = await self.list_nodes()
-        results = []
-        
-        query_lower = query.lower() if query else ''
-        
-        for node in all_nodes:
-            # Filter by type
-            if node_type and node['metadata'].get('type') != node_type:
-                continue
-            
-            # Filter by task presence
-            if has_task is not None and node['hasTask'] != has_task:
-                continue
-            
-            # Search in title and content
-            if query:
-                title_match = query_lower in node['metadata'].get('title', '').lower()
-                content_match = node.get('content') and query_lower in node['content'].lower()
-                if not (title_match or content_match):
-                    continue
-            
-            results.append(node)
-        
-        return results
-    
-    async def create_empty_template(self) -> None:
-        """Create the default Empty template for a project."""
-        templates_dir = os.path.join(self.project_path, 'templates')
-        os.makedirs(templates_dir, exist_ok=True)
-        
-        # Source template file
-        source_template = os.path.join(os.path.dirname(__file__), '..', '..', 'templates', 'Empty.md')
-        
-        # Destination template file
-        dest_template = os.path.join(templates_dir, 'Empty.md')
-        
-        # Do not auto-create Empty.md. Only copy if an Empty.md template actually exists in defaults.
-        if not os.path.exists(dest_template) and os.path.exists(source_template):
-            shutil.copy2(source_template, dest_template)
-            # Update timestamps in the copied file
-            async with aiofiles.open(dest_template, 'r', encoding='utf-8') as f:
-                content = await f.read()
-            now = datetime.now().isoformat()
-            content = content.replace("created: '2024-01-01T00:00:00'", f"created: '{now}'")
-            content = content.replace("modified: '2024-01-01T00:00:00'", f"modified: '{now}'")
-            async with aiofiles.open(dest_template, 'w', encoding='utf-8') as f:
-                await f.write(content)
-            await self.git_service.add_and_commit(['templates/Empty.md'], 'Copied Empty template from defaults')
     
     async def list_templates(self) -> List[Dict[str, Any]]:
         """List all templates in the project."""
-        templates_dir = os.path.join(self.project_path, 'templates')
+        templates_dir = self._abs('templates')
         if not os.path.exists(templates_dir):
             return []
         
@@ -499,7 +589,7 @@ class NodeService:
             }
         
         # Create template
-        templates_dir = os.path.join(self.project_path, 'templates')
+        templates_dir = self._abs('templates')
         os.makedirs(templates_dir, exist_ok=True)
         
         sanitized_name = self.sanitize_filename(template_name)
@@ -549,10 +639,10 @@ class NodeService:
         
         if parent_path:
             path = os.path.join(parent_path, filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, filename)
+            full_path = self._abs(parent_path, filename)
         else:
             path = os.path.join('nodes', filename).replace('\\', '/')
-            full_path = os.path.join(self.project_path, 'nodes', filename)
+            full_path = self._abs('nodes', filename)
         
         # Ensure parent directory exists
         parent_dir = os.path.dirname(full_path)
@@ -581,10 +671,10 @@ class NodeService:
         
         if parent_path:
             folder_path = os.path.join(parent_path, sanitized_name).replace('\\', '/')
-            full_path = os.path.join(self.project_path, parent_path, sanitized_name)
+            full_path = self._abs(parent_path, sanitized_name)
         else:
             folder_path = sanitized_name
-            full_path = os.path.join(self.project_path, sanitized_name)
+            full_path = self._abs(sanitized_name)
         
         # Create the directory
         os.makedirs(full_path, exist_ok=True)

@@ -1,12 +1,15 @@
-import { useState, useEffect, useRef } from 'react'
-import { X, Send, Paperclip, Link, User, Calendar, Tag, MessageSquare, Edit3, Download, Trash2, FileText, Eye, ChevronDown, ChevronRight } from 'lucide-react'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import { X, Send, Paperclip, Link, MessageSquare, Edit3, Download, Trash2, FileText, Eye, ChevronDown, ChevronRight } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useNodeStore } from '../../store/nodeStore'
 import { useTabStore } from '../../store/tabStore'
-import { TaskState } from '@verbweaver/shared'
+import { TaskState, TaskPriority } from '@verbweaver/shared'
 import { FileStorage, StoredFile } from '../../utils/fileStorage'
+import { getLinkedNodes } from '../../utils/nodeLinks'
+import { findNodesReferencingFile, getNodeFiles, uploadFilesForNode, withoutDuplicateFiles } from '../../utils/nodeAttachments'
 import clsx from 'clsx'
 import SharedCreateLinkModal from '../common/CreateLinkModal'
+import ConfirmDialog from '../ConfirmDialog'
 import { KanbanColumn } from './ColumnManager'
 import toast from 'react-hot-toast'
 import { editorApi } from '../../api/editorApi'
@@ -33,7 +36,8 @@ interface Comment {
   id: string
   author: string
   content: string
-  timestamp: Date
+  // Persisted comments come back from front-matter as strings; new ones are stored as ISO strings
+  timestamp: Date | string
 }
 
 interface TaskDetailModalProps {
@@ -47,12 +51,12 @@ interface TaskDetailModalProps {
 
 function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, onDelete }: TaskDetailModalProps) {
   const { updateNode, getNode, loadNodes } = useNodeStore()
-  const { addEditorTab } = useTabStore()
+  const nodesMap = useNodeStore((s) => s.nodes)
   const navigate = useNavigate()
   const [isEditing, setIsEditing] = useState(false)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium')
+  const [priority, setPriority] = useState<TaskPriority>('medium')
   const [status, setStatus] = useState('todo')
   const [assignee, setAssignee] = useState('')
   const [dueDate, setDueDate] = useState('')
@@ -63,6 +67,11 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
   const [newComment, setNewComment] = useState('')
   const [comments, setComments] = useState<Comment[]>([])
   const [files, setFiles] = useState<StoredFile[]>([])
+  // Staged soft links (target node IDs); applied to disk only on Save
+  const [draftLinkIds, setDraftLinkIds] = useState<string[]>([])
+  // Files uploaded during the current edit session; deleted from disk if the edit is cancelled
+  const sessionUploadsRef = useRef<StoredFile[]>([])
+  const savedDraftRef = useRef<string | null>(null)
   const [isUploading, setIsUploading] = useState(false)
   const [isCreateLinkModalOpen, setIsCreateLinkModalOpen] = useState(false)
   const dueDateInputRef = useRef<HTMLInputElement | null>(null)
@@ -72,47 +81,95 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewHtml, setPreviewHtml] = useState<string>('')
   const [previewError, setPreviewError] = useState<string>('')
-  const { currentProjectPath } = useProjectStore()
+  const { currentProject, currentProjectPath } = useProjectStore()
 
+  // Resolve the staged links (IDs) to nodes for display
+  const linkedNodes = useMemo(
+    () => (node ? getLinkedNodes<VerbweaverNode>({ ...node, softLinks: draftLinkIds }, nodesMap) : []),
+    [node?.path, draftLinkIds, nodesMap]
+  )
+
+  /** Store copy of a node, cast to this component's local node shape. */
+  const storeNode = (path: string) => getNode(path) as unknown as VerbweaverNode | undefined
+
+  /** Latest copy of this node: the store's if present, else the (possibly stale) prop. */
+  const currentNode = (): VerbweaverNode | null => (node ? storeNode(node.path) || node : null)
+
+  /** Reset all editable draft state to the given node's saved values. Comments are not draft. */
+  const resetDraft = (n: VerbweaverNode) => {
+    const task = n.metadata.task || {}
+    setTitle(n.metadata.title || n.name)
+    setDescription(n.metadata.description || '')
+    setPriority(task.priority || n.metadata.priority || 'medium')
+    setStatus(n.taskStatus || task.status || 'todo')
+    setAssignee(task.assignee || n.metadata.assignee || '')
+    // Prefer task.dueDate; migrate legacy metadata.dueDate
+    setDueDate(task.dueDate || n.metadata.dueDate || '')
+    // Support new fields with legacy fallback
+    setStartDate(task.startDate || n.metadata.startDate || '')
+    // Older tasks may hold a number (or NaN) here; keep it as text so Save can't crash
+    const loe: unknown = task.levelOfEffort ?? n.metadata.levelOfEffort
+    setLevelOfEffort(loe == null || (typeof loe === 'number' && Number.isNaN(loe)) ? '' : String(loe))
+    setTags(n.metadata.tags || [])
+    setNewTag('')
+    setFiles(getNodeFiles(n))
+    setDraftLinkIds(Array.isArray(n.softLinks) ? n.softLinks.map(String) : [])
+    sessionUploadsRef.current = []
+    savedDraftRef.current = null
+  }
+
+  // The draft as first shown after a reset; compared on close to spot unsaved edits (#182)
+  const draftKey = () => JSON.stringify([
+    title, description, priority, status, assignee, dueDate, startDate, levelOfEffort, tags,
+    files.map((f) => f.id), draftLinkIds,
+  ])
   useEffect(() => {
-    if (node) {
-      const task = node.metadata.task || {}
-      setTitle(node.metadata.title || node.name)
-      setDescription(node.metadata.description || '')
-      setPriority(task.priority || node.metadata.priority || 'medium')
-      setStatus(node.taskStatus || task.status || 'todo')
-      setAssignee(task.assignee || node.metadata.assignee || '')
-      // Prefer task.dueDate; migrate legacy metadata.dueDate
-      setDueDate(task.dueDate || node.metadata.dueDate || '')
-      // Support new fields with legacy fallback
-      setStartDate(task.startDate || node.metadata.startDate || '')
-      setLevelOfEffort(task.levelOfEffort || node.metadata.levelOfEffort || '')
-      setTags(node.metadata.tags || [])
-      setComments(task.comments || [])
-      
-      // Handle file migration from old format
-      const oldFiles = task.files || []
-      const migratedFiles = oldFiles.map((file: any) => {
-        const migrated = FileStorage.migrateOldFileFormat(file)
-        if (migrated) {
-          return migrated
-        } else {
-          // Create a placeholder for old files that can't be recovered
-          return {
-            id: file.id || `old_${Date.now()}`,
-            name: file.name || 'Unknown File',
-            originalName: file.originalName || file.name || 'Unknown File',
-            size: file.size || 0,
-            uploadedAt: file.uploadedAt ? new Date(file.uploadedAt) : new Date(),
-            uploadedBy: file.uploadedBy || 'Unknown User',
-            path: '', // Empty path indicates this file cannot be downloaded
-            mimeType: file.mimeType || 'application/octet-stream'
-          } as StoredFile
-        }
-      })
-      setFiles(migratedFiles)
+    if (savedDraftRef.current === null) savedDraftRef.current = draftKey()
+  })
+  const hasUnsavedChanges = () =>
+    sessionUploadsRef.current.length > 0 || (savedDraftRef.current !== null && savedDraftRef.current !== draftKey())
+
+  // Initialize when a different task is shown. Keyed on path (not node identity) so parent
+  // re-renders with a new object don't clobber an edit in progress.
+  useEffect(() => {
+    const n = currentNode()
+    if (n) {
+      resetDraft(n)
+      setComments(n.metadata.task?.comments || [])
+      setIsEditing(false)
     }
-  }, [node])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-init only when the task changes
+  }, [node?.path])
+
+  /** Delete files uploaded during this edit session (they were never saved to the task). */
+  const discardSessionUploads = async () => {
+    const uploads = sessionUploadsRef.current
+    sessionUploadsRef.current = []
+    for (const f of uploads) {
+      try { await FileStorage.deleteFile(f) } catch (e) { console.error('Failed to discard upload:', e) }
+    }
+  }
+
+  const handleCancel = async () => {
+    await discardSessionUploads()
+    const n = currentNode()
+    if (n) resetDraft(n)
+    setIsEditing(false)
+  }
+
+  /** Runs `then` (e.g. a navigation) and closes the modal, cancelling the edit first. */
+  const closeNow = async (then?: () => void) => {
+    if (isEditing) await handleCancel()
+    then?.()
+    onClose()
+  }
+
+  // Closing with unsaved edits asks first (#182); this holds what to do if they choose Discard
+  const [pendingClose, setPendingClose] = useState<{ then?: () => void } | null>(null)
+  const handleClose = (then?: () => void) => {
+    if (isEditing && hasUnsavedChanges()) setPendingClose({ then })
+    else void closeNow(then)
+  }
 
   // Fetch preview when opened
   useEffect(() => {
@@ -126,7 +183,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
       try {
         setPreviewLoading(true)
         setPreviewError('')
-        const html = await editorApi.previewMarkdown(node.content || '', currentProjectPath || undefined, node.path)
+        const html = await editorApi.previewMarkdown(node.content || '', currentProjectPath || undefined, node.path, currentProject?.id)
         setPreviewHtml(html)
       } catch (e) {
         setPreviewError('Failed to load preview')
@@ -135,13 +192,14 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
       }
     }
     fetchPreview()
-  }, [previewOpen, node, currentProjectPath])
+  }, [previewOpen, node, currentProjectPath, currentProject?.id])
 
   const handleSave = async () => {
-    if (!node) return
+    const saved = currentNode()
+    if (!node || !saved) return
 
     const updatedMetadata: any = {
-      ...node.metadata,
+      ...saved.metadata,
       title,
       description,
       priority,
@@ -150,14 +208,14 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
       // dueDate,
       tags,
       task: {
-        ...node.metadata.task,
+        ...saved.metadata.task,
         status,
         priority,
         assignee,
         dueDate: dueDate || undefined,
         startDate: startDate || undefined,
         levelOfEffort: levelOfEffort ? levelOfEffort.slice(0, 100) : undefined,
-        comments,
+        // Comments are persisted as they are added; keep the stored list
         files
       }
     }
@@ -167,31 +225,78 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
     if ('startDate' in updatedMetadata) delete updatedMetadata.startDate
     if ('levelOfEffort' in updatedMetadata) delete updatedMetadata.levelOfEffort
 
-    await updateNode(node.path, { metadata: updatedMetadata })
+    try {
+      await updateNode(node.path, { metadata: updatedMetadata })
+
+      // Apply staged link changes after the field write so it can't overwrite them
+      const store = useNodeStore.getState()
+      const pathForId = (id: string) => {
+        for (const other of store.nodes.values()) {
+          if (String(other.metadata?.id || '') === id) return other.path
+        }
+        return null
+      }
+      const savedLinkIds = Array.isArray(saved.softLinks) ? saved.softLinks.map(String) : []
+      for (const id of savedLinkIds.filter((id) => !draftLinkIds.includes(id))) {
+        const target = pathForId(id)
+        if (target) await store.removeSoftLink(node.path, target)
+      }
+      for (const id of draftLinkIds.filter((id) => !savedLinkIds.includes(id))) {
+        const target = pathForId(id)
+        if (target) await store.createSoftLink(node.path, target)
+      }
+    } catch (error) {
+      console.error('Failed to save task:', error)
+      toast.error('Failed to save task')
+      return
+    }
+
+    // Removed attachments are deleted from disk only once the save succeeds, and only when no
+    // other node still has the same file attached (duplicates and files reused from uploads/)
+    const keptIds = new Set(files.map((f) => f.id))
+    const keptPaths = files.map((f) => f.path).filter(Boolean)
+    for (const f of getNodeFiles(saved).filter((f) => !keptIds.has(f.id))) {
+      if (!f.path || keptPaths.includes(f.path)) continue
+      if (findNodesReferencingFile(f.path, useNodeStore.getState().nodes.values(), node.path).length > 0) continue
+      try { await FileStorage.deleteFile(f) } catch (e) { console.error('Failed to delete removed file:', e) }
+    }
+    sessionUploadsRef.current = []
+
     try {
       await loadNodes()
     } catch {}
 
-    const fresh = getNode ? (getNode(node.path) as any) : null
-    const updatedNode = fresh || { ...node, metadata: updatedMetadata, taskStatus: status as TaskState }
-    onUpdate(updatedNode)
-
-    setStatus(status)
+    const fresh = storeNode(node.path) || { ...saved, metadata: updatedMetadata, taskStatus: status as TaskState }
+    onUpdate(fresh)
+    resetDraft(fresh)
     setIsEditing(false)
   }
 
-  const handleAddComment = () => {
-    if (!newComment.trim()) return
+  // Comments are not part of the edit draft: each one is written to the task immediately
+  const handleAddComment = async () => {
+    if (!node || !newComment.trim()) return
 
     const comment: Comment = {
       id: Date.now().toString(),
       author: 'Current User', // TODO: Get from auth context
       content: newComment,
-      timestamp: new Date()
+      timestamp: new Date().toISOString()
     }
 
-    setComments([...comments, comment])
-    setNewComment('')
+    try {
+      // Re-read the stored node so unsaved draft edits aren't written along with the comment
+      const saved = currentNode()
+      const task = saved?.metadata?.task || {}
+      const nextComments = [...(Array.isArray(task.comments) ? task.comments : []), comment]
+      await updateNode(node.path, { metadata: { task: { ...task, comments: nextComments } } })
+      setComments(nextComments)
+      setNewComment('')
+      const fresh = storeNode(node.path)
+      if (fresh) onUpdate(fresh)
+    } catch (error) {
+      console.error('Failed to add comment:', error)
+      toast.error('Failed to add comment')
+    }
   }
 
   const handleAddTag = () => {
@@ -210,16 +315,11 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
 
     setIsUploading(true)
     try {
-      const newFiles: StoredFile[] = []
-      
-      for (const file of Array.from(uploadedFiles)) {
-        const storedFile = await FileStorage.uploadFile(file, node.path)
-        if (storedFile) {
-          newFiles.push(storedFile)
-        }
-      }
-      
-      setFiles([...files, ...newFiles])
+      const { files: newFiles, copied } = await uploadFilesForNode(uploadedFiles, node.path)
+      // Only files this upload copied are cleaned up on cancel/remove; files picked from
+      // uploads/ already existed and must never be deleted here
+      sessionUploadsRef.current = [...sessionUploadsRef.current, ...copied]
+      setFiles((prev) => [...prev, ...withoutDuplicateFiles(prev, newFiles)])
     } catch (error) {
       console.error('Failed to upload files:', error)
     } finally {
@@ -243,23 +343,18 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
   }
 
   const handleRemoveFile = async (fileToRemove: StoredFile) => {
-    try {
-      const success = await FileStorage.deleteFile(fileToRemove)
-      if (success) {
-        setFiles(files.filter(file => file.id !== fileToRemove.id))
-      }
-    } catch (error) {
-      console.error('Failed to remove file:', error)
+    setFiles((prev) => prev.filter((file) => file.id !== fileToRemove.id))
+    // A file uploaded in this session was never saved to the task, so delete it right away.
+    // Previously saved files are deleted from disk only when the edit is saved.
+    if (sessionUploadsRef.current.some((f) => f.id === fileToRemove.id)) {
+      sessionUploadsRef.current = sessionUploadsRef.current.filter((f) => f.id !== fileToRemove.id)
+      try { await FileStorage.deleteFile(fileToRemove) } catch (error) { console.error('Failed to remove file:', error) }
     }
   }
 
   const handleOpenInEditor = () => {
     if (node) {
-      const tabId = addEditorTab(node.path, node.name)
-      // Set the new tab as active
-      useTabStore.getState().setActiveTab(tabId)
-      navigate(`/editor/${encodeURIComponent(node.path)}`) // Navigate to the editor path
-      onClose() // Close the modal after opening the editor
+      handleClose(() => navigate(useTabStore.getState().openFileInTab(node.path, node.name)))
     }
   }
 
@@ -302,7 +397,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setIsEditing(!isEditing)}
+              onClick={() => (isEditing ? handleCancel() : setIsEditing(true))}
               className="p-2 rounded hover:bg-accent"
             >
               <Edit3 className="w-4 h-4" />
@@ -316,7 +411,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
               </button>
             )}
             <button
-              onClick={onClose}
+              onClick={() => handleClose()}
               className="p-2 rounded hover:bg-accent"
             >
               <X className="w-4 h-4" />
@@ -353,7 +448,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
                 {isEditing ? (
                   <select
                     value={priority}
-                    onChange={(e) => setPriority(e.target.value as any)}
+                    onChange={(e) => setPriority(e.target.value as TaskPriority)}
                     className="w-full p-2 border border-input rounded-md bg-background"
                   >
                     <option value="low">Low</option>
@@ -549,7 +644,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
                         <div>
                           <div className="text-sm font-medium">{file.originalName}</div>
                           <div className="text-xs text-muted-foreground">
-                            {FileStorage.formatFileSize(file.size)} • {file.uploadedAt.toLocaleDateString()}
+                            {[FileStorage.formatFileSize(file.size), FileStorage.formatUploadDate(file.uploadedAt)].filter(Boolean).join(' • ')}
                           </div>
                           <div className="text-xs text-muted-foreground">
                             {file.path ? `ID: ${file.id} • Location: ${file.path}` : '⚠️ File cannot be downloaded (old format)'}
@@ -621,108 +716,83 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
                   </button>
                 )}
               </div>
-                             {(node.metadata.links || []).length > 0 ? (
-                 <div className="space-y-2">
-                   {(node.metadata.links || []).map((linkId: string, index: number) => {
-                     // Find the linked node by ID
-                     const linkedNode = Array.from(useNodeStore.getState().nodes.values())
-                       .find(n => n.metadata.id === linkId)
+              {linkedNodes.length > 0 ? (
+                <div className="space-y-2">
+                  {linkedNodes.map((ln) => {
+                    const handleCopy = async () => {
+                      const idToCopy = ln.metadata?.id
+                      if (!idToCopy) return
+                      const core = String(idToCopy || '').replace(/^node-/, '')
+                      const tag = `node-${core}`
+                      try {
+                        if ((navigator as any)?.clipboard?.writeText) {
+                          await (navigator as any).clipboard.writeText(tag)
+                        } else {
+                          const ta = document.createElement('textarea')
+                          ta.value = tag
+                          ta.style.position = 'fixed'
+                          ta.style.opacity = '0'
+                          document.body.appendChild(ta)
+                          ta.focus(); ta.select(); try { document.execCommand('copy') } catch {}
+                          document.body.removeChild(ta)
+                        }
+                        toast.success('Copied node ID tag')
+                      } catch {
+                        toast.error('Copy failed')
+                      }
+                    }
 
-                     const handleCopy = async () => {
-                       const core = String(linkId || '').replace(/^node-/, '')
-                       const tag = `node-${core}`
-                       try {
-                         if ((navigator as any)?.clipboard?.writeText) {
-                           await navigator.clipboard.writeText(tag)
-                         } else {
-                           const ta = document.createElement('textarea')
-                           ta.value = tag
-                           ta.style.position = 'fixed'
-                           ta.style.opacity = '0'
-                           document.body.appendChild(ta)
-                           ta.focus()
-                           ta.select()
-                           try { document.execCommand('copy') } catch {}
-                           document.body.removeChild(ta)
-                         }
-                         toast.success('Copied node ID tag')
-                       } catch {
-                         toast.error('Copy failed')
-                       }
-                     }
-
-                     return (
-                       <div
-                         key={index}
-                         className="p-2 bg-muted rounded-md text-sm hover:bg-accent flex items-center justify-between"
-                         title={linkedNode?.path || linkId}
-                       >
-                         <div className="flex-1 flex items-center gap-2 min-w-0">
-                           <button
-                             onClick={() => {
-                               if (linkedNode) {
-                                 onClose()
-                                 const newPath = `/tasks/${encodeURIComponent(linkedNode.path)}`
-                                 navigate(newPath)
-                               }
-                             }}
-                             className="text-left truncate"
-                           >
-                             {linkedNode?.metadata.title || linkedNode?.name || linkId}
-                           </button>
-                           <button
-                             onClick={handleCopy}
-                             className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-muted-foreground whitespace-nowrap"
-                             title={`Copy node ID tag (${String(linkId).replace(/^node-/, '')})`}
-                           >
-                             {String(linkId).replace(/^node-/, '')}
-                           </button>
-                         </div>
-                         {isEditing && (
-                           <button
-                             onClick={async () => {
-                               if (linkedNode) {
-                                 try {
-                                   await useNodeStore.getState().removeSoftLink(node.path, linkedNode.path)
-                                   // Update local node metadata to remove the link so subsequent saves stay consistent
-                                   const updatedLinks = (node.metadata.links || []).filter((id: string) => id !== linkedNode.metadata.id)
-                                   const updatedNode = {
-                                     ...node,
-                                     metadata: {
-                                       ...node.metadata,
-                                       links: updatedLinks
-                                     }
-                                   }
-                                   onUpdate(updatedNode)
-                                   toast.success('Link removed')
-                                 } catch (error) {
-                                   console.error('Failed to remove link:', error)
-                                   toast.error('Failed to remove link')
-                                 }
-                               }
-                             }}
-                             className="p-1 text-muted-foreground hover:text-destructive"
-                             title="Remove link"
-                           >
-                             <X className="w-3 h-3" />
-                           </button>
-                         )}
-                       </div>
-                     )
-                   })}
-                 </div>
-               ) : (
-                 <p className="text-sm text-muted-foreground">
-                   No related content. {isEditing && "Click 'Create Link' to add connections to other nodes."}
-                 </p>
-               )}
+                    return (
+                      <div
+                        key={ln.path}
+                        className="p-2 bg-muted rounded-md text-sm hover:bg-accent flex items-center justify-between"
+                        title={ln.path}
+                      >
+                        <div className="flex-1 flex items-center gap-2 min-w-0">
+                          <button
+                            onClick={() => handleClose(() => navigate(`/tasks/${encodeURIComponent(ln.path)}`))}
+                            className="text-left truncate"
+                          >
+                            {ln.metadata?.title || ln.name}
+                          </button>
+                          {ln.metadata?.id && (
+                            <button
+                              onClick={handleCopy}
+                              className="text-[10px] px-1.5 py-0.5 rounded border border-border hover:bg-accent text-muted-foreground whitespace-nowrap"
+                              title={`Copy node ID tag (${String(ln.metadata.id).replace(/^node-/, '')})`}
+                            >
+                              {String(ln.metadata.id).replace(/^node-/, '')}
+                            </button>
+                          )}
+                        </div>
+                        {isEditing && (
+                          <button
+                            onClick={() => {
+                              const id = String(ln.metadata?.id || '')
+                              setDraftLinkIds((prev) => prev.filter((v) => v !== id))
+                            }}
+                            className="p-1 text-muted-foreground hover:text-destructive"
+                            title="Remove link"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No related content. {isEditing && "Click 'Create Link' to add connections to other nodes."}
+                </p>
+              )}
             </div>
 
             {/* Save Button */}
             {isEditing && (
               <div className="flex justify-end gap-2">
                 <button
-                  onClick={() => setIsEditing(false)}
+                  onClick={handleCancel}
                   className="px-4 py-2 border border-input rounded-md hover:bg-accent"
                 >
                   Cancel
@@ -754,7 +824,7 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium">{comment.author}</span>
                     <span className="text-xs text-muted-foreground">
-                      {comment.timestamp.toLocaleDateString()}
+                      {new Date(comment.timestamp).toLocaleDateString()}
                     </span>
                   </div>
                   <p className="text-sm bg-muted p-3 rounded-md">
@@ -814,108 +884,32 @@ function TaskDetailModal({ node, onClose, onUpdate, availableStatuses, columns, 
         </div>
       </div>
 
+      <ConfirmDialog
+        isOpen={!!pendingClose}
+        title="Unsaved changes"
+        message="This task has changes you haven't saved. Discard them?"
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onConfirm={async () => {
+          const then = pendingClose?.then
+          setPendingClose(null)
+          await closeNow(then)
+        }}
+        onCancel={() => setPendingClose(null)}
+      />
+
       {/* Create Link Modal (shared) */}
       {isCreateLinkModalOpen && node && (
         <SharedCreateLinkModal
           currentNodePath={node.path}
           onClose={() => setIsCreateLinkModalOpen(false)}
-          onLinkCreated={(updatedLinks) => {
-            setIsCreateLinkModalOpen(false)
-            if (updatedLinks) {
-              const updatedNode = { ...node, metadata: { ...node.metadata, links: updatedLinks } } as any
-              onUpdate(updatedNode)
-            } else {
-              onUpdate({ ...(node as any) })
-            }
+          excludeIds={draftLinkIds}
+          onSelectTarget={(targetPath) => {
+            const id = String(nodesMap.get(targetPath)?.metadata?.id || '')
+            if (id) setDraftLinkIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
           }}
         />
       )}
-    </div>
-  )
-}
-
-// Simple CreateLinkModal component
-interface CreateLinkModalProps {
-  currentNode: VerbweaverNode | null
-  onClose: () => void
-  onLinkCreated: (updatedNode?: VerbweaverNode) => void
-}
-
-function CreateLinkModal({ currentNode, onClose, onLinkCreated }: CreateLinkModalProps) {
-  const { nodes, createSoftLink } = useNodeStore()
-  const [selectedNodePath, setSelectedNodePath] = useState('')
-  
-     const availableNodes = Array.from(nodes.values()).filter(node => 
-     node.path !== currentNode?.path && node.isMarkdown
-   )
-   
-   console.log('Available nodes for linking:', availableNodes.length, availableNodes.map(n => ({ path: n.path, title: n.metadata.title || n.name })))
-  
-  const handleCreateLink = async () => {
-    if (!currentNode || !selectedNodePath) return
-    
-    try {
-      await createSoftLink(currentNode.path, selectedNodePath)
-      // Update current node's metadata locally so subsequent Save keeps the link
-      const selectedNode = nodes.get(selectedNodePath)
-      if (selectedNode) {
-        const updatedLinks = [...(currentNode.metadata.links || []), selectedNode.metadata.id]
-        const updatedNode = {
-          ...currentNode,
-          metadata: {
-            ...currentNode.metadata,
-            links: updatedLinks
-          }
-        }
-        onLinkCreated(updatedNode)
-      } else {
-        onLinkCreated()
-      }
-    } catch (error) {
-      console.error('Failed to create link:', error)
-    }
-  }
-  
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-background border border-border rounded-lg w-96 p-6">
-        <h3 className="text-lg font-semibold mb-4">Create Link</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Link this task to another task
-        </p>
-        
-        <div className="mb-4">
-          <label className="block text-sm font-medium mb-2">Select Task</label>
-          <select
-            value={selectedNodePath}
-            onChange={(e) => setSelectedNodePath(e.target.value)}
-            className="w-full p-2 border border-input rounded-md bg-background"
-          >
-            <option value="">Choose a task...</option>
-            {availableNodes.map((node) => (
-              <option key={node.path} value={node.path}>
-                {node.metadata.title || node.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 border border-input rounded-md hover:bg-accent"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleCreateLink}
-            disabled={!selectedNodePath}
-            className="px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50"
-          >
-            Create Link
-          </button>
-        </div>
-      </div>
     </div>
   )
 }

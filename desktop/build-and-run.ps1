@@ -10,7 +10,7 @@ Set-Location $projectRoot
 $keepFrontend = $false
 if ($env:KEEP_FRONTEND) {
     $val = $env:KEEP_FRONTEND.ToString().ToLower()
-    if ($val -in @('0','false','no')) { $keepFrontend = $false }
+    if ($val -in @('1','true','yes')) { $keepFrontend = $true }
 }
 
 # Detect running dev processes (vite/electron-vite) to avoid file locks during installs
@@ -21,38 +21,90 @@ try {
 } catch {}
 $devRunning = ($devProcs.Count -gt 0)
 
-# Bootstrap workspace dependencies up-front (avoids conflicts with running dev servers)
+# Bootstrap Node dependencies (root and all workspaces) up-front (avoids conflicts with running dev servers)
 if ($devRunning -and -not ($env:FORCE_INSTALL -and ($env:FORCE_INSTALL.ToString().ToLower() -in @('1','true','yes')))) {
-    Write-Host "`nDetected running dev processes. Skipping workspace install to avoid file locks. Set FORCE_INSTALL=true to override." -ForegroundColor Yellow
+    Write-Host "`nDetected running dev processes. Skipping npm install to avoid file locks. Set FORCE_INSTALL=true to override." -ForegroundColor Yellow
 } else {
-    Write-Host "`nInstalling workspace dependencies..." -ForegroundColor Yellow
+    Write-Host "`nInstalling Node dependencies..." -ForegroundColor Yellow
     # Ensure devDependencies are installed regardless of external NODE_ENV
     $oldNodeEnv = $env:NODE_ENV
     $env:NODE_ENV = ""
     if (Test-Path (Join-Path $projectRoot 'package-lock.json')) {
-        npm ci --workspaces --include=dev
+        npm ci --include=dev
     } else {
-        npm install --workspaces --include=dev
+        npm install --include=dev
     }
     $env:NODE_ENV = $oldNodeEnv
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Failed to install workspace dependencies" -ForegroundColor Red
+        Write-Host "Failed to install Node dependencies" -ForegroundColor Red
         exit 1
     }
 }
 
-# Check if backend is set up
+# Backend virtual environment (same location desktop/src/main.ts looks in).
+# Pinned backend deps (pydantic-core via PyO3) don't build on Python > 3.13; CI uses 3.11.
+# Set PYTHON to choose the interpreter, or REINSTALL_BACKEND=true to re-run pip install.
 Write-Host "`nChecking backend setup..." -ForegroundColor Yellow
 $venvPath = Join-Path $projectRoot ".venv"
 $venvPythonPath = Join-Path $venvPath "Scripts\python.exe"
+$requirementsPath = Join-Path $projectRoot "backend\requirements.txt"
+# Stamp written only after a successful install, so a half-built venv is never treated as ready
+$depsStamp = Join-Path $venvPath ".verbweaver-deps-installed"
+
+# Returns e.g. 313 for Python 3.13, or $null if the interpreter can't be run
+function Get-PythonVersion([string]$exe, [string[]]$pyArgs = @()) {
+    try {
+        $out = & $exe @pyArgs -c "import sys; print(sys.version_info[0] * 100 + sys.version_info[1])" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $out) { return [int]"$out".Trim() }
+    } catch {}
+    return $null
+}
 
 if (-not (Test-Path $venvPythonPath)) {
-    Write-Host "Virtual environment not found. Running setup..." -ForegroundColor Yellow
-    & "$projectRoot\setup-backend.ps1"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Backend setup failed. Please run setup-backend.ps1 manually." -ForegroundColor Red
+    $pyExe = $null
+    $pyArgs = @()
+    if ($env:PYTHON) {
+        $pyExe = $env:PYTHON
+    } else {
+        # Prefer the Windows py launcher with a supported version, newest first
+        if (Get-Command py -ErrorAction SilentlyContinue) {
+            foreach ($v in @('3.13', '3.12', '3.11')) {
+                if (Get-PythonVersion 'py' @("-$v")) { $pyExe = 'py'; $pyArgs = @("-$v"); break }
+            }
+        }
+        if (-not $pyExe -and (Get-Command python -ErrorAction SilentlyContinue)) { $pyExe = 'python' }
+    }
+    if (-not $pyExe) {
+        Write-Host "No Python interpreter found. Install Python 3.11-3.13 (e.g. 'winget install Python.Python.3.13') or set PYTHON=..." -ForegroundColor Red
         exit 1
     }
+    Write-Host "Creating Python virtual environment at $venvPath with $pyExe $pyArgs..." -ForegroundColor Yellow
+    & $pyExe @pyArgs -m venv $venvPath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPythonPath)) {
+        Write-Host "Failed to create the virtual environment with $pyExe $pyArgs" -ForegroundColor Red
+        exit 1
+    }
+}
+
+$venvVersion = Get-PythonVersion $venvPythonPath
+if (-not $venvVersion -or $venvVersion -lt 311 -or $venvVersion -gt 313) {
+    $shown = if ($venvVersion) { "Python $([math]::Floor($venvVersion / 100)).$($venvVersion % 100)" } else { "an unusable Python" }
+    Write-Host "$venvPath uses $shown, but the pinned backend dependencies need Python 3.11-3.13." -ForegroundColor Red
+    Write-Host "Install one (e.g. 'winget install Python.Python.3.13'), then: Remove-Item -Recurse -Force .venv; .\desktop\build-and-run.ps1" -ForegroundColor Red
+    exit 1
+}
+
+$reinstallBackend = $env:REINSTALL_BACKEND -and ($env:REINSTALL_BACKEND.ToString().ToLower() -in @('1','true','yes'))
+$depsStale = (-not (Test-Path $depsStamp)) -or ((Get-Item $requirementsPath).LastWriteTime -gt (Get-Item $depsStamp).LastWriteTime)
+if ($reinstallBackend -or $depsStale) {
+    Write-Host "Installing backend dependencies..." -ForegroundColor Yellow
+    & $venvPythonPath -m pip install --upgrade pip
+    if ($LASTEXITCODE -eq 0) { & $venvPythonPath -m pip install -r $requirementsPath }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Failed to install backend dependencies" -ForegroundColor Red
+        exit 1
+    }
+    New-Item -ItemType File -Force -Path $depsStamp | Out-Null
 } else {
     Write-Host "Backend environment found" -ForegroundColor Green
 }
@@ -95,71 +147,25 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Ensure desktop dependencies (including Electron) are installed before starting frontend server
-if ($devRunning -and -not ($env:FORCE_INSTALL -and ($env:FORCE_INSTALL.ToString().ToLower() -in @('1','true','yes')))) {
-    Write-Host "`nSkipping desktop install due to running dev processes (FORCE_INSTALL=true to override)." -ForegroundColor Yellow
-} else {
-    Write-Host "`nEnsuring desktop dependencies are installed..." -ForegroundColor Yellow
-    Set-Location $projectRoot
-    if (Test-Path (Join-Path $projectRoot 'package-lock.json')) {
-        npm ci -w desktop --include=dev
-    } else {
-        npm install -w desktop --include=dev
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Failed to install desktop dependencies" -ForegroundColor Red
-        exit 1
-    }
-}
-
-# Ensure electron-vite is present locally for config resolution
+# Find electron-vite. npm usually hoists it to the root node_modules, so check there as well
+# as desktop\node_modules. Don't `npm install` it here: that rewrites desktop/package.json and
+# package-lock.json (e.g. turns the exact Electron pin into a ^ range).
 $desktopPath = Join-Path $projectRoot "desktop"
-$electronVitePkg = Join-Path $desktopPath "node_modules\electron-vite\package.json"
-if (-not (Test-Path $electronVitePkg)) {
-    Write-Host "`nelectron-vite not found locally. Installing in desktop workspace..." -ForegroundColor Yellow
-    Set-Location $desktopPath
-    npm install electron-vite --save-dev
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Failed to install electron-vite in desktop workspace" -ForegroundColor Red
-        exit 1
-    }
-    Set-Location $projectRoot
+$electronViteBin = @(
+    (Join-Path $desktopPath "node_modules\.bin\electron-vite.cmd"),
+    (Join-Path $projectRoot "node_modules\.bin\electron-vite.cmd")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $electronViteBin) {
+    Write-Host "electron-vite not found. Run 'npm ci' in $projectRoot (or rerun this script with FORCE_INSTALL=true)." -ForegroundColor Red
+    exit 1
 }
 Set-Location $projectRoot
 
 # Build frontend (needed for desktop renderer)
 Write-Host "`nPreparing frontend..." -ForegroundColor Yellow
 $frontendPath = Join-Path $projectRoot "frontend"
-Set-Location $projectRoot
-
-if ($devRunning -and -not ($env:FORCE_INSTALL -and ($env:FORCE_INSTALL.ToString().ToLower() -in @('1','true','yes')))) {
-    Write-Host "`nSkipping frontend install due to running dev processes (FORCE_INSTALL=true to override)." -ForegroundColor Yellow
-} else {
-    # Ensure frontend devDependencies (vite, @vitejs/plugin-react, etc.) are installed
-    $frontendInstalled = $false
-    if (Test-Path (Join-Path $projectRoot 'package-lock.json')) {
-        npm ci -w frontend --include=dev
-        if ($LASTEXITCODE -eq 0) { $frontendInstalled = $true }
-    } else {
-        npm install -w frontend --include=dev
-        if ($LASTEXITCODE -eq 0) { $frontendInstalled = $true }
-    }
-
-    if (-not $frontendInstalled) {
-        Write-Host "Workspace-scoped frontend install failed; falling back to local install..." -ForegroundColor Yellow
-        Set-Location $frontendPath
-        if (Test-Path (Join-Path $frontendPath 'package-lock.json')) {
-            npm ci --include=dev
-        } else {
-            npm install --include=dev
-        }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "Failed to install frontend dependencies" -ForegroundColor Red
-            exit 1
-        }
-    }
-}
-
+# Frontend dependencies come from the root install above. A second `npm ci -w frontend`
+# here would wipe node_modules again and drop the root and desktop dependencies.
 Set-Location $frontendPath
 
 # Clear stale Vite cache that can break module resolution in workspaces
@@ -230,18 +236,21 @@ if ($startBackend) {
 }
                             # For build-and-run, we now start backend by default for a smoother Dev UX.
 
+# Electron 42+ no longer downloads its binary at install time, and electron-vite fails with
+# "Electron uninstall" until it exists. require('electron') downloads it if missing.
+Push-Location $desktopPath
+npm run --silent ensure-electron
+$ensureExit = $LASTEXITCODE
+Pop-Location
+if ($ensureExit -ne 0) {
+    Write-Host "Failed to download the Electron binary (npm run ensure-electron)" -ForegroundColor Red
+    if ($frontendProcess) { try { Stop-Process -Id $frontendProcess.Id -Force } catch {} }
+    exit 1
+}
+
 # Start Electron (visible cmd window) and wait for it to exit
 try {
-    $electronViteBin = Join-Path $desktopPath "node_modules\.bin\electron-vite.cmd"
-    if (Test-Path $electronViteBin) {
-        $electronProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$electronViteBin`" dev" -WorkingDirectory $desktopPath -PassThru -WindowStyle Normal
-    } else {
-        # Fallback to npx to resolve electron-vite; ensure local electron-vite and electron are installed first
-        Set-Location $desktopPath
-        npm install electron-vite electron --save-dev --include=dev
-        Set-Location $projectRoot
-        $electronProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c npx --yes electron-vite dev" -WorkingDirectory $desktopPath -PassThru -WindowStyle Normal
-    }
+    $electronProcess = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$electronViteBin`" dev" -WorkingDirectory $desktopPath -PassThru -WindowStyle Normal
 } catch {
     Write-Host "Failed to start Electron dev process: $_" -ForegroundColor Red
     if ($frontendProcess) { try { Stop-Process -Id $frontendProcess.Id -Force } catch {} }

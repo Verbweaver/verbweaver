@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional, List, Dict, Any
+from typing import Optional, Dict, Any
 
 # Schemas for WebAuthn (Passkey) operations
 
@@ -41,9 +41,6 @@ class PasskeyDevice(BaseModel):
     response: Dict[str, str] # Contains authenticatorData, clientDataJSON, signature, userHandle (base64url encoded)
     # client_extension_results: Optional[Dict[str, Any]] = Field(alias="clientExtensionResults", default_factory=dict)
     # options: Dict[str, Any] # REMOVING - This was mistakenly added. Client sends credential, not options.
-
-class UserPasskeysResponse(BaseModel):
-    passkeys: List[PasskeyDevice]
 
 # --- Authentication --- #
 class PasskeyLoginOptionsRequest(BaseModel):

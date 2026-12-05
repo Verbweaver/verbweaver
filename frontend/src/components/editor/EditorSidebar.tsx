@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronRight, ChevronDown, FileText, Folder, Plus, FolderPlus, GripVertical, RefreshCcw, Upload, FolderOpen, Search, X as CloseIcon, Pencil } from 'lucide-react'
 import { useProjectStore } from '../../store/projectStore'
@@ -13,25 +13,34 @@ import FileCreateDialog from './FileCreateDialog'
 import { PromptDialog } from '../PromptDialog'
 import toast from 'react-hot-toast'
 import { useTabStore } from '../../store/tabStore'
+import { useNodeStore } from '../../store/nodeStore'
+import { isElectron } from '@verbweaver/shared'
+import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
-interface FileNode {
-  id: string
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  children?: FileNode[]
-  loaded?: boolean // Track if directory contents have been loaded
+type FileNode = TreeNode
+
+interface EditorSidebarProps {
+  /** Hide everything that changes files (move, rename, upload, create): the Viewer (#189) */
+  readOnly?: boolean
+  /** Called instead of opening the file in an Editor tab. Gets the project-relative path. */
+  onOpenFile?: (path: string, name: string) => void
+  /** Project-relative path of the open file, to highlight it */
+  activePath?: string | null
+  /** Folders to start with open (e.g. the Viewer tab's saved ones) */
+  initialExpandedDirs?: string[]
+  /** Called when folders are opened or closed */
+  onExpandedDirsChange?: (dirs: string[]) => void
 }
 
-// Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
-
-function EditorSidebar() {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
   const fileTreeRef = useRef<FileNode[]>([])
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(initialExpandedDirs ?? []))
+  const onExpandedDirsChangeRef = useRef(onExpandedDirsChange)
+  useEffect(() => { onExpandedDirsChangeRef.current = onExpandedDirsChange })
+  useEffect(() => { onExpandedDirsChangeRef.current?.(Array.from(expandedDirs)) }, [expandedDirs])
   const [isLoading, setIsLoading] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showTemplateDialog, setShowTemplateDialog] = useState(false)
@@ -40,7 +49,7 @@ function EditorSidebar() {
   const [selectedNode, setSelectedNode] = useState<FileNode | null>(null) // Track selected file or folder
   const [draggedNode, setDraggedNode] = useState<FileNode | null>(null)
   const [dragOverNode, setDragOverNode] = useState<string | null>(null)
-  const { addEditorTab } = useTabStore()
+  const { openFileInTab, retargetEditorTabs, findEditorTab } = useTabStore.getState()
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findRegex, setFindRegex] = useState(false)
@@ -57,6 +66,13 @@ function EditorSidebar() {
     }
   }, [currentProject, currentProjectPath])
 
+  // Live refresh (#172): files added, removed or renamed outside the app show up in the list
+  const lastExternalChange = useNodeStore(s => s.lastExternalChange)
+  useEffect(() => {
+    if (lastExternalChange && currentProject) loadFileTree({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastExternalChange])
+
   // Keep a ref of latest tree for async preloading
   useEffect(() => {
     fileTreeRef.current = fileTree
@@ -71,12 +87,13 @@ function EditorSidebar() {
     return () => window.removeEventListener('refresh-file-tree', handleRefresh as EventListener)
   }, [])
 
-  const loadFileTree = async () => {
+  // `background` refreshes in place without the loading placeholder (used by live refresh)
+  const loadFileTree = async (opts?: { background?: boolean }) => {
     if (!currentProject) return
     
-    setIsLoading(true)
+    if (opts?.background !== true) setIsLoading(true)
     try {
-      if (isElectron && currentProjectPath && window.electronAPI && !findOpen) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // For Electron, read the actual project structure
         const rootItems = await window.electronAPI.readDirectory(currentProjectPath)
         
@@ -108,47 +125,23 @@ function EditorSidebar() {
             return a.name.localeCompare(b.name)
           })
         
-        setFileTree(tree)
-
-        // Preload contents for directories that were expanded before refresh
-        const preloadExpanded = async () => {
-          // Sort by depth to ensure parents load before children
-          const sorted = Array.from(expandedDirs).sort((a, b) => a.split('/').length - b.split('/').length)
-          const findNodeByPath = (nodes: FileNode[], path: string): FileNode | null => {
-            for (const n of nodes) {
-              if (n.path === path) return n
-              if (n.children && n.children.length > 0) {
-                const found = findNodeByPath(n.children, path)
-                if (found) return found
-              }
-            }
-            return null
+        // Read the open folders before showing the new tree, so a refresh (e.g. the live refresh
+        // after every save) doesn't empty them and fill them back in one by one (#182). While Find
+        // is open, read every folder, so the folders holding matches can be opened.
+        const fillOpenFolders = async (nodes: FileNode[]): Promise<FileNode[]> => Promise.all(nodes.map(async (n) => {
+          if (n.type !== 'directory' || (!findOpen && !expandedDirs.has(n.path))) return n
+          try {
+            return { ...n, children: await fillOpenFolders(await readChildren(n.path)), loaded: true }
+          } catch (error) {
+            console.error('Failed to load directory contents:', error)
+            return n
           }
-          for (const p of sorted) {
-            // Wait a microtask to allow state updates to flush
-            await new Promise(res => setTimeout(res, 0))
-            const root = fileTreeRef.current
-            const node = findNodeByPath(root, p)
-            if (node && !node.loaded) {
-              await loadDirectoryContents(node)
-            }
-          }
-        }
-        await preloadExpanded()
+        }))
+        setFileTree(await fillOpenFolders(tree))
       } else {
         // For web version, use the API
         const apiTree = await editorApi.getFileTree(currentProject.id)
-        // Transform API response to match local FileNode interface
-        const transformNode = (node: any): FileNode => ({
-          id: node.path,
-          name: node.name,
-          path: node.path,
-          type: node.type,
-          children: node.children ? node.children.map(transformNode) : undefined,
-          loaded: true // API returns fully loaded tree
-        })
-        const tree = apiTree.map(transformNode)
-        setFileTree(tree)
+        setFileTree(fromApiTree(apiTree))
       }
     } catch (error) {
       console.error('Failed to load file tree:', error)
@@ -159,15 +152,12 @@ function EditorSidebar() {
     }
   }
 
-  // When enabling find, ensure we load the full tree via API for comprehensive filtering
+  // Opening Find reads every folder on desktop (the web tree is always complete), so matches in
+  // any folder can be shown. The same project files are listed either way.
   useEffect(() => {
-    if (findOpen && currentProject) {
-      // Ensure we have a full tree available (web/API already loads full tree)
-      if (isElectron) {
-        loadFileTree()
-      }
-    }
-  }, [findOpen, currentProject, isElectron])
+    if (findOpen && currentProject && isElectron()) loadFileTree({ background: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, currentProject])
 
   // Debounced search in backend (web) or simple read in Electron using backend as well for consistency
   useEffect(() => {
@@ -257,31 +247,28 @@ function EditorSidebar() {
     }
   }, [findOpen])
 
-  const loadDirectoryContents = async (node: FileNode) => {
-    if (!isElectron || !window.electronAPI || node.loaded || !currentProjectPath) return
-    
-    try {
-      // Don't concatenate if node.path is already absolute
-      const absolutePath = node.path.startsWith(currentProjectPath) 
-        ? node.path 
-        : `${currentProjectPath}/${node.path}`
-      const items = await window.electronAPI.readDirectory(absolutePath)
-      
-      // Convert to FileNode format
-        const children: FileNode[] = items
+  /** A folder's entries as tree nodes (desktop). */
+  const readChildren = async (dirPath: string): Promise<FileNode[]> => {
+    if (!window.electronAPI || !currentProjectPath) return []
+    // Don't concatenate if the path is already absolute
+    const absolutePath = dirPath.startsWith(currentProjectPath)
+      ? dirPath
+      : `${currentProjectPath}/${dirPath}`
+    const items = await window.electronAPI.readDirectory(absolutePath)
+    return items
           .filter(item => {
             // Skip .gitkeep files as they are not actual nodes
             if (item.name === '.gitkeep') return false
             
             // Show all directories and markdown files and also non-markdown under uploads
             if (item.type === 'directory') return true
-            if (node.path.startsWith('uploads')) return true
+            if (dirPath.startsWith('uploads')) return true
             return item.name.endsWith('.md')
           })
         .map(item => ({
-          id: `${node.path}/${item.name}`,
+          id: `${dirPath}/${item.name}`,
           name: item.name,
-          path: `${node.path}/${item.name}`, // Use relative path
+          path: `${dirPath}/${item.name}`, // Use relative path
           type: item.type,
           children: item.type === 'directory' ? [] : undefined,
           loaded: false
@@ -293,7 +280,14 @@ function EditorSidebar() {
           }
           return a.name.localeCompare(b.name)
         })
-      
+  }
+
+  const loadDirectoryContents = async (node: FileNode) => {
+    if (!isElectron() || !window.electronAPI || node.loaded || !currentProjectPath) return
+
+    try {
+      const children = await readChildren(node.path)
+
       // Update the file tree
       setFileTree(prevTree => {
         const updateNode = (nodes: FileNode[]): FileNode[] => {
@@ -322,26 +316,37 @@ function EditorSidebar() {
       await loadDirectoryContents(node)
     }
     
-    setExpandedDirs(prev => {
-      const next = new Set(prev)
-      if (next.has(node.path)) {
-        next.delete(node.path)
-      } else {
-        next.add(node.path)
-      }
-      return next
-    })
+    setExpandedDirs(prev => toggleInSet(prev, node.path))
+  }
+
+  // After a desktop move/rename: retarget open editor tabs, refresh Graph/Tasks data, and describe what changed.
+  const afterDesktopMove = async (
+    oldPath: string,
+    newPath: string,
+    result: { titleUpdated?: boolean; linksUpdated?: number } | undefined
+  ): Promise<string> => {
+    const toAbs = (p: string) => (currentProjectPath && !p.startsWith(currentProjectPath) ? `${currentProjectPath}/${p}` : p)
+    const oldAbs = toAbs(oldPath)
+    const newAbs = toAbs(newPath)
+    const hadUnsavedEdits = !!findEditorTab(oldAbs)?.metadata?.isModified
+    const activeNewPath = retargetEditorTabs(oldAbs, newAbs)
+    if (activeNewPath) navigate(activeNewPath)
+    try { (await import('../../store/nodeStore')).useNodeStore.getState().loadNodes() } catch {}
+    if (result?.titleUpdated && hadUnsavedEdits) {
+      toast('This file has unsaved edits that still contain the old title. Saving will keep the old title.', { icon: '⚠️' })
+    }
+    const extras: string[] = []
+    if (result?.titleUpdated) extras.push('title')
+    if (result?.linksUpdated) extras.push(`links in ${result.linksUpdated} file${result.linksUpdated === 1 ? '' : 's'}`)
+    return extras.length ? ` (updated ${extras.join(' and ')})` : ''
   }
 
   const handleFileClick = async (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
-      // Create or switch to editor tab
-      const absolutePath = node.path.startsWith(currentProjectPath!) 
-        ? node.path 
-        : `${currentProjectPath}/${node.path}`
-      addEditorTab(absolutePath, node.name)
-      navigate(`/editor/${encodeURIComponent(absolutePath)}`)
+      if (onOpenFile) { onOpenFile(node.path, node.name); return }
+      // Create or switch to editor tab (paths become absolute on desktop)
+      navigate(openFileInTab(node.path, node.name))
     } else {
       // Set selected folder when a directory is clicked (use relative path)
       setSelectedFolder(node.path)
@@ -354,7 +359,7 @@ function EditorSidebar() {
     if (!currentProject) return
     
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // For Electron, create the file in the nodes directory
         const filePath = `${currentProjectPath}/nodes/${fileName}`
         const initialContent = `# ${fileName.replace('.md', '').replace(/[-_]/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
@@ -419,7 +424,7 @@ Add any additional notes or references here.
     if (!folderName || !currentProject) return
     
     try {
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         // In Electron mode, create a folder by creating a hidden file inside it
         const dummyFilePath = `${currentProjectPath}/${selectedFolder}/${folderName}/.gitkeep`
         await window.electronAPI.writeFile(dummyFilePath, '')
@@ -427,7 +432,7 @@ Add any additional notes or references here.
         // Reload the file tree
         await loadFileTree()
         toast.success('Folder created')
-      } else if (!isElectron && currentProject.id) {
+      } else if (!isElectron() && currentProject.id) {
         // Web mode - use API
         await apiClient.post(`/projects/${currentProject.id}/folders`, {
           parent_path: selectedFolder,
@@ -451,7 +456,6 @@ Add any additional notes or references here.
     const metadataForNewNode: Record<string, any> = {}
     
     try {
-      let response
       if (templatePath === '__EMPTY__') {
         // Create a raw empty file
         const fileRel = `${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`.replace(/\\/g,'/').replace(/\/\//g,'/')
@@ -463,7 +467,7 @@ Add any additional notes or references here.
         }
       } else if (window.electronAPI && currentProjectPath) {
         // Desktop path: use IPC helper
-        response = await createNodeFromTemplateDesktop(
+        await createNodeFromTemplateDesktop(
           templatePath,
           nodeName,
           targetParentPath,
@@ -474,7 +478,7 @@ Add any additional notes or references here.
         const templateName = templatePath
           .replace(/^templates\//, '')
           .replace(/\.md$/, '')
-        response = await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
+        await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
           template_name: templateName,
           node_name: nodeName,
           parent_path: targetParentPath,
@@ -525,17 +529,18 @@ Add any additional notes or references here.
     }
 
     try {
-      if (isElectron && window.electronAPI && currentProjectPath) {
+      if (isElectron() && window.electronAPI && currentProjectPath) {
         // Calculate new path
         const oldPath = draggedNode.path
         const newPath = `${targetNode.path}/${draggedNode.name}`
         
         // Move the file/folder using the new IPC handler
-        await window.electronAPI.moveFile(oldPath, newPath)
+        const result = await window.electronAPI.moveFile(oldPath, newPath)
+        const suffix = await afterDesktopMove(oldPath, newPath, result)
         
         await loadFileTree()
-        toast.success(`Moved ${draggedNode.name} to ${targetNode.name}`)
-      } else if (!isElectron && currentProject) {
+        toast.success(`Moved ${draggedNode.name} to ${targetNode.name}${suffix}`)
+      } else if (!isElectron() && currentProject) {
         // For web version, use API to move the file
         const oldPath = draggedNode.path
         const newPath = `${targetNode.path}/${draggedNode.name}`
@@ -554,7 +559,7 @@ Add any additional notes or references here.
     } finally {
       setDraggedNode(null)
     }
-  }, [draggedNode, currentProject, currentProjectPath, isElectron, loadFileTree])
+  }, [draggedNode, currentProject, currentProjectPath, loadFileTree, afterDesktopMove])
 
   const highlightName = (name: string): JSX.Element => {
     const q = findQuery
@@ -592,7 +597,9 @@ Add any additional notes or references here.
 
   const renderNode = (node: FileNode, depth: number = 0) => {
     const isExpanded = expandedDirs.has(node.path)
-    const isSelected = selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
+    const isSelected = (activePath !== undefined && node.type === 'file')
+      ? activePath === node.path
+      : selectedNode?.path === node.path || (node.type === 'directory' && node.path === selectedFolder)
     const isDragOver = dragOverNode === node.path
     const Icon = node.type === 'directory' ? Folder : FileText
     const ChevronIcon = isExpanded ? ChevronDown : ChevronRight
@@ -609,19 +616,21 @@ Add any additional notes or references here.
     return (
       <div key={node.id}>
         <div
-          draggable
-          onDragStart={(e) => handleDragStart(e, node)}
-          onDragOver={(e) => handleDragOver(e, node)}
-          onDragLeave={handleDragLeave}
-          onDrop={(e) => handleDrop(e, node)}
+          draggable={!readOnly}
+          onDragStart={readOnly ? undefined : (e) => handleDragStart(e, node)}
+          onDragOver={readOnly ? undefined : (e) => handleDragOver(e, node)}
+          onDragLeave={readOnly ? undefined : handleDragLeave}
+          onDrop={readOnly ? undefined : (e) => handleDrop(e, node)}
           className={clsx(
             'flex items-center group',
             isDragOver && 'bg-accent/30'
           )}
         >
+          {readOnly ? <div className="w-5 shrink-0" /> : (
           <div className="opacity-0 group-hover:opacity-100 transition-opacity p-1 cursor-move">
             <GripVertical className="w-3 h-3 text-muted-foreground" />
           </div>
+          )}
           <button
             onClick={() => handleFileClick(node)}
             className={clsx(
@@ -683,7 +692,7 @@ Add any additional notes or references here.
           </button>
           <button
             onClick={async () => {
-              if (!isElectron || !window.electronAPI || !currentProjectPath) return
+              if (!isElectron() || !window.electronAPI || !currentProjectPath) return
               const api: any = window.electronAPI
               try { if (api?.openPath) { await api.openPath(currentProjectPath); return } } catch {}
               try { if (api?.openExternal) { const url = `file://${currentProjectPath.replace(/\\/g,'/')}`; await api.openExternal(url); return } } catch {}
@@ -697,12 +706,13 @@ Add any additional notes or references here.
             <FolderOpen className="w-4 h-4" />
           </button>
           <button
-            onClick={loadFileTree}
+            onClick={() => loadFileTree()}
             className="p-1 rounded hover:bg-accent"
             title="Refresh files"
           >
             <RefreshCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
+          {!readOnly && <>
           <button
             onClick={() => {
               // Prefer explicitly selected node (file or folder). Fallback to selectedFolder.
@@ -731,23 +741,9 @@ Add any additional notes or references here.
                 const files = input.files
                 if (!files) { document.body.removeChild(input); return }
                 try {
-                  const { FileStorage } = await import('../../utils/fileStorage')
-                  const uploaded: any[] = []
-                  for (const f of Array.from(files)) {
-                    const sf = await FileStorage.uploadFile(f, 'upload')
-                    if (sf) uploaded.push(sf)
-                  }
-                  // For each uploaded file, create a metadata .md with tracked=false
-                  if (isElectron && window.electronAPI && currentProjectPath) {
-                    for (const sf of uploaded) {
-                      const rel = sf.path.replace(/\\/g,'/').startsWith(currentProjectPath.replace(/\\/g,'/') + '/')
-                        ? sf.path.replace(/\\/g,'/').slice(currentProjectPath.replace(/\\/g,'/').length + 1)
-                        : sf.path
-                      const absMeta = `${currentProjectPath}/${rel}.metadata.md`
-                      const meta = `---\nid: upload-${Date.now()}-${Math.random().toString(36).slice(2)}\ntitle: ${sf.originalName}\ntype: file\ntask:\n  tracked: false\n---\n`
-                      await window.electronAPI.writeFile(absMeta, meta)
-                    }
-                  }
+                  // Saves to uploads/ with a .metadata.md per file, on desktop and web (#178)
+                  const { saveUploads } = await import('../../utils/imageUpload')
+                  await saveUploads(Array.from(files))
                   await loadFileTree()
                   // Also refresh nodes so Graph/Tasks pick them up
                   try { (await import('../../store/nodeStore')).useNodeStore.getState().loadNodes() } catch {}
@@ -780,6 +776,7 @@ Add any additional notes or references here.
           >
             <Plus className="w-4 h-4" />
           </button>
+          </>}
         </div>
       </div>
 
@@ -870,12 +867,14 @@ Add any additional notes or references here.
         }}
         onConfirm={async (newName) => {
           if (!renameTarget) { setRenameOpen(false); return }
+          let renameSuffix = ''
           try {
-            if (isElectron && window.electronAPI && currentProjectPath) {
+            if (isElectron() && window.electronAPI && currentProjectPath) {
               const oldPath = renameTarget.path
               const parent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : ''
               const newPath = parent ? `${parent}/${newName}` : newName
-              await window.electronAPI.moveFile(oldPath, newPath)
+              const result = await window.electronAPI.moveFile(oldPath, newPath)
+              renameSuffix = await afterDesktopMove(oldPath, newPath, result)
               // If renaming the selected folder, update selectedFolder
               if (renameTarget.type === 'directory' && selectedFolder === oldPath) {
                 setSelectedFolder(newPath)
@@ -883,7 +882,7 @@ Add any additional notes or references here.
               if (selectedNode?.path === oldPath) {
                 setSelectedNode({ ...renameTarget, name: newName, path: newPath })
               }
-            } else if (!isElectron && currentProject) {
+            } else if (!isElectron() && currentProject) {
               const oldPath = renameTarget.path
               const parent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : ''
               const newPath = parent ? `${parent}/${newName}` : newName
@@ -896,7 +895,7 @@ Add any additional notes or references here.
               }
             }
             await loadFileTree()
-            toast.success('Renamed successfully')
+            toast.success(`Renamed successfully${renameSuffix}`)
           } catch (e) {
             console.error('Rename failed', e)
             toast.error('Failed to rename')

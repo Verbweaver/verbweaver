@@ -1,0 +1,23 @@
+# Desktop app tests (Playwright)
+
+End-to-end tests that drive the Verbweaver desktop app with [Playwright](https://playwright.dev/docs/api/class-electron). They cover the Compiler page (`compiler.spec.mjs`): every export format, the variable forms (text, checkboxes, menus, Import CSV, tables, per-node values), the options and Layout settings, default templates, error messages, Save/Load Configuration, and the Select Files and File Order panels (Select All/Expand All/Clear All with closed folders, sorting by date and size, Move to Top/Bottom/#). `graph.spec.mjs` covers the Graph view: saved folder positions, sub-view switching, shortcuts, right-click menus, delete confirmations, the Group layout, groups with several filters, the Path starts with filter, themed zoom controls, and Save Image. `tasks.spec.mjs` covers the Tasks view: Create Task fields, editing older tasks, dragging tasks onto Unscheduled (To-Do and Calendar), and task settings that must not reset each other. `settings.spec.mjs` covers Settings: theme Export/Import/Save as Custom and colour swatches, the Data Locations defaults and restart prompt, and Templates (edits kept, Restore Default and Restore All Defaults, new projects and Re-seed using the global templates), and the Console Log (earlier and live backend output, Save to file, Clear, and the log file in the profile). `tabs.spec.mjs` covers the tab bar: tabs remember the Help page (and how far down it you scrolled) and Settings sub-page, Editor tabs keeping the cursor place (#169), empty Editor tabs, two Graph tabs, closing tabs, keyboard use, one tab per file, and switching projects. `viewer.spec.mjs` covers the Viewer (#189): pages shown as their preview, pictures, PDFs, text files and other uploads, view-only Details, Links and Attachments, a file list with no editing buttons, following links, and Open in Editor / Open in Tasks.
+
+```bash
+npm run test:e2e                          # from the repo root
+npm run test:e2e -- -g "Save Configuration"   # one test
+```
+
+Prerequisites:
+- `npm ci` and `npm run build:shared`;
+- a backend venv in `.venv` or `backend/.venv`;
+- `pandoc`, and for PDF a PDF engine and `pdftotext`, on your PATH.
+
+The tests build the desktop main process, start the frontend dev server unless one is already on port 3000, and launch the app with a throwaway profile and project. The Compiler tests build theirs from `tests/compiler/fixture`, and the Graph tests make a fresh one for each test. On Linux the window is hidden.
+
+Environment variables:
+- `E2E_PREVIEW=1` serves the built frontend instead of the dev server. Run `npm run build:frontend` first.
+- `E2E_SKIP_BUILD=1` skips building the desktop main process.
+
+## In CI
+
+`.github/workflows/e2e.yml` runs these tests on pushes to `release-testing`, and on demand from the Actions tab (**E2E (desktop app)** → **Run workflow**). The HTML report and traces are uploaded as an artifact. The faster template tests in `backend/tests` run on every pull request.

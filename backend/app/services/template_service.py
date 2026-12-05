@@ -6,12 +6,490 @@ import os
 import re
 import yaml
 from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
 import subprocess
 import tempfile
 import logging
 
+from app.services.font_service import (
+    FONT_FORMATS,
+    MARKDOWN_METADATA_UNWRAP_FILTER,
+    apply_fonts_to_office_file,
+    check_pdf_fonts,
+    clean_font_name,
+    epub_font_css,
+    font_filter,
+    fonts_used_in,
+    friendly_font_error,
+    front_matter_font,
+    front_matter_mainfont,
+    pdf_is_complete,
+    variable_only_error,
+)
+
+from app.services.pdf_errors import known_pdf_error, pdf_engine_error, summarize_engine_output
+
 logger = logging.getLogger(__name__)
+
+# LaTeX preamble added to every PDF export so long lines in code blocks wrap
+# instead of running off the page. Pandoc renders highlighted blocks in a
+# fancyvrb `Highlighting` environment and untagged blocks in `verbatim`;
+# fvextra adds line breaking to both. Pandoc emits header-includes after its
+# own highlighting macros, so these definitions take precedence.
+# In highlighted blocks each token is a macro argument (e.g. \StringTok{...}),
+# which fvextra's breakanywhere does not reach, so every token macro Pandoc
+# defined is wrapped in \FancyVerbBreakStart/\FancyVerbBreakStop. Tokens that
+# are not defined (no highlighted block, other Pandoc version) are skipped.
+PDF_CODE_WRAP_HEADER = r"""
+\usepackage{fvextra}
+\DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,breakanywhere,commandchars=\\\{\}}
+\DefineVerbatimEnvironment{verbatim}{Verbatim}{breaklines,breakanywhere}
+\makeatletter
+\newcommand*\vw@breakabletok[1]{%
+  \@ifundefined{#1}{}{%
+    \expandafter\let\csname vw@orig@#1\expandafter\endcsname\csname #1\endcsname
+    \expandafter\def\csname #1\endcsname##1{%
+      \csname vw@orig@#1\endcsname{\FancyVerbBreakStart##1\FancyVerbBreakStop}}}}
+\@for\vw@tok:=AlertTok,AnnotationTok,AttributeTok,BaseNTok,BuiltInTok,CharTok,%
+CommentTok,CommentVarTok,ConstantTok,ControlFlowTok,DataTypeTok,DecValTok,%
+DocumentationTok,ErrorTok,ExtensionTok,FloatTok,FunctionTok,ImportTok,%
+InformationTok,KeywordTok,NormalTok,OperatorTok,OtherTok,PreprocessorTok,%
+RegionMarkerTok,SpecialCharTok,SpecialStringTok,StringTok,VariableTok,%
+VerbatimStringTok,WarningTok\do{\expandafter\vw@breakabletok\expandafter{\vw@tok}}
+\makeatother
+"""
+
+# Pandoc Lua filter added to every PDF export so long inline `code` spans wrap
+# instead of running off the page. Pandoc renders inline code as \texttt{...},
+# which has no break points; this splits each span into chunks joined by a
+# small-penalty break, so TeX can break inside it like a hyphenation point
+# (without the hyphen). Mirrors TeX's English hyphenation minimums: never
+# split off fewer than 2 leading or 3 trailing characters. Splitting drops
+# inline syntax-highlighting classes, since per-chunk highlighting is meaningless.
+PDF_INLINE_CODE_WRAP_FILTER = r"""
+local BREAK = '\\penalty50{}'
+local LEFT_MIN, RIGHT_MIN = 2, 3
+
+function Code(el)
+  if not FORMAT:match('latex') then return nil end
+  local chars = {}
+  for _, cp in utf8.codes(el.text) do chars[#chars + 1] = utf8.char(cp) end
+  local n = #chars
+  if n < LEFT_MIN + RIGHT_MIN then return nil end
+  local out, chunk = {}, {}
+  for i = 1, n do
+    chunk[#chunk + 1] = chars[i]
+    if i >= LEFT_MIN and i <= n - RIGHT_MIN then
+      out[#out + 1] = pandoc.Code(table.concat(chunk))
+      out[#out + 1] = pandoc.RawInline('latex', BREAK)
+      chunk = {}
+    end
+  end
+  out[#out + 1] = pandoc.Code(table.concat(chunk))
+  return out
+end
+"""
+
+# Hidden notes (#156): a `::: hidden` block stays in the node but is left out of
+# every compiled format. This filter runs first, so hidden text never reaches the
+# other filters.
+HIDDEN_TEXT_FILTER = r"""
+function Div(el)
+  if el.classes:includes('hidden') then return {} end
+end
+"""
+
+# Filter for the Editor's preview only (never the Compiler):
+# - hidden notes show dimmed instead of being dropped (#156). The `hidden` class is
+#   swapped out because the app's own CSS hides `.hidden`;
+# - each table sits in an open <details> so writers can fold it away (#187).
+PREVIEW_FILTER = r"""
+function Div(el)
+  if el.classes:includes('hidden') then
+    el.classes = el.classes:filter(function(c) return c ~= 'hidden' end)
+    el.classes:insert('vw-hidden-note')
+    return el
+  end
+end
+
+local function escape_html(s)
+  return (s:gsub('&', '&amp;'):gsub('<', '&lt;'):gsub('>', '&gt;'):gsub('"', '&quot;'))
+end
+
+function Table(el)
+  local rows = 0
+  for _, body in ipairs(el.bodies) do
+    rows = rows + #body.body
+  end
+  local caption = pandoc.utils.stringify(el.caption.long or {})
+  local label = 'Table'
+  if caption ~= '' then
+    label = label .. ': ' .. escape_html(caption)
+  end
+  label = label .. ' (' .. rows .. (rows == 1 and ' row)' or ' rows)')
+  return {
+    pandoc.RawBlock('html', '<details class="vw-table" open><summary>' .. label .. '</summary>'),
+    el,
+    pandoc.RawBlock('html', '</details>'),
+  }
+end
+"""
+
+# Tabbed tables (#188), for the Editor's preview and every Compiler format. A
+# `::: tabs` block (or Quarto's `::: {.panel-tabset}`) holds one tab per heading,
+# at the level of its first heading; anything before that heading stays above
+# the tabs. In HTML the tabs are radio buttons switched by TABS_CSS alone, since
+# the preview strips scripts. Other formats show each tab in turn under its
+# title in bold, so the titles stay out of the table of contents.
+TABS_FILTER = r"""
+local count = 0
+
+local function escape_html(s)
+  return (s:gsub('&', '&amp;'):gsub('<', '&lt;'):gsub('>', '&gt;'):gsub('"', '&quot;'))
+end
+
+function Div(el)
+  if not (el.classes:includes('tabs') or el.classes:includes('panel-tabset')) then return nil end
+  local level
+  for _, b in ipairs(el.content) do
+    if b.t == 'Header' then level = b.level; break end
+  end
+  if not level then return nil end
+
+  local out, tabs = pandoc.List(), {}
+  for _, b in ipairs(el.content) do
+    if b.t == 'Header' and b.level == level then
+      tabs[#tabs + 1] = { title = b.content, content = pandoc.List() }
+    elseif #tabs == 0 then
+      out:insert(b)
+    else
+      tabs[#tabs].content:insert(b)
+    end
+  end
+
+  if FORMAT:match('^html') then
+    count = count + 1
+    local name = 'vw-tabs-' .. count
+    local head = { '<div class="vw-tabs">' }
+    for i, tab in ipairs(tabs) do
+      local id = name .. '-' .. i
+      head[#head + 1] = '<input type="radio" class="vw-tab-radio" name="' .. name .. '" id="' .. id .. '"'
+        .. (i == 1 and ' checked' or '') .. '><label for="' .. id .. '">'
+        .. escape_html(pandoc.utils.stringify(tab.title)) .. '</label>'
+    end
+    out:insert(pandoc.RawBlock('html', table.concat(head)))
+    for _, tab in ipairs(tabs) do
+      out:insert(pandoc.RawBlock('html', '<div class="vw-tab-panel">'))
+      out:extend(tab.content)
+      out:insert(pandoc.RawBlock('html', '</div>'))
+    end
+    out:insert(pandoc.RawBlock('html', '</div>'))
+  else
+    for _, tab in ipairs(tabs) do
+      out:insert(pandoc.Para({ pandoc.Strong(tab.title) }))
+      out:extend(tab.content)
+    end
+  end
+  return out
+end
+"""
+
+# Most tabs a tab block can switch between; later tabs' contents never show
+TABS_MAX = 30
+
+
+def tabs_css(scope: str = '') -> str:
+    """CSS that switches TABS_FILTER's tabs, optionally scoped (e.g. '.markdown-preview ')."""
+    s = f'{scope}.vw-tabs'
+    rules = [
+        f'{s} {{ display: flex; flex-wrap: wrap; margin: 1em 0; }}',
+        f'{s} > input.vw-tab-radio {{ position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }}',
+        f'{s} > label {{ cursor: pointer; user-select: none; padding: 0.35em 0.9em; margin-right: 2px;'
+        ' font-size: 0.9em; font-weight: 600; opacity: 0.65; border: 1px solid rgba(127, 127, 127, 0.3);'
+        ' border-bottom: none; border-radius: 4px 4px 0 0; }',
+        f'{s} > input.vw-tab-radio:checked + label {{ opacity: 1; background-color: rgba(127, 127, 127, 0.12); }}',
+        f'{s} > input.vw-tab-radio:focus-visible + label {{ outline: 2px solid currentColor; outline-offset: 1px; }}',
+        f'{s} > .vw-tab-panel {{ display: none; flex-basis: 100%; min-width: 0;'
+        ' border-top: 1px solid rgba(127, 127, 127, 0.3); padding-top: 0.5em; }',
+    ]
+    shown = ', '.join(
+        f'{s} > input.vw-tab-radio:nth-of-type({k}):checked ~ .vw-tab-panel:nth-of-type({k})'
+        for k in range(1, TABS_MAX + 1)
+    )
+    rules.append(f'{shown} {{ display: block; }}')
+    return '\n'.join(rules)
+
+
+# Compiler layout options (#143), mapped to Pandoc variables. Only these allow-listed
+# values are passed on, so nothing the user types reaches the Pandoc command line.
+# "default" (or a missing/unknown value) sends nothing, leaving the template's own
+# front-matter value, or Pandoc's default, in place.
+_LAYOUT_VARIABLES: Dict[str, Dict[str, Dict[str, List[str]]]] = {
+    "pdf": {
+        "layoutPageSize": {
+            "a4": ["papersize=a4"],
+            "letter": ["papersize=letter"],
+            "a5": ["papersize=a5"],
+        },
+        "layoutFontSize": {
+            "small": ["fontsize=10pt"],
+            "medium": ["fontsize=11pt"],
+            "large": ["fontsize=12pt"],
+        },
+        "layoutMargins": {
+            "narrow": ["geometry:margin=1.5cm"],
+            "normal": ["geometry:margin=2.5cm"],
+            "wide": ["geometry:margin=3.5cm"],
+        },
+        "layoutLineSpacing": {
+            "single": ["linestretch=1"],
+            "1.5": ["linestretch=1.5"],
+            "double": ["linestretch=2"],
+        },
+    },
+    "html": {
+        "layoutFontSize": {
+            "small": ["fontsize=14px"],
+            "medium": ["fontsize=16px"],
+            "large": ["fontsize=19px"],
+        },
+        "layoutMargins": {
+            size: [f"margin-{side}={px}" for side in ("left", "right", "top", "bottom")]
+            for size, px in (("narrow", "20px"), ("normal", "50px"), ("wide", "90px"))
+        },
+        "layoutLineSpacing": {
+            "single": ["linestretch=1.2"],
+            "1.5": ["linestretch=1.5"],
+            "double": ["linestretch=2"],
+        },
+    },
+}
+
+
+def layout_variable_args(options: Optional[Dict[str, Any]], output_format: str) -> List[str]:
+    """Pandoc `-V` arguments for the Compiler's layout options, for formats that use them."""
+    table = _LAYOUT_VARIABLES.get(output_format)
+    if not options or not table:
+        return []
+    args: List[str] = []
+    for key, values in table.items():
+        chosen = str(options.get(key) or "").strip().lower()
+        for variable in values.get(chosen, []):
+            args.extend(["-V", variable])
+    return args
+
+
+def layout_font(options: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The Compiler's Font choice (#52) if it's a usable font name, else None."""
+    return clean_font_name((options or {}).get("layoutFont"))
+
+
+def metadata_font(options: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The Compiler's Metadata font choice (#52) if it's a usable font name, else None."""
+    return clean_font_name((options or {}).get("metadataFont"))
+
+
+def font_variable_args(options: Optional[Dict[str, Any]], output_format: str) -> List[str]:
+    """Pandoc `-V mainfont=...` for the Compiler's Font choice, for PDF and HTML."""
+    font = layout_font(options)
+    if font and output_format in ("pdf", "html"):
+        return ["-V", f"mainfont={font}"]
+    return []
+
+
+def _write_temp_file(content: str, suffix: str) -> str:
+    """Write content to a new temporary file and return its absolute path."""
+    with tempfile.NamedTemporaryFile(mode='w', suffix=suffix,
+                                     delete=False, encoding='utf-8') as f:
+        f.write(content)
+        return os.path.abspath(f.name)
+
+# A control tag alone on its line ($if(x)$, $endfor$, ...) takes its line break with it, as in
+# Pandoc templates, so blocks don't leave blank lines (which would split Markdown tables).
+_CONTROL_LINE_RE = re.compile(
+    r'(?m)^[ \t]*(\$(?:if|ifnot|for)\([^)\n]*\)\$|\$(?:endif|endfor|else)\$)[ \t]*\n'
+)
+
+
+def _strip_control_lines(text: str) -> str:
+    return _CONTROL_LINE_RE.sub(r'\1', text)
+
+
+# --- Nested $if$ / $for$ blocks (#135) ---------------------------------------------------------
+#
+# Templates are parsed into a tree so blocks can nest: an $if$ inside an $if$, a $for$ inside a
+# $for$, and $else$ / $sep$ belonging to the innermost open block. Rendering walks the tree with
+# a `resolve(expr, item)` callback; blocks a pass can't evaluate yet (for example node-scoped ones
+# while rendering the document) are written back out unchanged, with their contents rendered.
+
+_BLOCK_TOKEN_RE = re.compile(r'\$(if|ifnot|for)\(([^)\n]*)\)\$|\$(else|endif|endfor|sep)\$')
+
+
+class _Block:
+    __slots__ = ('kind', 'expr', 'open_tag', 'first', 'second', 'has_second')
+
+    def __init__(self, kind: str, expr: str, open_tag: str):
+        self.kind = kind          # 'if', 'ifnot' or 'for'
+        self.expr = expr.strip()
+        self.open_tag = open_tag  # original text, for writing deferred blocks back out
+        self.first: List[Any] = []   # if: true branch; for: loop body
+        self.second: List[Any] = []  # if: $else$ branch; for: $sep$ separator
+        self.has_second = False
+
+    def separator_tag(self) -> str:
+        return '$sep$' if self.kind == 'for' else '$else$'
+
+    def close_tag(self) -> str:
+        return '$endfor$' if self.kind == 'for' else '$endif$'
+
+
+def _parse_blocks(text: str) -> List[Any]:
+    """Parse text into strings and _Blocks. Tags that don't match up are kept as plain text, and
+    blocks left open at the end are written out as they were."""
+    root: List[Any] = []
+    stack: List[_Block] = []
+
+    def current() -> List[Any]:
+        if not stack:
+            return root
+        b = stack[-1]
+        return b.second if b.has_second else b.first
+
+    pos = 0
+    for m in _BLOCK_TOKEN_RE.finditer(text):
+        if m.start() > pos:
+            current().append(text[pos:m.start()])
+        pos = m.end()
+        opener, expr, word = m.group(1), m.group(2), m.group(3)
+        if opener:
+            block = _Block(opener, expr or '', m.group(0))
+            current().append(block)
+            stack.append(block)
+        elif word in ('endif', 'endfor'):
+            want = 'for' if word == 'endfor' else ('if', 'ifnot')
+            if stack and stack[-1].kind in want:
+                stack.pop()
+            else:
+                current().append(m.group(0))
+        else:  # else / sep
+            want = 'for' if word == 'sep' else ('if', 'ifnot')
+            if stack and stack[-1].kind in want and not stack[-1].has_second:
+                stack[-1].has_second = True
+            else:
+                current().append(m.group(0))
+    if pos < len(text):
+        current().append(text[pos:])
+    # Unclosed blocks: write them back as text so nothing is lost
+    while stack:
+        block = stack.pop()
+        parent = current()
+        idx = next(i for i in range(len(parent) - 1, -1, -1) if parent[i] is block)
+        parent[idx] = _serialize_block(block, _serialize_nodes, closed=False)
+    return root
+
+
+def _serialize_nodes(nodes: List[Any]) -> str:
+    return ''.join(n if isinstance(n, str) else _serialize_block(n, _serialize_nodes) for n in nodes)
+
+
+def _serialize_block(block: _Block, render_children, closed: bool = True) -> str:
+    out = block.open_tag + render_children(block.first)
+    if block.has_second:
+        out += block.separator_tag() + render_children(block.second)
+    return out + (block.close_tag() if closed else '')
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, (list, dict, str)):
+        return len(value) > 0
+    return bool(value)
+
+
+def _substitute_item(text: str, item: Any) -> str:
+    """Replace $it$ / $it.field$ (and nested $it.a.b$) with the current loop item."""
+    if isinstance(item, dict):
+        def flatten(prefix: str, obj: Any, out: Dict[str, Any]):
+            for k, v in obj.items():
+                key = f'{prefix}.{k}'
+                if isinstance(v, dict):
+                    flatten(key, v, out)
+                out[key] = v
+        values: Dict[str, Any] = {}
+        flatten('it', item, values)
+        # Longest keys first, so $it.a.b$ is replaced before $it.a$
+        for key in sorted(values, key=len, reverse=True):
+            text = text.replace(f'${key}$', str(values[key]))
+        return text
+    return text.replace('$it$', str(item))
+
+
+def _render_blocks(text: str, resolve, defer, unresolved_loop=None, item: Any = None) -> str:
+    """Render $if$/$ifnot$/$for$ blocks in `text`, nested to any depth.
+
+    resolve(expr, item) -> value of an expression (`item` is the current loop item, or None)
+    defer(kind, expr)   -> True to leave this block for a later stage (its contents are still rendered)
+    unresolved_loop(expr) -> text for a $for$ over something that isn't a list or dict
+    """
+    def render(nodes: List[Any], item: Any) -> str:
+        out: List[str] = []
+        for node in nodes:
+            if isinstance(node, str):
+                out.append(node)
+                continue
+            # $it$ inside a block that a later stage will expand has no item yet: leave it too
+            uses_item = node.expr == 'it' or node.expr.startswith('it.')
+            if defer(node.kind, node.expr) or (uses_item and item is None):
+                out.append(_serialize_block(node, lambda children: render(children, item)))
+                continue
+            if node.kind in ('if', 'ifnot'):
+                value = _truthy(resolve(node.expr, item))
+                if node.kind == 'ifnot':
+                    value = not value
+                out.append(render(node.first if value else node.second, item))
+                continue
+            value = resolve(node.expr, item)
+            if isinstance(value, dict):
+                items = [{'key': k, 'value': v} for k, v in value.items()]
+            elif isinstance(value, list):
+                items = value
+            else:
+                out.append(unresolved_loop(node.expr) if unresolved_loop else '')
+                continue
+            # Inner blocks first (they bind their own $it$), then this loop's item
+            parts = [_substitute_item(render(node.first, element), element) for element in items]
+            if node.has_second:
+                separator = render(node.second, item)
+                out.append(separator.join(parts))
+            else:
+                out.append(''.join(parts))
+        return ''.join(out)
+
+    try:
+        return render(_parse_blocks(text), item)
+    except Exception as e:  # pragma: no cover - fail safe: never lose the user's text
+        logger.error(f"Template block rendering failed: {e}")
+        return text
+
+
+def _resolve_dotted(expr: str, root: Any) -> Any:
+    cur: Any = root
+    for part in expr.split('.') if expr else []:
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def _item_or(resolver):
+    """Wrap a resolver so 'it' and 'it.x' refer to the current loop item."""
+    def resolve(expr: str, item: Any) -> Any:
+        if expr == 'it':
+            return item
+        if expr.startswith('it.'):
+            return _resolve_dotted(expr[3:], item) if isinstance(item, dict) else None
+        return resolver(expr)
+    return resolve
+
 
 class TemplateService:
     """Service for managing and processing export templates"""
@@ -158,8 +636,15 @@ class TemplateService:
             
             logger.debug(f"Custom variables: {custom_variables}")
             
-            # Check for balanced delimiters
-            if template_content.count('$') % 2 != 0:
+            # Check for balanced delimiters in the template body. The front matter (schema) and
+            # ${...} compute selectors use single '$' characters legitimately, so skip them.
+            body = template_content
+            if body.startswith('---'):
+                fm_end = re.search(r'\n---[ \t]*\r?\n', body[3:])
+                if fm_end:
+                    body = body[3 + fm_end.end():]
+            body = re.sub(r'\$\{[^}\n]*\}', '', body)
+            if body.count('$') % 2 != 0:
                 errors.append("Unbalanced variable delimiters")
             
             # Check for basic loop syntax
@@ -401,10 +886,13 @@ class TemplateService:
                 return f"<!-- ERROR: Failed to process included template {include_path}: {e} -->"
         
         processed_content = include_pattern.sub(replace_include, processed_content)
+        processed_content = _strip_control_lines(processed_content)
 
         # Replace simple variables first, but only when they appear as standalone tokens.
         # This avoids replacing inside node-scoped placeholders like `$nodes.title$`.
         for key, value in data.items():
+            if key == 'toc':
+                continue  # $toc$ is the table of contents, not the include-TOC flag
             if isinstance(value, (str, bool, int, float)):
                 try:
                     # Match `$key$` not immediately preceded by an identifier character or dot.
@@ -425,91 +913,17 @@ class TemplateService:
                     return None
             return cur
 
-        # Top-level conditionals: handle ANY $if(expr)$/$ifnot(expr)$ that does NOT start with 'nodes.'
-        # Supports dotted paths into data (e.g., 'raci.rows', 'summary')
-        def compute_truthy(value: Any) -> bool:
-            if isinstance(value, list):
-                return len(value) > 0
-            return bool(value)
-
-        def apply_generic_conditionals(text: str) -> str:
-            try:
-                if_pat = re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-                ifnot_pat = re.compile(r"\$ifnot\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-
-                def if_repl(m):
-                    expr = (m.group(1) or '').strip()
-                    # Leave node-scoped expressions for node processing
-                    if expr.startswith('nodes.'):
-                        return m.group(0)
-                    val = resolve_path(expr, data)
-                    return m.group(2) if compute_truthy(val) else ''
-
-                def ifnot_repl(m):
-                    expr = (m.group(1) or '').strip()
-                    if expr.startswith('nodes.'):
-                        return m.group(0)
-                    val = resolve_path(expr, data)
-                    return m.group(2) if not compute_truthy(val) else ''
-
-                text = if_pat.sub(if_repl, text)
-                text = ifnot_pat.sub(ifnot_repl, text)
-                return text
-            except Exception:
-                # Fail-safe: return text unchanged on any error
-                return text
-
-        processed_content = apply_generic_conditionals(processed_content)
-
-        # Generic top-level loops for document variables: $for(var)$...$endfor$
-        # Supports arrays of primitives/objects and dicts.
-        # IMPORTANT: Do NOT consume $for(nodes)$ here; nodes require special processing later.
-        loop_pat = re.compile(r"\$for\(([a-zA-Z_][a-zA-Z0-9_\.]*)\)\$(.*?)\$endfor\$", re.DOTALL)
-        pos = 0
-        rebuilt: List[str] = []
-        while True:
-            m = loop_pat.search(processed_content, pos)
-            if not m:
-                rebuilt.append(processed_content[pos:])
-                break
-            expr = m.group(1)
-            inner = m.group(2)
-            # Leave $for(nodes)$ blocks untouched for node-specific processing
-            if expr.startswith('nodes'):
-                rebuilt.append(processed_content[pos:m.end()])
-                pos = m.end()
-                continue
-            value = resolve_path(expr, data)
-            rendered = ''
-            if isinstance(value, list):
-                items_out: List[str] = []
-                for it in value:
-                    chunk = inner
-                    if isinstance(it, dict):
-                        for k, v in it.items():
-                            chunk = chunk.replace(f'$it.{k}$', str(v))
-                    else:
-                        chunk = chunk.replace('$it$', str(it))
-                    items_out.append(chunk)
-                rendered = '\n'.join(items_out)
-            elif isinstance(value, dict):
-                items_out = []
-                for k, v in value.items():
-                    chunk = inner
-                    chunk = chunk.replace('$it.key$', str(k))
-                    chunk = chunk.replace('$it.value$', str(v))
-                    items_out.append(chunk)
-                rendered = '\n'.join(items_out)
-            else:
-                rendered = ''
-            rebuilt.append(processed_content[pos:m.start()])
-            rebuilt.append(rendered)
-            pos = m.end()
-        processed_content = ''.join(rebuilt)
+        # $if$/$ifnot$/$for$ blocks over document data, nested to any depth (#135). Node-scoped
+        # blocks ($if(nodes.x)$ and loops over nodes) are left for the per-node step below.
+        processed_content = _render_blocks(
+            processed_content,
+            _item_or(lambda expr: resolve_path(expr, data)),
+            lambda kind, expr: expr.startswith('nodes.') or (kind == 'for' and expr == 'nodes'),
+        )
 
         # Generate a basic Table of Contents if requested and placeholder is present
-        if data.get('toc') and '$toc$' in processed_content:
-            toc_md = self._generate_basic_toc(data.get('nodes', []))
+        if '$toc$' in processed_content:
+            toc_md = self._generate_basic_toc(data.get('nodes', [])) if data.get('toc') else ''
             processed_content = processed_content.replace('$toc$', toc_md)
 
         # Handle nodes array and node-scoped controls
@@ -532,16 +946,13 @@ class TemplateService:
         This supports multi-pass evaluation for variables embedded in node content. It can optionally
         re-process $for(nodes)$ blocks based on options (defaults to True).
         """
-        try:
-            import re as _re
-        except Exception:
-            _re = re
-
         # Normalize newlines for consistent regex behavior
         processed_content = text.replace('\r\n', '\n').replace('\r', '\n')
 
         # Replace simple top-level variables first (standalone tokens only)
         for key, value in data.items():
+            if key == 'toc':
+                continue
             if isinstance(value, (str, bool, int, float)):
                 try:
                     pattern = re.compile(rf"(?<![A-Za-z0-9_\.])\${re.escape(str(key))}\$")
@@ -569,88 +980,15 @@ class TemplateService:
             except Exception:
                 return None
 
-        # Conditionals for non-nodes expressions
-        def compute_truthy(value: Any) -> bool:
-            if isinstance(value, list):
-                return len(value) > 0
-            return bool(value)
-
-        def apply_generic_conditionals(text_in: str) -> str:
-            try:
-                if_pat = re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-                ifnot_pat = re.compile(r"\$ifnot\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-
-                def if_repl(m):
-                    expr = (m.group(1) or '').strip()
-                    # Leave node-scoped expressions for node processing only (nodes.*)
-                    if expr.startswith('nodes.'):
-                        return m.group(0)
-                    val = resolve_any_path(expr, data)
-                    return m.group(2) if compute_truthy(val) else ''
-
-                def ifnot_repl(m):
-                    expr = (m.group(1) or '').strip()
-                    if expr.startswith('nodes.'):
-                        return m.group(0)
-                    val = resolve_any_path(expr, data)
-                    return m.group(2) if not compute_truthy(val) else ''
-
-                out = if_pat.sub(if_repl, text_in)
-                out = ifnot_pat.sub(ifnot_repl, out)
-                return out
-            except Exception:
-                return text_in
-
-        processed_content = apply_generic_conditionals(processed_content)
-
-        # Generic loops for non-nodes expressions, including node-id based paths like node-<ID>.attachments
-        # Allow first token to contain hyphens
-        loop_pat = re.compile(r"\$for\(([A-Za-z0-9_\-][A-Za-z0-9_\-\.]*?)\)\$(.*?)\$endfor\$", re.DOTALL)
-        pos = 0
-        rebuilt: List[str] = []
-        while True:
-            m = loop_pat.search(processed_content, pos)
-            if not m:
-                rebuilt.append(processed_content[pos:])
-                break
-            expr = m.group(1)
-            inner = m.group(2)
-            # Skip nodes.* here; handle in nodes re-processing below
-            if expr.startswith('nodes'):
-                rebuilt.append(processed_content[pos:m.end()])
-                pos = m.end()
-                continue
-            value = resolve_any_path(expr, data)
-            rendered = ''
-            if isinstance(value, list):
-                items_out: List[str] = []
-                for it in value:
-                    chunk = inner
-                    if isinstance(it, dict):
-                        for k, v in it.items():
-                            chunk = chunk.replace(f'$it.{k}$', str(v))
-                    else:
-                        chunk = chunk.replace('$it$', str(it))
-                    items_out.append(chunk)
-                rendered = '\n'.join(items_out)
-            elif isinstance(value, dict):
-                items_out = []
-                for k, v in value.items():
-                    chunk = inner
-                    chunk = chunk.replace('$it.key$', str(k))
-                    chunk = chunk.replace('$it.value$', str(v))
-                    items_out.append(chunk)
-                rendered = '\n'.join(items_out)
-            else:
-                # Optionally show unresolved marker for non-iterables
-                if options and options.get('showUnresolvedMarkers'):
-                    rendered = f"<!-- unresolved: {expr} -->"
-                else:
-                    rendered = ''
-            rebuilt.append(processed_content[pos:m.start()])
-            rebuilt.append(rendered)
-            pos = m.end()
-        processed_content = ''.join(rebuilt)
+        # Blocks over document data and other nodes (node-<ID>.x), nested to any depth (#135);
+        # node-scoped blocks are left for the nodes re-processing below
+        show_markers = bool(options and options.get('showUnresolvedMarkers'))
+        processed_content = _render_blocks(
+            processed_content,
+            _item_or(lambda expr: resolve_any_path(expr, data)),
+            lambda kind, expr: expr.startswith('nodes.') or (kind == 'for' and expr == 'nodes'),
+            unresolved_loop=(lambda expr: f"<!-- unresolved: {expr} -->") if show_markers else None,
+        )
 
         # Replace scalar dotted placeholders that are not node-scoped (skip nodes.*)
         # IMPORTANT: Do not consume TeX inline math like $x^2$ or $\alpha+\beta$.
@@ -671,6 +1009,14 @@ class TemplateService:
             val = resolve_any_path(expr, data)
             if isinstance(val, (str, int, float, bool)):
                 return str(val)
+            # Not a variable: leave TeX maths ($x$, $a_1$) and prices ($5-$10) in node text alone.
+            # Names used in the template, paths and node references are still treated as
+            # unresolved variables.
+            known = (options or {}).get('knownNames') or set()
+            first = expr.split('.', 1)[0]
+            looks_like_reference = '.' in expr or first.startswith('node-') or first in data or first in known
+            if not looks_like_reference or not (expr[0].isalpha() or expr[0] == '_'):
+                return m.group(0)
             return f"<!-- unresolved: {expr} -->" if options and options.get('showUnresolvedMarkers') else ''
         processed_content = token_pat.sub(replace_token, processed_content)
 
@@ -727,7 +1073,6 @@ class TemplateService:
                     depth -= 1
                     pos = m_end.end()
 
-            loop_block_start = m.start()
             loop_block_end = pos
             loop_content = template[m.end(): m_end.start()] if depth == 0 else template[m.end():pos]
 
@@ -771,105 +1116,21 @@ class TemplateService:
                     elif isinstance(value, dict):
                         node_block = replace_nested(key, value, node_block)
 
-                # Node-scoped conditionals: support $if(nodes.<path>)$ ... $endif$ and $ifnot(nodes.<path>)$ ... $endif$
-                def apply_node_conditionals(text: str) -> str:
-                    # $if(expr)$ ... $endif$
-                    if_pat = re.compile(r"\$if\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-                    # $ifnot(expr)$ ... $endif$
-                    ifnot_pat = re.compile(r"\$ifnot\(([^)]+)\)\$(.*?)\$endif\$", re.DOTALL)
-
-                    # Single-pass evaluation to avoid nesting issues
-                    def if_repl(m):
-                        expr = m.group(1).strip()
-                        if expr.startswith('nodes.'):
-                            val = resolve_node_expr(expr, node)
-                            return m.group(2) if bool(val) else ''
-                        return m.group(0)
-
-                    def ifnot_repl(m):
-                        expr = m.group(1).strip()
-                        if expr.startswith('nodes.'):
-                            val = resolve_node_expr(expr, node)
-                            return m.group(2) if (not bool(val)) else ''
-                        return m.group(0)
-
-                    text = if_pat.sub(if_repl, text)
-                    text = ifnot_pat.sub(ifnot_repl, text)
-                    return text
-
-                # Also support legacy convenience checks for metadata/vars/attachments presence
-                has_meta = isinstance(node.get('metadata'), dict) and len(node.get('metadata')) > 0
-                if has_meta:
-                    node_block = re.sub(r"\$if\(nodes\.metadata\)\$(.*?)\$endif\$", lambda m: m.group(1), node_block, flags=re.DOTALL)
-                else:
-                    node_block = re.sub(r"\$if\(nodes\.metadata\)\$(.*?)\$endif\$", '', node_block, flags=re.DOTALL)
-
                 has_vars = isinstance(node.get('vars'), dict) and len(node.get('vars')) > 0
-                if has_vars:
-                    # Keep inner content when vars exist
-                    node_block = re.sub(r"\$if\(\s*nodes\.vars\s*\)\$(.*?)\$endif\$", lambda m: m.group(1), node_block, flags=re.DOTALL)
-                else:
-                    # Remove guarded block when no vars
-                    node_block = re.sub(r"\$if\(\s*nodes\.vars\s*\)\$(.*?)\$endif\$", '', node_block, flags=re.DOTALL)
-                    # Also remove any standalone vars loop blocks as a safety net
-                    node_block = re.sub(r"\$for\(nodes\.vars\)\$(.*?)\$endfor\$", '', node_block, flags=re.DOTALL)
+                has_atts = isinstance(node.get('attachments'), list) and len(node.get('attachments')) > 0
+
+                # Node-scoped blocks, nested to any depth (#135): $if(nodes.<path>)$, $ifnot(...)$,
+                # $for(nodes.metadata)$, $for(nodes.vars)$, $for(nodes.attachments)$ and loops over
+                # any other list or dict on the node. Blocks over document data, and $for(nodes)$
+                # (which node content may contain), are left for later passes.
+                node_block = _render_blocks(
+                    node_block,
+                    _item_or(lambda expr, node=node: resolve_node_expr(expr, node)),
+                    lambda kind, expr: not expr.startswith('nodes.'),
+                )
+                if not has_vars:
                     # Remove the exact heading used by default templates if left dangling
                     node_block = re.sub(r"^###\s+Variables\s*$\n?", '', node_block, flags=re.MULTILINE)
-
-                has_atts = isinstance(node.get('attachments'), list) and len(node.get('attachments')) > 0
-                if has_atts:
-                    node_block = re.sub(r"\$if\(nodes\.attachments\)\$(.*?)\$endif\$", lambda m: m.group(1), node_block, flags=re.DOTALL)
-                else:
-                    node_block = re.sub(r"\$if\(nodes\.attachments\)\$(.*?)\$endif\$", '', node_block, flags=re.DOTALL)
-
-                # Apply generic node conditionals ($if(nodes.path)$ and $ifnot(nodes.path)$)
-                node_block = apply_node_conditionals(node_block)
-
-                # Expand metadata loop $for(nodes.metadata)$ ... $endfor$ (all occurrences)
-                while True:
-                    meta_loop = re.search(r'\$for\(nodes\.metadata\)\$(.*?)\$endfor\$', node_block, re.DOTALL)
-                    if not meta_loop:
-                        break
-                    inner = meta_loop.group(1)
-                    items: List[str] = []
-                    if has_meta:
-                        for mk, mv in node.get('metadata', {}).items():
-                            item = inner
-                            item = item.replace('$it.key$', str(mk))
-                            item = item.replace('$it.value$', str(mv))
-                            items.append(item)
-                    node_block = node_block.replace(meta_loop.group(0), '\n'.join(items))
-
-                # Expand vars loop $for(nodes.vars)$ ... $endfor$ (all occurrences)
-                while True:
-                    vars_loop = re.search(r'\$for\(nodes\.vars\)\$(.*?)\$endfor\$', node_block, re.DOTALL)
-                    if not vars_loop:
-                        break
-                    inner = vars_loop.group(1)
-                    items: List[str] = []
-                    if has_vars:
-                        for mk, mv in node.get('vars', {}).items():
-                            item = inner
-                            item = item.replace('$it.key$', str(mk))
-                            item = item.replace('$it.value$', str(mv))
-                            items.append(item)
-                    node_block = node_block.replace(vars_loop.group(0), '\n'.join(items))
-
-                # Expand attachments loop $for(nodes.attachments)$ ... $endfor$ (all occurrences)
-                while True:
-                    att_loop = re.search(r'\$for\(nodes\.attachments\)\$(.*?)\$endfor\$', node_block, re.DOTALL)
-                    if not att_loop:
-                        break
-                    inner = att_loop.group(1)
-                    items: List[str] = []
-                    if has_atts:
-                        for att in node.get('attachments', []):
-                            if isinstance(att, dict):
-                                item = inner
-                                for k, v in att.items():
-                                    item = item.replace(f'$it.{k}$', str(v))
-                                items.append(item)
-                    node_block = node_block.replace(att_loop.group(0), '\n'.join(items))
 
                 # Basic $nodes.attachments$ single placeholder support
                 if '$nodes.attachments$' in node_block and has_atts:
@@ -911,7 +1172,7 @@ class TemplateService:
         """Convert markdown content to target format using Pandoc"""
         try:
             # Check if Pandoc is available (PATH is augmented by Electron main)
-            result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True)
+            result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True, encoding="utf-8", errors="replace")
             if result.returncode != 0:
                 return False, "Pandoc is not installed. Please install Pandoc to use this feature."
             
@@ -920,6 +1181,7 @@ class TemplateService:
                                            delete=False, encoding='utf-8') as temp_file:
                 temp_file.write(markdown_content)
                 temp_file_path = temp_file.name
+            support_files: List[str] = []
             
             try:
                 # Ensure temp_file_path is absolute for cross-platform compatibility
@@ -932,6 +1194,19 @@ class TemplateService:
                     '-o', output_file,
                     '-f', 'markdown+tex_math_dollars+tex_math_single_backslash'
                 ]
+                if output_format == 'markdown':
+                    # Keep the text as typed: with Pandoc's `smart` extension a Markdown export
+                    # turned ’ into ' and — into --- (and straight quotes could change) (#182)
+                    cmd[-1] += '-smart'
+                    cmd.extend(['-t', 'markdown-smart'])
+                # Leave out `::: hidden` notes in every format (#156)
+                hidden_filter_path = _write_temp_file(HIDDEN_TEXT_FILTER, '.lua')
+                support_files.append(hidden_filter_path)
+                cmd.append(f'--lua-filter={hidden_filter_path}')
+                # Tabbed tables (#188): clickable in HTML, one after another elsewhere
+                tabs_filter_path = _write_temp_file(TABS_FILTER, '.lua')
+                support_files.append(tabs_filter_path)
+                cmd.append(f'--lua-filter={tabs_filter_path}')
                 # Ensure resources (images) resolve relative to project root
                 try:
                     if os.path.isdir(self.project_path):
@@ -941,25 +1216,80 @@ class TemplateService:
                         logger.debug(f"Added resource path: {abs_project_path}")
                 except Exception as e:
                     logger.warning(f"Failed to add resource path: {e}")
-                    pass
 
                 # Enable table of contents when requested
                 if options and (options.get('includeTOC') or options.get('includeToc') or options.get('includeToc') is True or options.get('includeToc') == 'true'):
                     cmd.append('--toc')
                 
+                # Page size, font size, margins and line spacing chosen in the Compiler
+                cmd.extend(layout_variable_args(options, output_format))
+
+                # Fonts (#52): the Compiler's Font choice wins over the template's
+                # `mainfont`. Pandoc applies `mainfont` itself for PDF and HTML only.
+                mainfont = layout_font(options) or front_matter_mainfont(markdown_content)
+                # Font for the page details ("Metadata") sections; none = the main font
+                meta_font = metadata_font(options) or front_matter_font(markdown_content, 'metadatafont')
+                cmd.extend(font_variable_args(options, output_format))
+                latex_specs: Dict[str, Dict[str, Any]] = {}
+                variable_only: List[str] = []
+                if output_format == 'pdf':
+                    # Fonts that have static files next to a variable one are loaded from
+                    # the static files; the PDF engine can't always embed variable fonts.
+                    pdf_fonts = [f for f in [mainfont, meta_font, *fonts_used_in(markdown_content)] if f]
+                    variable_only, latex_specs = check_pdf_fonts(list(dict.fromkeys(pdf_fonts)))
+                    if mainfont and mainfont in latex_specs:
+                        spec = latex_specs[mainfont]
+                        # Replace the Compiler's `-V mainfont=<name>` (if any) with the file
+                        if f'mainfont={mainfont}' in cmd:
+                            i = cmd.index(f'mainfont={mainfont}')
+                            del cmd[i - 1:i + 1]
+                        cmd.extend(['-V', f"mainfont={spec['file']}"])
+                        for opt in spec['options']:
+                            cmd.extend(['-V', f'mainfontoptions={opt}'])
+                if output_format in FONT_FORMATS:
+                    font_filter_path = _write_temp_file(font_filter(meta_font, latex_specs), '.lua')
+                    support_files.append(font_filter_path)
+                    cmd.append(f'--lua-filter={font_filter_path}')
+                elif output_format == 'markdown':
+                    unwrap_path = _write_temp_file(MARKDOWN_METADATA_UNWRAP_FILTER, '.lua')
+                    support_files.append(unwrap_path)
+                    cmd.append(f'--lua-filter={unwrap_path}')
+                if output_format == 'epub' and mainfont:
+                    # --css replaces Pandoc's default EPUB stylesheet, so pass both
+                    default_css = subprocess.run(
+                        ['pandoc', '--print-default-data-file', 'epub.css'],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    )
+                    if default_css.returncode == 0 and default_css.stdout:
+                        default_css_path = _write_temp_file(default_css.stdout, '.css')
+                        support_files.append(default_css_path)
+                        cmd.append(f'--css={default_css_path}')
+                    font_css_path = _write_temp_file(epub_font_css(mainfont), '.css')
+                    support_files.append(font_css_path)
+                    cmd.append(f'--css={font_css_path}')
+
                 # Add format-specific options
                 if output_format == 'pdf':
+                    # Wrap long code-block lines and inline code spans instead of
+                    # letting them overflow the page (#42)
+                    header_file_path = _write_temp_file(PDF_CODE_WRAP_HEADER, '.tex')
+                    support_files.append(header_file_path)
+                    cmd.append(f'--include-in-header={header_file_path}')
+                    filter_file_path = _write_temp_file(PDF_INLINE_CODE_WRAP_FILTER, '.lua')
+                    support_files.append(filter_file_path)
+                    cmd.append(f'--lua-filter={filter_file_path}')
                     # Prefer tectonic if available on PATH (bundled or system), otherwise xelatex/pdflatex
                     try:
-                        tect = subprocess.run(['tectonic', '--version'], capture_output=True, text=True)
-                        if tect.returncode == 0:
-                            cmd.extend(['--pdf-engine=tectonic'])
-                        else:
-                            cmd.extend(['--pdf-engine=xelatex'])
+                        tect = subprocess.run(['tectonic', '--version'], capture_output=True, text=True, encoding="utf-8", errors="replace")
+                        pdf_engine = 'tectonic' if tect.returncode == 0 else 'xelatex'
                     except Exception:
-                        cmd.extend(['--pdf-engine=xelatex'])
+                        pdf_engine = 'xelatex'
+                    cmd.append(f'--pdf-engine={pdf_engine}')
                 elif output_format == 'html':
                     cmd.extend(['--standalone', '--self-contained', '--mathml'])
+                    tabs_css_path = _write_temp_file(f'<style>\n{tabs_css()}\n</style>\n', '.html')
+                    support_files.append(tabs_css_path)
+                    cmd.append(f'--include-in-header={tabs_css_path}')
                 elif output_format == 'docx':
                     # Basic DOCX export without reference template
                     pass
@@ -977,39 +1307,66 @@ class TemplateService:
                 
                 # Run pandoc with working directory if provided
                 if working_dir:
-                    result = subprocess.run(cmd, capture_output=True, text=True, cwd=working_dir)
+                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=working_dir)
                 else:
-                    result = subprocess.run(cmd, capture_output=True, text=True)
+                    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
                 
                 if result.returncode != 0:
                     error_msg = result.stderr.strip()
                     logger.error(f"Pandoc conversion failed with return code {result.returncode}")
                     logger.error(f"Pandoc stderr: {error_msg}")
-                    logger.error(f"Pandoc stdout: {result.stdout.strip()}")
-                    
-                    if output_format == 'pdf' and ("xelatex" in error_msg or "tectonic" in error_msg):
-                        # Try with pdflatex as fallback
-                        cmd = ['pandoc', temp_file_path, '-o', output_file, '--pdf-engine=pdflatex']
+                    if result.stdout.strip():
+                        logger.error(f"Pandoc stdout: {result.stdout.strip()}")
+
+                    if output_format != 'pdf':
+                        return False, friendly_font_error(error_msg) or f"Pandoc conversion failed: {error_msg}"
+
+                    attempts = [(pdf_engine, error_msg)]
+                    if "xelatex" in error_msg or "tectonic" in error_msg:
+                        # Try with pdflatex as fallback, keeping all other options
+                        pdf_engine = 'pdflatex'
+                        cmd = [a for a in cmd if not a.startswith('--pdf-engine=')]
+                        cmd.append(f'--pdf-engine={pdf_engine}')
                         logger.debug(f"Retrying with pdflatex: {' '.join(cmd)}")
                         if working_dir:
-                            result = subprocess.run(cmd, capture_output=True, text=True, cwd=working_dir)
+                            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=working_dir)
                         else:
-                            result = subprocess.run(cmd, capture_output=True, text=True)
+                            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
                         if result.returncode != 0:
-                            logger.error(f"Pandoc PDF conversion failed with pdflatex: {result.stderr}")
-                            return False, f"Pandoc PDF conversion failed: {result.stderr}"
-                    else:
-                        return False, f"Pandoc conversion failed: {error_msg}"
-                
+                            logger.error(f"Pandoc PDF conversion failed with pdflatex: {result.stderr.strip()}")
+                            attempts.append((pdf_engine, result.stderr.strip()))
+                    if result.returncode != 0:
+                        return False, pdf_engine_error(attempts)
+
+                # Some PDF engines (MiKTeX's xelatex) report success but leave an
+                # unreadable stub, e.g. when a font can't be embedded. Don't hand that
+                # file to the user as a finished PDF.
+                if output_format == 'pdf' and not pdf_is_complete(output_file):
+                    stderr_text = (result.stderr or '') + (result.stdout or '')
+                    logger.error(f"PDF engine produced an incomplete PDF: {stderr_text}")
+                    return False, ((variable_only and variable_only_error(variable_only))
+                                   or known_pdf_error(stderr_text)
+                                   or "The PDF engine didn't finish the PDF, so it would be unreadable. "
+                                      f"Details: {summarize_engine_output(stderr_text, pdf_engine) or 'no message'}")
+
+                # Word and OpenDocument have no Pandoc font setting: set the fonts
+                # in the file's styles instead
+                if output_format in ('docx', 'odt'):
+                    try:
+                        apply_fonts_to_office_file(output_file, output_format, mainfont)
+                    except Exception as e:
+                        logger.warning(f"Could not apply fonts to {output_format}: {e}")
+
                 return True, "Conversion successful"
                 
             finally:
-                # Clean up temporary file
-                try:
-                    if os.path.exists(temp_file_path):
-                        os.unlink(temp_file_path)
-                except Exception as e:
-                    logger.warning(f"Failed to clean up temporary file {temp_file_path}: {e}")
+                # Clean up temporary files
+                for path in [temp_file_path, *support_files]:
+                    try:
+                        if path and os.path.exists(path):
+                            os.unlink(path)
+                    except Exception as e:
+                        logger.warning(f"Failed to clean up temporary file {path}: {e}")
                 
         except FileNotFoundError:
             return False, "Pandoc is not installed. Please install Pandoc to use this feature."
@@ -1017,21 +1374,3 @@ class TemplateService:
             logger.error(f"Pandoc conversion error: {str(e)}")
             return False, f"Pandoc conversion error: {str(e)}"
     
-    def create_default_templates(self) -> None:
-        """Deprecated: defaults now come from repository assets and global templates directory."""
-        try:
-            self.templates_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-    
-    def _get_simple_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")
-    
-    def _get_academic_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")
-
-    def _get_technical_report_template(self, format_type: str) -> str:
-        """Deprecated: templates now live in assets and are copied, not generated."""
-        raise NotImplementedError("Default templates are provided via assets")

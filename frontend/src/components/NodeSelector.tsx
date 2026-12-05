@@ -1,19 +1,16 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { ChevronRight, ChevronDown, FileText, Folder, Check, CheckSquare } from 'lucide-react'
+import { ChevronRight, ChevronDown, FileText, Folder, Check } from 'lucide-react'
 import { useProjectStore } from '../store/projectStore'
 import { editorApi } from '../api/editorApi'
 import clsx from 'clsx'
 import { useNodeStore } from '../store/nodeStore'
-import toast from 'react-hot-toast'
+import type { NodeFilterState } from './NodeFiltersDialog'
+import FilterList from './FilterList'
+import { normalizeFilters, filterEntries, needsMetadataAny, matchesFilterSet } from '../utils/nodeFilters'
+import { isElectron } from '@verbweaver/shared'
+import { TreeNode, fromApiTree, onlyNodesFolder, toggleInSet } from '../utils/fileTree'
 
-interface FileNode {
-  id: string
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  children?: FileNode[]
-  loaded?: boolean
-}
+type FileNode = TreeNode
 
 interface NodeSelectorProps {
   selectedNodes: string[]
@@ -21,44 +18,14 @@ interface NodeSelectorProps {
   showFolders?: boolean // Whether to show folders as selectable items
   expandedDirs?: Set<string> // External expanded directories state
   onExpandedDirsChange?: (expandedDirs: Set<string>) => void // Callback for expanded directories changes
-  filters?: NodeFilterState
-  onFiltersChange?: (filters: NodeFilterState) => void
+  // Pages pass if they match any Include filter and no Exclude filter (#167)
+  filters?: NodeFilterState[]
+  onFiltersChange?: (filters: NodeFilterState[]) => void
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
-export interface NodeFilterState {
-  tags: string[]
-  tagsLogic: 'ANY' | 'ALL'
-  nameKeyword: string
-  descriptionKeyword: string
-  startsWith: string
-  endsWith: string
-  startsEndsCaseSensitive: boolean
-  startDateFrom?: string
-  startDateTo?: string
-  dueDateFrom?: string
-  dueDateTo?: string
-  hasAttachments: boolean
-  linkedFromNodeTags: string[] // e.g., ['node-abc', 'node-xyz']
-}
-
-const DEFAULT_FILTERS: NodeFilterState = {
-  tags: [],
-  tagsLogic: 'ANY',
-  nameKeyword: '',
-  descriptionKeyword: '',
-  startsWith: '',
-  endsWith: '',
-  startsEndsCaseSensitive: false,
-  startDateFrom: undefined,
-  startDateTo: undefined,
-  dueDateFrom: undefined,
-  dueDateTo: undefined,
-  hasAttachments: false,
-  linkedFromNodeTags: [],
-}
+export type { NodeFilterState }
 
 function NodeSelector({ 
   selectedNodes, 
@@ -75,15 +42,12 @@ function NodeSelector({
   const [internalExpandedDirs, setInternalExpandedDirs] = useState<Set<string>>(new Set())
   const [isLoading, setIsLoading] = useState(true)
   const [showNodesOnly, setShowNodesOnly] = useState(true)
-  const [filtersOpen, setFiltersOpen] = useState(false)
-  const filters = useMemo(() => ({
-    ...DEFAULT_FILTERS,
-    ...(externalFilters || {})
-  }), [externalFilters])
-  const startFromRef = useRef<HTMLInputElement | null>(null)
-  const startToRef = useRef<HTMLInputElement | null>(null)
-  const dueFromRef = useRef<HTMLInputElement | null>(null)
-  const dueToRef = useRef<HTMLInputElement | null>(null)
+  // Which bulk action (Select All / Clear All / Expand All) is loading folders, if any
+  const [busyAction, setBusyAction] = useState<string | null>(null)
+  // Latest selection, read after awaits so a stale closure doesn't drop changes
+  const selectedNodesRef = useRef(selectedNodes)
+  selectedNodesRef.current = selectedNodes
+  const filters = useMemo(() => normalizeFilters(externalFilters), [externalFilters])
   
   // Use external expandedDirs if provided, otherwise use internal state
   const expandedDirs = externalExpandedDirs !== undefined ? externalExpandedDirs : internalExpandedDirs
@@ -175,7 +139,7 @@ function NodeSelector({
 
     setIsLoading(true)
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Use Electron API for file system access
         let files = await window.electronAPI.readDirectory(currentProjectPath)
         // Normalize to project-relative paths for consistent filtering/rendering
@@ -201,27 +165,8 @@ function NodeSelector({
       } else {
         // For web version, use the API
         const apiTree = await editorApi.getFileTree(currentProject!.id)
-        // Transform API response to match local FileNode interface
-        const transformNode = (node: any): FileNode => ({
-          id: node.path,
-          name: node.name,
-          path: node.path,
-          type: node.type,
-          children: node.children ? node.children.map(transformNode) : undefined,
-          loaded: true // API returns fully loaded tree
-        })
-        let tree = apiTree.map(transformNode)
-        
-        // Filter to only show nodes directory if showNodesOnly is true
-        if (showNodesOnly) {
-          tree = tree.filter(node => {
-            // Include the nodes directory itself
-            if (node.path === 'nodes') return true
-            // Include all files and subdirectories within nodes
-            if (node.path.startsWith('nodes/')) return true
-            return false
-          })
-        }
+        let tree = fromApiTree(apiTree)
+        if (showNodesOnly) tree = onlyNodesFolder(tree)
         
         setFileTree(tree)
       }
@@ -272,7 +217,7 @@ function NodeSelector({
     if (!currentProjectPath) return
 
     try {
-      if (isElectron && window.electronAPI) {
+      if (isElectron() && window.electronAPI) {
         // Ensure we pass an absolute path to the Electron bridge
         const abs = node.path.match(/^([a-zA-Z]:\\|\/+)/) ? node.path : `${String(currentProjectPath).replace(/\\/g,'/')}/${node.path}`
         let files = await window.electronAPI.readDirectory(abs)
@@ -307,26 +252,8 @@ function NodeSelector({
         // For web API, we need to load the directory contents from the API
         try {
           const apiTree = await editorApi.getFileTree(currentProject!.id, node.path)
-          const transformNode = (apiNode: any): FileNode => ({
-            id: apiNode.path,
-            name: apiNode.name,
-            path: apiNode.path,
-            type: apiNode.type,
-            children: apiNode.children ? apiNode.children.map(transformNode) : undefined,
-            loaded: true
-          })
-          
-          // Filter to only show nodes directory if showNodesOnly is true
-          let tree = apiTree.map(transformNode)
-          if (showNodesOnly) {
-            tree = tree.filter(apiNode => {
-              // Include the nodes directory itself
-              if (apiNode.path === 'nodes') return true
-              // Include all files and subdirectories within nodes
-              if (apiNode.path.startsWith('nodes/')) return true
-              return false
-            })
-          }
+          let tree = fromApiTree(apiTree)
+          if (showNodesOnly) tree = onlyNodesFolder(tree)
           
           node.children = tree
           node.loaded = true
@@ -350,15 +277,7 @@ function NodeSelector({
       await loadDirectoryContents(node)
     }
     
-    setExpandedDirs(prev => {
-      const next = new Set(prev)
-      if (next.has(node.path)) {
-        next.delete(node.path)
-      } else {
-        next.add(node.path)
-      }
-      return next
-    })
+    setExpandedDirs(prev => toggleInSet(prev, node.path))
   }
 
   const ensureAllDescendantsLoaded = async (node: FileNode) => {
@@ -479,109 +398,19 @@ function NodeSelector({
       </div>
     )
   }
-  // Build filtered tree based on active filters
-  const filteredTree: FileNode[] = useMemo(() => {
-    const normalizeId = (s: string) => String(s || '').replace(/^node-/, '')
-    const active = filters
-    const usingFilters = (
-      (active.tags || []).length > 0 || active.nameKeyword || active.descriptionKeyword || active.startsWith || active.endsWith ||
-      active.startDateFrom || active.startDateTo || active.dueDateFrom || active.dueDateTo || active.hasAttachments || (active.linkedFromNodeTags || []).length > 0
-    )
-    if (!usingFilters) return fileTree
+  // Filter a tree by the active filters. Kept separate from the memo below so that
+  // Select All / Clear All / Expand All can apply it to a freshly loaded tree (#113).
+  const applyFilters = useCallback((tree: FileNode[]): FileNode[] => {
+    const entries = filterEntries(filters, nodeMap.values())
+    if (entries.length === 0) return tree
+    const metadataNeeded = needsMetadataAny(filters)
 
-    // Precompute set of target IDs from linked-from sources
-    const sourceIds = new Set<string>((active.linkedFromNodeTags || []).map(normalizeId).filter(Boolean))
-    const outgoingTargetIds = new Set<string>()
-    if (sourceIds.size > 0) {
-      for (const n of nodeMap.values()) {
-        const nid = n?.metadata?.id
-        if (nid && sourceIds.has(String(nid))) {
-          const links: string[] = Array.isArray(n?.metadata?.links) ? n.metadata.links : []
-          links.forEach(id => { if (id) outgoingTargetIds.add(String(id)) })
-        }
-      }
-    }
-
+    // Tree paths are already project-relative (normalizeToProjectRelative)
     const matches = (path: string, name: string): boolean => {
-      // Get metadata for path
       const metaNode = nodeMap.get(path)
-      const meta: any = metaNode?.metadata || {}
-
-      // Title/name
-      const title = String(meta?.title || name || '')
-      // Description
-      const description = String(meta?.description || '')
-      // Tags
-      const tags: string[] = Array.isArray(meta?.tags) ? meta.tags.map(String) : []
-      // Dates
-      const startDate = String(meta?.task?.startDate || '')
-      const dueDate = String(meta?.task?.dueDate || '')
-      // Attachments
-      const files = Array.isArray(meta?.task?.files) ? meta.task.files : []
-      // Node id
-      const nodeId = String(meta?.id || '')
-
-      // If metadata not available and filters require metadata, skip
-      if (!metaNode && (active.tags.length>0 || active.nameKeyword || active.descriptionKeyword || active.startsWith || active.endsWith || active.startDateFrom || active.startDateTo || active.dueDateFrom || active.dueDateTo || active.hasAttachments || active.linkedFromNodeTags.length>0)) {
-        return false
-      }
-
-      // name keyword (case-insensitive)
-      if (active.nameKeyword) {
-        const q = active.nameKeyword.toLowerCase()
-        if (!title.toLowerCase().includes(q)) return false
-      }
-
-      // description keyword (case-insensitive)
-      if (active.descriptionKeyword) {
-        const q = active.descriptionKeyword.toLowerCase()
-        if (!description.toLowerCase().includes(q)) return false
-      }
-
-      // starts/ends with on title with case sensitivity option
-      if (active.startsWith) {
-        if (active.startsEndsCaseSensitive) {
-          if (!title.startsWith(active.startsWith)) return false
-        } else {
-          if (!title.toLowerCase().startsWith(active.startsWith.toLowerCase())) return false
-        }
-      }
-      if (active.endsWith) {
-        if (active.startsEndsCaseSensitive) {
-          if (!title.endsWith(active.endsWith)) return false
-        } else {
-          if (!title.toLowerCase().endsWith(active.endsWith.toLowerCase())) return false
-        }
-      }
-
-      // tags ANY/ALL
-      if ((active.tags || []).length > 0) {
-        const set = new Set(tags.map(t=>t.toLowerCase()))
-        const wanted = (active.tags || []).map(t=>t.toLowerCase())
-        if (active.tagsLogic === 'ANY') {
-          if (!wanted.some(t => set.has(t))) return false
-        } else {
-          if (!wanted.every(t => set.has(t))) return false
-        }
-      }
-
-      // date ranges (inclusive)
-      if (active.startDateFrom && (!startDate || startDate < active.startDateFrom)) return false
-      if (active.startDateTo && (!startDate || startDate > active.startDateTo)) return false
-      if (active.dueDateFrom && (!dueDate || dueDate < active.dueDateFrom)) return false
-      if (active.dueDateTo && (!dueDate || dueDate > active.dueDateTo)) return false
-
-      // attachments
-      if (active.hasAttachments) {
-        if (!Array.isArray(files) || files.length === 0) return false
-      }
-
-      // linked-from sources: include only if this node's id is a target
-      if (sourceIds.size > 0) {
-        if (!nodeId || !outgoingTargetIds.has(nodeId)) return false
-      }
-
-      return true
+      // If metadata isn't loaded and a filter needs it, skip. A path-only filter doesn't.
+      if (!metaNode && metadataNeeded) return false
+      return matchesFilterSet({ path, name, metadata: metaNode?.metadata }, entries)
     }
 
     const filterNodes = (nodes: FileNode[]): FileNode[] => {
@@ -597,29 +426,80 @@ function NodeSelector({
       return out
     }
 
-    return filterNodes(fileTree)
-  }, [fileTree, filters, nodeMap])
+    return filterNodes(tree)
+  }, [filters, nodeMap])
+
+  const filteredTree: FileNode[] = useMemo(() => applyFilters(fileTree), [applyFilters, fileTree])
 
   // Remove auto-selection: expanding or loading should not auto-select any files
 
-  const updateFilters = (next: Partial<NodeFilterState>) => {
-    const merged = { ...filters, ...next }
-    onFiltersChange?.(merged)
+  // Load every folder (the tree loads lazily), so bulk actions also reach files in
+  // folders that haven't been expanded yet (#113). Nodes are loaded in place, so the
+  // returned `fileTree` holds the full tree once this resolves.
+  const loadAllFolders = async (): Promise<FileNode[]> => {
+    for (const node of fileTree) {
+      await ensureAllDescendantsLoaded(node)
+    }
+    return fileTree
   }
 
-  const selectAll = () => {
-    const allFilePaths = getAllFilePaths(filteredTree) // visible files only
-    const set = new Set(selectedNodes)
-    allFilePaths.forEach(p => set.add(p))
+  const runBulkAction = async (name: string, action: () => Promise<void>) => {
+    if (busyAction) return
+    setBusyAction(name)
+    try {
+      await action()
+    } catch (error) {
+      console.error(`NodeSelector: ${name} failed:`, error)
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const selectAll = () => runBulkAction('select', async () => {
+    const tree = await loadAllFolders()
+    const set = new Set(selectedNodesRef.current)
+    getAllFilePaths(applyFilters(tree)).forEach(p => set.add(p)) // visible files only
     onSelectionChange(Array.from(set))
-  }
+  })
 
-  const clearSelection = () => {
-    // Clear only visible files from selection
-    const visible = new Set(getAllFilePaths(filteredTree))
-    const next = selectedNodes.filter(p => !visible.has(p))
+  const clearSelection = () => runBulkAction('clear', async () => {
+    // Clear only files that pass the filters; with no filters, clear everything
+    const tree = await loadAllFolders()
+    const filtered = applyFilters(tree)
+    const visible = new Set(getAllFilePaths(filtered))
+    const usingFilters = filtered !== tree
+    const next = usingFilters ? selectedNodesRef.current.filter(p => !visible.has(p)) : []
     onSelectionChange(next)
-  }
+  })
+
+  const expandAll = () => runBulkAction('expand', async () => {
+    const tree = await loadAllFolders()
+    const allDirs = getAllDirectoryPaths(applyFilters(tree))
+    setExpandedDirs(prev => {
+      const next = new Set(prev)
+      allDirs.forEach(d => next.add(d))
+      return next
+    })
+  })
+
+  // A selection restored from a saved configuration or tab state can include files in
+  // folders that haven't loaded yet, so those folders' checkboxes would show as empty.
+  // Load the tree when that happens so the checkboxes match the selection.
+  const loadingForSelectionRef = useRef(false)
+  useEffect(() => {
+    if (loadingForSelectionRef.current || selectedNodes.length === 0 || fileTree.length === 0) return
+    const hasUnloadedAncestor = (nodes: FileNode[]): boolean => nodes.some(node => {
+      if (node.type !== 'directory') return false
+      const prefix = `${node.path}/`
+      if (!selectedNodes.some(p => p.startsWith(prefix))) return false
+      return !node.loaded || hasUnloadedAncestor(node.children || [])
+    })
+    if (!hasUnloadedAncestor(fileTree)) return
+    loadingForSelectionRef.current = true
+    loadAllFolders()
+      .catch(error => console.error('NodeSelector: loading folders for selection failed:', error))
+      .finally(() => { loadingForSelectionRef.current = false })
+  }, [selectedNodes, fileTree])
 
   const getAllFilePaths = (nodes: FileNode[]): string[] => {
     const paths: string[] = []
@@ -670,28 +550,24 @@ function NodeSelector({
         <div className="flex items-center gap-1">
           <button
             onClick={selectAll}
-            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent"
+            disabled={busyAction !== null}
+            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent disabled:opacity-50"
           >
-            Select All
+            {busyAction === 'select' ? 'Loading…' : 'Select All'}
           </button>
           <button
             onClick={clearSelection}
-            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent"
+            disabled={busyAction !== null}
+            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent disabled:opacity-50"
           >
-            Clear All
+            {busyAction === 'clear' ? 'Loading…' : 'Clear All'}
           </button>
           <button
-            onClick={() => {
-              const allDirs = new Set(getAllDirectoryPaths(filteredTree))
-              setExpandedDirs(prev => {
-                const next = new Set(prev)
-                allDirs.forEach(d => next.add(d))
-                return next
-              })
-            }}
-            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent"
+            onClick={expandAll}
+            disabled={busyAction !== null}
+            className="text-xs px-2 py-1 border border-input rounded hover:bg-accent disabled:opacity-50"
           >
-            Expand All
+            {busyAction === 'expand' ? 'Loading…' : 'Expand All'}
           </button>
           <button
             onClick={() => {
@@ -709,14 +585,9 @@ function NodeSelector({
         </div>
       </div>
 
-      {/* Show Nodes Only Toggle */}
-      <div className="p-2 border-b border-border flex items-center gap-2">
-        <button
-          onClick={() => setFiltersOpen(true)}
-          className="text-xs px-2 py-1 border border-input rounded hover:bg-accent"
-        >
-          Filters
-        </button>
+      {/* Filters and Show Nodes Only toggle */}
+      <div className="p-2 border-b border-border flex flex-col gap-2">
+        <FilterList filters={filters} onChange={(next) => onFiltersChange?.(next)} />
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="checkbox"
@@ -727,25 +598,6 @@ function NodeSelector({
           <span className="text-xs">Show Nodes Only</span>
         </label>
       </div>
-      {/* Live filter summary */}
-      {(() => {
-        const parts: string[] = []
-        if (filters.tags.length > 0) parts.push(`tags(${filters.tagsLogic}): ${filters.tags.join(', ')}`)
-        if (filters.nameKeyword) parts.push(`name:"${filters.nameKeyword}"`)
-        if (filters.descriptionKeyword) parts.push(`desc:"${filters.descriptionKeyword}"`)
-        if (filters.startsWith) parts.push(`starts:${filters.startsWith}${filters.startsEndsCaseSensitive ? '' : ' (i)'}`)
-        if (filters.endsWith) parts.push(`ends:${filters.endsWith}${filters.startsEndsCaseSensitive ? '' : ' (i)'}`)
-        if (filters.startDateFrom || filters.startDateTo) parts.push(`start:${filters.startDateFrom || ''}..${filters.startDateTo || ''}`)
-        if (filters.dueDateFrom || filters.dueDateTo) parts.push(`due:${filters.dueDateFrom || ''}..${filters.dueDateTo || ''}`)
-        if (filters.hasAttachments) parts.push('attachments')
-        if (filters.linkedFromNodeTags.length > 0) parts.push(`linkedFrom(${filters.linkedFromNodeTags.length})`)
-        if (parts.length === 0) return null
-        return (
-          <div className="px-2 py-1 border-b border-border text-[11px] text-muted-foreground truncate" title={parts.join('  •  ')}>
-            Active filters: {parts.join('  •  ')}
-          </div>
-        )
-      })()}
 
       {/* File Tree */}
       <div className="flex-1 overflow-y-auto scrollbar-thin py-1">
@@ -762,77 +614,6 @@ function NodeSelector({
         )}
       </div>
 
-      {filtersOpen && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center" onClick={()=>setFiltersOpen(false)}>
-          <div className="bg-background border border-border rounded-lg w-[640px] max-w-[95vw] p-4" onClick={(e)=>e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-lg font-semibold">Filters</h3>
-              <button className="px-2 py-1 text-xs border rounded" onClick={()=>{ onFiltersChange?.(DEFAULT_FILTERS); }}>Clear</button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Tags (comma-separated)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.tags.join(', ')} onChange={(e)=>updateFilters({ tags: e.target.value.split(',').map(s=>s.trim()).filter(Boolean) })} placeholder="e.g. design, api" />
-                <label className="inline-flex items-center gap-2 text-xs mt-1">
-                  <span>Match:</span>
-                  <select className="px-2 py-1 border border-input rounded bg-background" value={filters.tagsLogic} onChange={(e)=>updateFilters({ tagsLogic: (e.target.value as any) })}>
-                    <option value="ANY">ANY</option>
-                    <option value="ALL">ALL</option>
-                  </select>
-                </label>
-              </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Keyword in name (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.nameKeyword} onChange={(e)=>updateFilters({ nameKeyword: e.target.value })} placeholder="case-insensitive" />
-                <label className="block text-xs font-medium">Keyword in description</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.descriptionKeyword} onChange={(e)=>updateFilters({ descriptionKeyword: e.target.value })} placeholder="case-insensitive" />
-              </div>
-
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Starts with (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.startsWith} onChange={(e)=>updateFilters({ startsWith: e.target.value })} />
-                <label className="block text-xs font-medium">Ends with (title)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.endsWith} onChange={(e)=>updateFilters({ endsWith: e.target.value })} />
-                <label className="inline-flex items-center gap-2 text-xs">
-                  <input type="checkbox" className="rounded" checked={filters.startsEndsCaseSensitive} onChange={(e)=>updateFilters({ startsEndsCaseSensitive: e.target.checked })} />
-                  Case sensitive
-                </label>
-              </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-medium">Start date range (YYYY-MM-DD)</label>
-                <div className="flex gap-2">
-                  <input ref={startFromRef} type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={filters.startDateFrom || ''} onChange={(e)=>updateFilters({ startDateFrom: e.target.value || undefined })} onFocus={()=>{ try{ (startFromRef.current as any)?.showPicker?.() }catch{}}} onClick={()=>{ try{ (startFromRef.current as any)?.showPicker?.() }catch{}}} />
-                  <input ref={startToRef} type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={filters.startDateTo || ''} onChange={(e)=>updateFilters({ startDateTo: e.target.value || undefined })} onFocus={()=>{ try{ (startToRef.current as any)?.showPicker?.() }catch{}}} onClick={()=>{ try{ (startToRef.current as any)?.showPicker?.() }catch{}}} />
-                </div>
-                <label className="block text-xs font-medium">Due date range (YYYY-MM-DD)</label>
-                <div className="flex gap-2">
-                  <input ref={dueFromRef} type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={filters.dueDateFrom || ''} onChange={(e)=>updateFilters({ dueDateFrom: e.target.value || undefined })} onFocus={()=>{ try{ (dueFromRef.current as any)?.showPicker?.() }catch{}}} onClick={()=>{ try{ (dueFromRef.current as any)?.showPicker?.() }catch{}}} />
-                  <input ref={dueToRef} type="date" className="px-2 py-1 border border-input rounded bg-background w-full" value={filters.dueDateTo || ''} onChange={(e)=>updateFilters({ dueDateTo: e.target.value || undefined })} onFocus={()=>{ try{ (dueToRef.current as any)?.showPicker?.() }catch{}}} onClick={()=>{ try{ (dueToRef.current as any)?.showPicker?.() }catch{}}} />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="inline-flex items-center gap-2 text-xs mt-5">
-                  <input type="checkbox" className="rounded" checked={filters.hasAttachments} onChange={(e)=>updateFilters({ hasAttachments: e.target.checked })} />
-                  Has any file attachments
-                </label>
-              </div>
-
-              <div className="space-y-2 col-span-2">
-                <label className="block text-xs font-medium">Linked from node(s) (node ID tags, comma-separated)</label>
-                <input className="w-full px-2 py-1 border border-input rounded bg-background" value={filters.linkedFromNodeTags.join(', ')} onChange={(e)=>updateFilters({ linkedFromNodeTags: e.target.value.split(',').map(s=>s.trim()).filter(Boolean) })} placeholder="e.g. node-123, node-456" />
-                <p className="text-[10px] text-muted-foreground">Includes nodes that are targets of the outgoing links from the specified node(s).</p>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 mt-4">
-              <button className="px-3 py-1.5 border rounded" onClick={()=>setFiltersOpen(false)}>Cancel</button>
-              <button className="px-3 py-1.5 border rounded bg-primary text-primary-foreground" onClick={()=>setFiltersOpen(false)}>Apply</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

@@ -1,25 +1,32 @@
-import React from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Save, Moon, Sun, Bell, GitBranch, Shield, LogOut, UserCircle, Palette, FolderOpen, FileCode, AlertTriangle } from 'lucide-react';
+import { GitBranch, Shield, LogOut, UserCircle, Palette, FolderOpen, FileCode, AlertTriangle, ScrollText } from 'lucide-react';
 import { useAuthStore } from '../services/auth';
-import { cn } from '@/lib/utils';
+import clsx from 'clsx';
+import { HELP_DOCS, isElectron } from '@verbweaver/shared';
+import HelpButton from '../components/HelpButton';
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
 const settingsTabs = [
   { name: 'Profile', href: '/settings', icon: UserCircle, exact: true },
   { name: 'Appearance', href: '/settings/appearance', icon: Palette, exact: false },
   // Security is web-only; hide on Electron desktop
-  ...(!isElectron ? [{ name: 'Security', href: '/settings/security', icon: Shield, exact: false }] : []),
+  ...(!isElectron() ? [{ name: 'Security', href: '/settings/security', icon: Shield, exact: false }] : []),
   { name: 'Project', href: '/settings/project', icon: FolderOpen, exact: false },
   { name: 'Collaboration', href: '/settings/collaboration', icon: GitBranch, exact: false },
   { name: 'Templates', href: '/settings/templates', icon: FileCode, exact: false },
-  ...(isElectron ? [{ name: 'Dependencies', href: '/settings/dependencies', icon: AlertTriangle, exact: false }] : []),
+  // Desktop checks the export tools here; both versions list the installed fonts (#52)
+  { name: 'Dependencies', href: '/settings/dependencies', icon: AlertTriangle, exact: false },
+  // Backend log for bug reports; desktop only. The server edition writes a normal application log instead (#207)
+  ...(isElectron() ? [{ name: 'Console Log', href: '/settings/console-log', icon: ScrollText, exact: false }] : []),
 ];
 
 export default function Settings() {
   const { logout } = useAuthStore();
+  const location = useLocation();
+  // Open the Settings guide at the section for the current tab (its heading slug: lower-cased, spaces to dashes)
+  const currentPath = location.pathname.replace(/\/$/, '');
+  const activeTab = settingsTabs.find((tab) => (tab.exact ? currentPath === tab.href : currentPath.startsWith(tab.href)));
 
   const handleLogout = async () => {
     await logout();
@@ -29,7 +36,10 @@ export default function Settings() {
   return (
     <div className="p-4 md:p-6 max-w-none w-full h-full flex flex-col md:flex-row md:space-x-6 overflow-hidden">
       <div className="md:w-1/4 mb-6 md:mb-0 md:max-h-[calc(100vh-2rem)] md:overflow-auto">
-        <h1 className="text-2xl font-bold mb-6 text-foreground">Settings</h1>
+        <div className="flex items-center gap-1 mb-6">
+          <h1 className="text-2xl font-bold text-foreground">Settings</h1>
+          <HelpButton doc={HELP_DOCS.SETTINGS} label="Settings" section={activeTab?.name.toLowerCase().replace(/\s+/g, '-')} />
+        </div>
         <nav className="space-y-1">
           {settingsTabs.map((tab) => (
             <NavLink
@@ -37,7 +47,7 @@ export default function Settings() {
               to={tab.href}
               end={tab.exact}
               className={({ isActive }) =>
-                cn(
+                clsx(
                   'group flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors',
                   isActive
                     ? 'bg-primary/10 text-primary'
@@ -50,7 +60,7 @@ export default function Settings() {
             </NavLink>
           ))}
         </nav>
-        {!isElectron && (
+        {!isElectron() && (
           <div className="mt-8">
             <button
               onClick={handleLogout}

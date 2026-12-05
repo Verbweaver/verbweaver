@@ -3,20 +3,28 @@ import {
   BrowserWindow, 
   Menu, 
   shell, 
-  ipcMain, 
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
   dialog,
   protocol
 } from 'electron';
 import { join } from 'path';
+import { pathToFileURL } from 'url';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
-import { spawn, ChildProcess, execFile } from 'child_process';
+import { spawn, ChildProcess, execFile, execSync } from 'child_process';
 import { autoUpdater } from 'electron-updater';
+import { RELEASES_URL, type UpdateCheckOutcome, type DependencyStatus } from '@verbweaver/shared';
 import Store from 'electron-store';
 import * as net from 'net';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import matter from 'gray-matter';
+import * as jsYaml from 'js-yaml';
+import { ProjectWatcher } from './projectWatcher';
+import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
+import { BackendLog } from './backendLog';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -31,12 +39,211 @@ function slugify(text: string): string {
     .replace(/--+/g, '-'); // Replace multiple - with single -
 }
 
+// Inverse-ish of slugify for display: "my-node-name" -> "My Node Name"
+function deslugify(stem: string): string {
+  return stem
+    .split('-')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+// gray-matter options using a YAML 1.2-like schema (avoids boolean-ish coercion and needless quoting)
+const yamlMatterOptions = {
+  engines: {
+    yaml: {
+      parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+      stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+    }
+  }
+};
+
+// If a front-matter title was auto-derived from the old file name, re-derive it from the new one.
+// Custom titles (that don't slugify to the old name) are left alone. Returns true if the file changed.
+async function retitleAfterRename(mdFilePath: string, oldName: string, newName: string): Promise<boolean> {
+  if (!existsSync(mdFilePath)) return false;
+  const parsed = matter(await fs.readFile(mdFilePath, 'utf8'), yamlMatterOptions as any);
+  const fm = (parsed.data || {}) as Record<string, any>;
+  if (typeof fm.title !== 'string' || !fm.title) return false;
+  if (slugify(fm.title) !== slugify(oldName)) return false;
+  const newTitle = deslugify(newName);
+  if (newTitle === fm.title) return false;
+  const updated = { ...fm, title: newTitle, modified: new Date().toISOString() };
+  await fs.writeFile(mdFilePath, matter.stringify(parsed.content || '', updated, yamlMatterOptions as any), 'utf8');
+  return true;
+}
+
+// Map a path-style link target from an old node path to a new one. oldRel/newRel are relative to nodes/.
+// Link targets may be written relative to nodes/ ("a/b.md"), relative to the project ("nodes/a/b.md"),
+// or (files only) as a bare basename ("b.md"); ".md" is optional and its presence is preserved.
+// For directory moves, targets under the directory are prefix-remapped. Returns null if unaffected.
+function remapLinkTarget(target: string, oldRel: string, newRel: string, isDir: boolean, allowBasename: boolean): string | null {
+  const t = target.replace(/\\/g, '/');
+  const pairs: Array<[string, string]> = [[oldRel, newRel], [`nodes/${oldRel}`, `nodes/${newRel}`]];
+  if (isDir) {
+    for (const [o, n] of pairs) {
+      if (t === o) return n;
+      if (t.startsWith(o + '/')) return n + t.slice(o.length);
+    }
+    return null;
+  }
+  const oldBase = oldRel.split('/').pop() || oldRel;
+  const newBase = newRel.split('/').pop() || newRel;
+  if (allowBasename && oldBase !== newBase) pairs.push([oldBase, newBase]);
+  const stripMd = (s: string) => s.replace(/\.md$/i, '');
+  for (const [o, n] of pairs) {
+    if (t === o) return n;
+    if (t === stripMd(o)) return stripMd(n);
+  }
+  return null;
+}
+
+// Rewrite front-matter `links` and body [[wikilinks]] in every node that points at a moved path.
+// Call after the move. Returns the number of files updated.
+async function rewriteInboundLinks(nodesDir: string, oldRel: string, newRel: string, isDir: boolean): Promise<number> {
+  if (!existsSync(nodesDir)) return 0;
+  const mdFiles: string[] = [];
+  const walk = async (dir: string) => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile() && entry.name.endsWith('.md')) mdFiles.push(full);
+    }
+  };
+  await walk(nodesDir);
+
+  // Bare-basename front-matter links resolve only when the basename is unique (see nodeStore
+  // resolveLinksToIds), so only remap them if no other node still has the old basename.
+  // Wikilinks always resolve relative to nodes/ (graph:loadData), so never basename-match those.
+  const oldBaseLower = (oldRel.split('/').pop() || oldRel).toLowerCase();
+  const allowBasename = !isDir && !mdFiles.some(f => path.basename(f).toLowerCase() === oldBaseLower);
+
+  let updatedFiles = 0;
+  for (const full of mdFiles) {
+    try {
+      const parsed = matter(await fs.readFile(full, 'utf8'), yamlMatterOptions as any);
+      const fm = (parsed.data || {}) as Record<string, any>;
+      let changed = false;
+
+      let newLinks = fm.links;
+      if (Array.isArray(fm.links)) {
+        newLinks = fm.links.map((l: any) => {
+          if (typeof l !== 'string') return l;
+          const mapped = remapLinkTarget(l, oldRel, newRel, isDir, allowBasename);
+          if (mapped !== null && mapped !== l) { changed = true; return mapped; }
+          return l;
+        });
+      }
+
+      const newBody = (parsed.content || '').replace(/\[\[([^\]]+)\]\]/g, (whole: string, inner: string) => {
+        const mapped = remapLinkTarget(inner, oldRel, newRel, isDir, false);
+        if (mapped !== null && mapped !== inner) { changed = true; return `[[${mapped}]]`; }
+        return whole;
+      });
+
+      if (changed) {
+        const fmOut = Array.isArray(fm.links) ? { ...fm, links: newLinks } : fm;
+        await fs.writeFile(full, matter.stringify(newBody, fmOut, yamlMatterOptions as any), 'utf8');
+        updatedFiles++;
+      }
+    } catch (e) {
+      console.warn(`[fs:moveFile] Failed to update links in ${full}:`, e);
+    }
+  }
+  return updatedFiles;
+}
+
+// Download page for a PDF engine that matches the instructions shown for this OS (#137)
+function pdfEngineInstallUrl(): string {
+  if (process.platform === 'darwin') return 'https://www.tug.org/mactex/';
+  if (process.platform === 'linux') return 'https://www.tug.org/texlive/';
+  return 'https://miktex.org/download/';
+}
+
 // Define DocFile interface
 interface DocFile {
   name: string;
   path: string;
   type: 'file' | 'directory';
+  title?: string; // first H1 of a Markdown doc, else the file name
   children?: DocFile[];
+}
+
+// Returns the text of the first level-1 ATX heading ("# Title"), ignoring a leading
+// YAML front-matter block and fenced code blocks. Falls back to `fallback`.
+function extractDocTitle(content: string, fallback: string): string {
+  const lines = content.split(/\r?\n/);
+  let i = 0;
+  if (lines[0]?.trim() === '---') {
+    const end = lines.findIndex((l, idx) => idx > 0 && /^(---|\.\.\.)\s*$/.test(l));
+    if (end > 0) i = end + 1;
+  }
+  let fence: string | null = null;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const h1 = line.match(/^\s{0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+    if (h1 && h1[1].trim()) return h1[1].trim();
+  }
+  return fallback;
+}
+
+// Variant blocks in a guide (#137): lines between "<!-- only: desktop -->" (or "web") and
+// "<!-- /only -->" show only in that variant. Markers inside code fences are left alone, an
+// unclosed block runs to the end. Mirrors _filter_doc_for_variant in backend docs.py.
+const ONLY_OPEN_RE = /^\s{0,3}<!--\s*only:\s*(desktop|web)\s*-->\s*$/i;
+const ONLY_CLOSE_RE = /^\s{0,3}<!--\s*\/only\s*-->\s*$/i;
+function filterDocForVariant(content: string, variant: 'desktop' | 'web'): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  let block: string | null = null;
+  for (const line of content.split(/(?<=\n)/)) {
+    const bare = line.replace(/\r?\n$/, '');
+    if (fence === null && block === null) {
+      const m = bare.match(ONLY_OPEN_RE);
+      if (m) { block = m[1].toLowerCase(); continue; }
+    } else if (fence === null && block !== null && ONLY_CLOSE_RE.test(bare)) {
+      block = null;
+      continue;
+    }
+    const fenceMatch = bare.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+    }
+    if (block === null || block === variant) out.push(line);
+  }
+  return out.join('');
+}
+
+// Help list order: README first (default page), the rest by title, case-insensitive.
+function compareDocsForHelp(a: DocFile, b: DocFile): number {
+  const aReadme = a.name.toLowerCase() === 'readme.md';
+  const bReadme = b.name.toLowerCase() === 'readme.md';
+  if (aReadme !== bReadme) return aReadme ? -1 : 1;
+  return (a.title ?? a.name).localeCompare(b.title ?? b.name, undefined, { sensitivity: 'base' });
+}
+
+// Docs that don't apply to the desktop app, from docs/help-docs.json ("hiddenOn": {"desktop": [...]}).
+// A missing or unreadable manifest hides nothing.
+async function loadDocsHiddenOnDesktop(docsPath: string): Promise<Set<string>> {
+  try {
+    const manifest = JSON.parse(await fs.readFile(path.join(docsPath, 'help-docs.json'), 'utf-8'));
+    const hidden = manifest?.hiddenOn?.desktop;
+    return new Set(Array.isArray(hidden) ? hidden.map((n: unknown) => String(n).toLowerCase()) : []);
+  } catch (error) {
+    console.warn('Could not read docs/help-docs.json; showing all docs:', error);
+    return new Set();
+  }
 }
 
 // Initialize electron store with encryption
@@ -44,7 +251,34 @@ const store = new Store({
   encryptionKey: process.env.ELECTRON_STORE_ENCRYPTION_KEY || 'verbweaver-secret-key'
 });
 
+// Watches the open project for outside changes and tells the renderer (issue #172)
+const projectWatcher = new ProjectWatcher((change) => {
+  mainWindow?.webContents.send('file:changed', change);
+});
+
+/** Make `projectPath` the current project for the main process and watch it. */
+function setCurrentProject(projectPath: string): void {
+  store.set('currentProjectPath', projectPath);
+  projectWatcher.start(projectPath);
+}
+
 let mainWindow: BrowserWindow | null = null;
+
+// Backend console log (#207): recent lines in memory for Settings > Console Log,
+// and a size-capped copy in <userData>/logs/backend.log. Created on first use,
+// once the userData path is settled.
+let backendLogInstance: BackendLog | null = null;
+function backendLogDir(): string {
+  return join(app.getPath('userData'), 'logs');
+}
+function getBackendLogStore(): BackendLog {
+  if (!backendLogInstance) {
+    backendLogInstance = new BackendLog(backendLogDir(), (entry) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('backend:log', entry);
+    });
+  }
+  return backendLogInstance;
+}
 let backendProcess: ChildProcess | null = null;
 let backendPort: number | null = null;
 // Track uvicorn child pid if printed ("Started server process [PID]") so we can kill it explicitly
@@ -64,36 +298,105 @@ async function resolveTemplatesDefaultsRoot(): Promise<string | null> {
   return null;
 }
 
-async function copyTree(src: string, dst: string) {
-  const entries = await fs.readdir(src, { withFileTypes: true });
-  for (const e of entries) {
-    const s = path.join(src, e.name);
-    const d = path.join(dst, e.name);
-    if (e.isDirectory()) {
-      await fs.mkdir(d, { recursive: true });
-      await copyTree(s, d);
-    } else {
-      await fs.mkdir(path.dirname(d), { recursive: true });
-      await fs.copyFile(s, d);
-    }
+// The global templates folder (Settings → Templates → Folder)
+function globalTemplatesBase(): string {
+  return (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates');
+}
+
+// Bring the global templates up to date with the shipped defaults (adds missing ones and updates
+// untouched ones; never replaces the user's edits), then say where to copy templates from.
+async function prepareGlobalTemplates(base = globalTemplatesBase()) {
+  const defaults = await resolveTemplatesDefaultsRoot();
+  if (defaults) {
+    try { await syncGlobalTemplates(base, defaults); } catch (e) { console.warn('Failed to sync global templates:', e); }
   }
+  return { base, defaults, sources: await templateSources(base, defaults) };
+}
+
+function renderProjectReadme(raw: string, name: string, description?: string): string {
+  return raw
+    .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, () => name)
+    .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, () => (description || '').trim());
+}
+
+// Write README.md into a project from the template. Keeps an existing README unless overwrite is set.
+async function writeProjectReadme(
+  projectPath: string,
+  name: string,
+  description: string | undefined,
+  globalBase: string,
+  overwrite: boolean,
+): Promise<boolean> {
+  const dst = join(projectPath, 'README.md');
+  if (!overwrite) {
+    try { await fs.stat(dst); return false } catch {}
+  }
+  const src = (await templateSources(globalBase, await resolveTemplatesDefaultsRoot())).readme;
+  if (!src) return false;
+  const raw = await fs.readFile(src, 'utf-8');
+  await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
+  return true;
 }
 
 const BACKEND_STARTUP_TIMEOUT = 60000; // 60 seconds
+const REPORT_ISSUE_URL = 'https://github.com/Verbweaver/verbweaver/issues';
 
-// Security: Set Content Security Policy
+const DEV_RENDERER_ORIGIN = 'http://localhost:3000';
+
+// True only for the app's own renderer: the Vite dev server in development, the bundled
+// renderer/index.html when packaged. Every page loaded in the main window gets the preload's
+// window.electronAPI, so nothing else may be loaded there or call IPC.
+function isAppUrl(url: string | undefined | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (isDevelopment) return parsed.origin === DEV_RENDERER_ORIGIN;
+    if (parsed.protocol !== 'file:') return false;
+    const rendererIndex = pathToFileURL(join(process.resourcesPath, 'renderer', 'index.html'));
+    // Compare decoded paths (Chromium and Node may percent-encode differently, e.g. spaces or
+    // non-ASCII user names); Windows paths are case-insensitive.
+    const norm = (p: string) => {
+      const decoded = decodeURIComponent(p);
+      return process.platform === 'win32' ? decoded.toLowerCase() : decoded;
+    };
+    return norm(parsed.pathname) === norm(rendererIndex.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent, channel: string): boolean {
+  const frame = event.senderFrame;
+  if (frame && frame.parent === null && isAppUrl(frame.url)) return true;
+  console.warn(`Rejected IPC "${channel}" from untrusted sender: ${frame?.url ?? '<destroyed frame>'}`);
+  return false;
+}
+
+// ipcMain wrappers that drop messages from anything other than the app's main frame.
+const ipc = {
+  handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => any) {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!assertTrustedSender(event, channel)) throw new Error('Untrusted IPC sender');
+      return listener(event, ...args);
+    });
+  },
+  on(channel: string, listener: (event: IpcMainEvent, ...args: any[]) => void) {
+    ipcMain.on(channel, (event, ...args) => {
+      if (assertTrustedSender(event, channel)) listener(event, ...args);
+    });
+  },
+};
+
 app.on('web-contents-created', (_, contents) => {
   contents.on('will-navigate', (event, navigationUrl) => {
-    const parsedUrl = new URL(navigationUrl);
-    
-    // Only allow navigation to local files and our backend
-    if (parsedUrl.protocol !== 'file:' && 
-        parsedUrl.protocol !== 'http:' && 
-        parsedUrl.protocol !== 'https:') {
-      event.preventDefault();
+    // Keep the window on the app. External http(s) links open in the system browser instead.
+    if (isAppUrl(navigationUrl)) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(navigationUrl)) {
+      shell.openExternal(navigationUrl);
     }
   });
-  
+
   contents.setWindowOpenHandler(({ url }) => {
     // Open external links in default browser
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -124,6 +427,20 @@ async function findAvailablePort(startPort: number = 8000): Promise<number> {
   return port;
 }
 
+type DataLocations = { databaseUrl: string; gitProjectsRoot: string };
+
+// Data Locations the running backend was started with (null until it starts)
+let activeDataLocations: DataLocations | null = null;
+
+// Database URL and Git projects root used when Settings -> Profile -> Data Locations are left empty
+function getDataLocationDefaults(): DataLocations {
+  const userDataDir = app.getPath('userData');
+  return {
+    databaseUrl: process.env.DATABASE_URL || `sqlite+aiosqlite:///${join(userDataDir, 'verbweaver.db')}`,
+    gitProjectsRoot: process.env.GIT_PROJECTS_ROOT || join(userDataDir, 'git-repos'),
+  };
+}
+
 async function startBackend(): Promise<{ port: number; pid: number }> {
   if (backendProcess) {
     console.log('Backend already running');
@@ -152,18 +469,14 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
   const useBundledBinary = !isDevelopment;
   
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error('Backend startup timeout'));
-    }, BACKEND_STARTUP_TIMEOUT);
-
     // Resolve configurable storage locations
     const userDataDir = app.getPath('userData');
     const preferences = (store.get('preferences', {}) as any) || {};
-    const defaultDbPath = join(userDataDir, 'verbweaver.db');
-    const defaultGitRoot = join(userDataDir, 'git-repos');
+    const dataDefaults = getDataLocationDefaults();
     const defaultGlobalTemplates = join(userDataDir, 'templates');
-    const dbUrl = (preferences.databaseUrl as string) || process.env.DATABASE_URL || `sqlite+aiosqlite:///${defaultDbPath}`;
-    const gitRoot = (preferences.gitProjectsRoot as string) || process.env.GIT_PROJECTS_ROOT || defaultGitRoot;
+    const dbUrl = (preferences.databaseUrl as string) || dataDefaults.databaseUrl;
+    const gitRoot = (preferences.gitProjectsRoot as string) || dataDefaults.gitProjectsRoot;
+    activeDataLocations = { databaseUrl: dbUrl, gitProjectsRoot: gitRoot };
     const globalTemplatesDir = (store.get('globalTemplatesDir') as string) || process.env.GLOBAL_TEMPLATES_DIR || defaultGlobalTemplates;
 
     // Sanitize environment for backend: Electron/Node often set DEBUG=electron*, which breaks Pydantic bool parsing
@@ -204,15 +517,22 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
       // Development: try to use a local Python + uvicorn
       // Try to use virtual environment first, then fall back to system Python
       let pythonExecutable: string | null = null;
-      const venvPythonPath = join(backendPath, '../.venv/Scripts/python.exe');
-      if (existsSync(venvPythonPath)) {
+      // Venv may live at the repo root (desktop/build-and-run.ps1 / .sh) or in backend/ (README),
+      // with a Windows (Scripts/python.exe) or POSIX (bin/python) layout.
+      const venvPythonCandidates = [
+        join(backendPath, '..', '.venv', 'Scripts', 'python.exe'),
+        join(backendPath, '..', '.venv', 'bin', 'python'),
+        join(backendPath, '.venv', 'Scripts', 'python.exe'),
+        join(backendPath, '.venv', 'bin', 'python'),
+      ];
+      const venvPythonPath = venvPythonCandidates.find((p) => existsSync(p));
+      if (venvPythonPath) {
         pythonExecutable = venvPythonPath;
         console.log('Using virtual environment Python:', pythonExecutable);
       } else {
         const pythonCommands = process.platform === 'win32' ? ['py', 'python', 'python3'] : ['python3', 'python'];
         for (const cmd of pythonCommands) {
           try {
-            const { execSync } = require('child_process');
             execSync(`${cmd} --version`, { stdio: 'ignore' });
             pythonExecutable = cmd;
             console.log(`Found Python executable: ${cmd}`);
@@ -252,10 +572,33 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
     }
 
     const currentProcess = backendProcess;
-    
+    getBackendLogStore().note(`--- Backend starting (Verbweaver ${app.getVersion()}, port ${port}) ---`);
+
+    // Settle start-up once: ready, spawn error, early exit, or timeout
+    let settled = false;
+    const recentStderr: string[] = [];
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      backendPort = port;
+      resolve({ port, pid: currentProcess.pid! });
+    };
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(error);
+    };
+    const timeout = setTimeout(() => {
+      fail(new Error(`Backend did not start within ${BACKEND_STARTUP_TIMEOUT / 1000} seconds`));
+      // Don't leave a half-started backend running
+      stopBackend().catch(() => {});
+    }, BACKEND_STARTUP_TIMEOUT);
+
     currentProcess.stdout?.on('data', (data) => {
       console.log(`Backend: ${data}`);
-      mainWindow?.webContents.send('backend:log', data.toString());
+      getBackendLogStore().append('stdout', data);
       try {
         const m = /Started server process \[(\d+)\]/.exec(String(data));
         if (m && m[1]) backendServerPid = parseInt(m[1], 10);
@@ -263,19 +606,16 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
       
       if (data.toString().includes('Uvicorn running on')) {
         // Add a small delay to ensure the server is fully started
-        setTimeout(() => {
-          clearTimeout(timeout);
-          backendPort = port;
-          // On Windows, place backend into a Job so all children terminate with it
-          
-          resolve({ port, pid: currentProcess.pid! });
-        }, 1000);
+        setTimeout(succeed, 1000);
       }
     });
 
     currentProcess.stderr?.on('data', (data) => {
       console.error(`Backend Error: ${data}`);
-      mainWindow?.webContents.send('backend:log', `ERROR: ${data}`);
+      getBackendLogStore().append('stderr', data);
+      // Keep the last few stderr lines to explain an early exit
+      recentStderr.push(...String(data).split(/\r?\n/).filter((line) => line.trim()));
+      if (recentStderr.length > 20) recentStderr.splice(0, recentStderr.length - 20);
       try {
         const m = /Started server process \[(\d+)\]/.exec(String(data));
         if (m && m[1]) backendServerPid = parseInt(m[1], 10);
@@ -284,25 +624,28 @@ async function startBackend(): Promise<{ port: number; pid: number }> {
       // Also check stderr for the startup message
       if (data.toString().includes('Uvicorn running on')) {
         // Add a small delay to ensure the server is fully started
-        setTimeout(() => {
-          clearTimeout(timeout);
-          backendPort = port;
-          
-          resolve({ port, pid: currentProcess.pid! });
-        }, 1000);
+        setTimeout(succeed, 1000);
       }
     });
 
     currentProcess.on('error', (error) => {
-      clearTimeout(timeout);
-      reject(error);
+      fail(error);
     });
 
     currentProcess.on('exit', (code) => {
       console.log(`Backend process exited with code ${code}`);
+      getBackendLogStore().flush();
+      getBackendLogStore().note(`--- Backend exited (code ${code}) ---`);
       backendProcess = null;
       backendPort = null;
       backendServerPid = null;
+    });
+
+    // 'close' fires after stdio is flushed, so the stderr tail is complete
+    currentProcess.on('close', (code, signal) => {
+      const how = code !== null ? `code ${code}` : `signal ${signal}`;
+      const tail = recentStderr.length ? `\n${recentStderr.join('\n')}` : '';
+      fail(new Error(`Backend exited with ${how} before it was ready.${tail}`));
     });
   });
 }
@@ -363,7 +706,10 @@ function createWindow() {
       webSecurity: true,
       allowRunningInsecureContent: false
     },
-    icon: join(__dirname, '../../resources/icon.png'),
+    // Packaged builds ship icon.png via extraResources; app.asar only contains dist/
+    icon: isDevelopment
+      ? join(__dirname, '../../resources/icon.png')
+      : join(process.resourcesPath, 'icon.png'),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     frame: process.platform !== 'darwin',
     show: true // Show window immediately; still show again on ready-to-show
@@ -400,7 +746,7 @@ function createWindow() {
     if (existsSync(mostRecentProject)) {
       console.log('Auto-opening most recent project:', mostRecentProject);
       // Set the project path in the store
-      store.set('currentProjectPath', mostRecentProject);
+      setCurrentProject(mostRecentProject);
       // Notify the renderer after a short delay to ensure it's loaded
       setTimeout(() => {
         mainWindow?.webContents.send('project:opened', mostRecentProject);
@@ -422,6 +768,19 @@ function createWindow() {
   });
 }
 
+// Send a menu event to the renderer. On macOS the menu stays usable after the
+// window is closed, so open a new window first and wait until it has loaded.
+function sendToWindow(channel: string) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel);
+    return;
+  }
+  createWindow();
+  mainWindow?.webContents.once('did-finish-load', () => {
+    mainWindow?.webContents.send(channel);
+  });
+}
+
 // Create app menu
 function createMenu() {
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -433,11 +792,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+N',
           click: () => {
             console.log('New Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-new-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-new-project');
           }
         },
         {
@@ -445,11 +800,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+O',
           click: () => {
             console.log('Open Project menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-open-project');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-open-project');
           }
         },
         { type: 'separator' },
@@ -458,11 +809,7 @@ function createMenu() {
           accelerator: 'CmdOrCtrl+,',
           click: () => {
             console.log('Settings menu clicked - sending to renderer');
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('menu-settings');
-            } else {
-              console.error('Main window is not available');
-            }
+            sendToWindow('menu-settings');
           }
         },
         { type: 'separator' },
@@ -483,7 +830,9 @@ function createMenu() {
         { type: 'separator' },
         { role: 'cut' },
         { role: 'copy' },
-        { role: 'paste' }
+        { role: 'paste' },
+        // Without this item macOS gives text fields no Cmd+A (#182)
+        { role: 'selectAll' }
       ]
     },
     {
@@ -506,59 +855,7 @@ function createMenu() {
         {
           label: 'Check for Updates…',
           click: async () => {
-            try {
-              const checking = dialog.showMessageBoxSync(mainWindow!, {
-                type: 'info',
-                message: 'Checking for updates…',
-                buttons: ['OK'],
-              });
-              // Avoid unused var
-              void checking;
-
-              autoUpdater.autoDownload = true;
-              const result = await autoUpdater.checkForUpdates();
-              const update = result?.updateInfo;
-              const current = app.getVersion();
-
-              if (update && update.version && update.version !== current) {
-                let notes = '';
-                const rn: any = (update as any).releaseNotes;
-                if (Array.isArray(rn)) {
-                  notes = rn.map((n: any) => (typeof n === 'string' ? n : n?.note || '')).join('\n\n');
-                } else if (typeof rn === 'string') {
-                  notes = rn;
-                }
-                dialog.showMessageBox(mainWindow!, {
-                  type: 'info',
-                  title: `Update available: ${update.version}`,
-                  message: `A new version is available. It will download in the background and prompt to restart when ready.`,
-                  detail: notes || 'See release notes on the Releases page.',
-                  buttons: ['OK']
-                });
-                // When downloaded, prompt to restart
-                autoUpdater.once('update-downloaded', () => {
-                  dialog.showMessageBox(mainWindow!, {
-                    type: 'info',
-                    buttons: ['Restart Now', 'Later'],
-                    title: 'Update Ready',
-                    message: 'An update has been downloaded. Restart to apply it now?'
-                  }).then((res) => {
-                    if (res.response === 0) {
-                      autoUpdater.quitAndInstall();
-                    }
-                  });
-                });
-              } else {
-                dialog.showMessageBox(mainWindow!, {
-                  type: 'info',
-                  title: 'Up to date',
-                  message: `You are running the latest version (${current}).`,
-                  buttons: ['OK']
-                });
-              }
-            } catch (e) {
-              dialog.showErrorBox('Update check failed', String(e));
-            }
+            await showUpdateOutcome(await checkForUpdatesShared());
           }
         },
         {
@@ -570,20 +867,26 @@ function createMenu() {
         {
           label: 'Report Issue',
           click: () => {
-            shell.openExternal('https://github.com/Verbweaver/verbweaver/issues');
+            shell.openExternal(REPORT_ISSUE_URL);
           }
         },
         { type: 'separator' },
         {
           label: 'About',
           click: () => {
-            dialog.showMessageBox(mainWindow!, {
+            const aboutOptions: Electron.MessageBoxOptions = {
               type: 'info',
               title: 'About Verbweaver',
               message: 'Verbweaver Desktop',
               detail: `Version: ${app.getVersion()}\nElectron: ${process.versions.electron}\nNode: ${process.versions.node}`,
               buttons: ['OK']
-            });
+            };
+            // On macOS the window may be closed while the menu is still usable
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              dialog.showMessageBox(mainWindow, aboutOptions);
+            } else {
+              dialog.showMessageBox(aboutOptions);
+            }
           }
         }
       ]
@@ -611,45 +914,184 @@ function createMenu() {
   Menu.setApplicationMenu(menu);
 }
 
+// ---- Updates ----
+// The Help menu and the Support page (IPC 'update:check') share this check. When an update is
+// available it downloads in the background, and setupAutoUpdater() prompts for a restart.
+
+function releaseNotesText(notes: unknown): string {
+  const raw = Array.isArray(notes)
+    ? notes.map((n: any) => (typeof n === 'string' ? n : n?.note || '')).join('\n\n')
+    : typeof notes === 'string' ? notes : '';
+  // The GitHub provider returns HTML, but message boxes show plain text.
+  return raw
+    .replace(/<br\s*\/?>|<\/(p|li|h\d)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function checkForUpdatesShared(): Promise<UpdateCheckOutcome> {
+  const current = app.getVersion();
+  try {
+    autoUpdater.autoDownload = true;
+    const result = await autoUpdater.checkForUpdates();
+    // null: electron-updater skips the check in builds that aren't installed (dev / unpacked).
+    if (!result) return { status: 'unsupported', version: current };
+    if (result.isUpdateAvailable) {
+      return {
+        status: 'available',
+        version: result.updateInfo.version,
+        notes: releaseNotesText(result.updateInfo.releaseNotes),
+      };
+    }
+    return { status: 'current', version: current };
+  } catch (e) {
+    const detail = String(e);
+    console.error('Update check failed:', e);
+    // 404 / "Cannot find latest*.yml": the release is missing its update metadata (#17).
+    const missingMetadata = /Cannot find latest|HttpError: 404/i.test(detail);
+    const message = missingMetadata
+      ? "Update information for the latest release wasn't found. " +
+        'You can download the newest version from the Releases page.'
+      : "Couldn't check for updates. Check your internet connection, " +
+        'or download the newest version from the Releases page.';
+    return { status: 'error', message, detail };
+  }
+}
+
+function showAppMessageBox(options: Electron.MessageBoxOptions) {
+  return mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
+}
+
+// Explain a failed backend start. Packaged builds run a bundled helper, not Python (#119).
+async function showBackendStartupError(error: unknown): Promise<void> {
+  let details = error instanceof Error ? error.message : String(error);
+  if (details.length > 1500) details = `…${details.slice(-1500)}`;
+
+  if (isDevelopment) {
+    dialog.showErrorBox('Backend Error',
+      'Failed to start the backend server (development mode).\n\n' +
+      'Check that the backend virtual environment exists (.venv) or that Python is on your PATH, ' +
+      'or start the backend yourself and launch with SKIP_BACKEND=true.\n\n' +
+      `Details: ${details}`
+    );
+    return;
+  }
+
+  const { response } = await showAppMessageBox({
+    type: 'error',
+    title: 'Verbweaver',
+    message: "Verbweaver couldn't start its background helper.",
+    detail:
+      'Security software sometimes blocks it. Allow Verbweaver in your antivirus, then restart the app.\n\n' +
+      "If that doesn't help, reinstall Verbweaver. If it still fails, choose Report Issue and " +
+      'include the details below.\n\n' +
+      `Details: ${details}`,
+    buttons: ['Report Issue', 'Close'],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response === 0) {
+    await shell.openExternal(REPORT_ISSUE_URL);
+  }
+}
+
+async function showUpdateOutcome(outcome: UpdateCheckOutcome): Promise<void> {
+  switch (outcome.status) {
+    case 'available':
+      await showAppMessageBox({
+        type: 'info',
+        title: `Update available: ${outcome.version}`,
+        message: `Verbweaver ${outcome.version} is available. It will download in the background, and you'll be asked to restart when it's ready.`,
+        detail: outcome.notes || 'See the release notes on the Releases page.',
+        buttons: ['OK'],
+      });
+      return;
+    case 'current':
+      await showAppMessageBox({
+        type: 'info',
+        title: 'Up to date',
+        message: `You are running the latest version (${outcome.version}).`,
+        buttons: ['OK'],
+      });
+      return;
+    case 'unsupported':
+    case 'error': {
+      const isError = outcome.status === 'error';
+      const { response } = await showAppMessageBox({
+        type: isError ? 'error' : 'info',
+        title: isError ? 'Update check failed' : 'Updates unavailable',
+        message: isError
+          ? outcome.message
+          : 'Automatic updates only work in installed builds of Verbweaver.',
+        detail: isError ? outcome.detail : undefined,
+        buttons: ['Open Releases Page', 'OK'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0) shell.openExternal(RELEASES_URL);
+      return;
+    }
+  }
+}
+
+function setupAutoUpdater() {
+  // Registered once, so both check entry points get the restart prompt.
+  autoUpdater.on('update-downloaded', async (info) => {
+    const { response } = await showAppMessageBox({
+      type: 'info',
+      title: 'Update Ready',
+      message: `Verbweaver ${info.version} has been downloaded. Restart to apply it now?`,
+      detail: 'If you choose Later, the update is installed when you quit Verbweaver.',
+      buttons: ['Restart Now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) autoUpdater.quitAndInstall();
+  });
+  autoUpdater.on('error', (e) => console.error('Auto-updater error:', e));
+
+  // Check once at startup in installed builds (#137). A new version downloads in the
+  // background and the prompt above appears when it's ready. Failures (e.g. offline)
+  // are only logged; Help → Check for Updates… reports them.
+  if (app.isPackaged) {
+    setTimeout(() => {
+      checkForUpdatesShared()
+        .then((r) => { if (r.status === 'error') console.warn('Startup update check failed:', r.detail); })
+        .catch((e) => console.warn('Startup update check failed:', e));
+    }, 10_000);
+  }
+}
+
 // IPC Handlers with error handling
 function setupIpcHandlers() {
-  // Manual update check from renderer
-  ipcMain.handle('update:check', async () => {
-    try {
-      autoUpdater.autoDownload = true;
-      const result = await autoUpdater.checkForUpdates();
-      const update = result?.updateInfo;
-      const current = app.getVersion();
-      if (update && update.version && update.version !== current) {
-        // Will prompt when downloaded, as in menu handler
-        return { updateAvailable: true, version: update.version };
-      }
-      return { updateAvailable: false, version: current };
-    } catch (e: any) {
-      return { error: String(e) };
-    }
-  });
-  // File operations
-  ipcMain.handle('dialog:openFile', async () => {
-    const result = await dialog.showOpenDialog(mainWindow!, {
-      properties: ['openFile'],
-      filters: [
-        { name: 'Markdown', extensions: ['md', 'markdown'] },
-        { name: 'All Files', extensions: ['*'] }
-      ]
-    });
-    return result;
-  });
+  // Manual update check from renderer (Support page)
+  ipc.handle('update:check', () => checkForUpdatesShared());
+  // Electron 43+ opens dialogs in Downloads when no defaultPath is given, instead of the
+  // OS-remembered folder. Remember the last folder ourselves (fallback: Documents).
+  const dialogDefaultPath = (fileName?: string): string => {
+    const last = store.get('lastDialogDir') as string | undefined;
+    const dir = last && existsSync(last) ? last : app.getPath('documents');
+    return fileName ? join(dir, path.basename(fileName)) : dir;
+  };
+  const rememberDialogDir = (selected?: string) => {
+    if (selected) store.set('lastDialogDir', path.dirname(selected));
+  };
 
-  ipcMain.handle('dialog:openDirectory', async () => {
+  // File operations
+  ipc.handle('dialog:openDirectory', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory', 'createDirectory'],
-      title: 'Select Project Location'
+      title: 'Select Project Location',
+      defaultPath: dialogDefaultPath()
     });
+    if (!result.canceled) rememberDialogDir(result.filePaths[0]);
     return result;
   });
 
-  ipcMain.handle('fs:readDirectory', async (_event, dirPath: string) => {
+  ipc.handle('fs:readDirectory', async (_event, dirPath: string) => {
     try {
       const projectPath = store.get('currentProjectPath');
       console.log(`[main] fs:readDirectory called with dirPath: "${dirPath}", projectPath: "${projectPath}"`);
@@ -683,8 +1125,29 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('dialog:saveFile', async (_, content: string) => {
+  // Size and modification time of project files, for the Compiler's "By Date Modified"
+  // and "By File Size" sorts (#105). Paths are project-relative; a path outside the
+  // project or a missing file gives null.
+  ipc.handle('fs:statFiles', async (_event, paths: string[]) => {
+    const projectPath = store.get('currentProjectPath') as string | undefined;
+    if (!projectPath || !Array.isArray(paths)) return [];
+    const root = path.resolve(projectPath);
+    return Promise.all(paths.map(async (p) => {
+      try {
+        const full = path.resolve(root, String(p));
+        if (full !== root && !full.startsWith(root + path.sep)) return null;
+        const st = await fs.stat(full);
+        if (!st.isFile()) return null;
+        return { path: p, size: st.size, mtimeMs: st.mtimeMs };
+      } catch {
+        return null;
+      }
+    }));
+  });
+
+  ipc.handle('dialog:saveFile', async (_, content: string) => {
     const result = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: dialogDefaultPath(),
       filters: [
         { name: 'Markdown', extensions: ['md'] },
         { name: 'All Files', extensions: ['*'] }
@@ -693,14 +1156,15 @@ function setupIpcHandlers() {
     
     if (!result.canceled && result.filePath) {
       await writeFile(result.filePath, content, 'utf-8');
+      rememberDialogDir(result.filePath);
     }
     
     return result;
   });
 
-  ipcMain.handle('dialog:saveJson', async (_event, defaultName: string, jsonText: string) => {
+  ipc.handle('dialog:saveJson', async (_event, defaultName: string, jsonText: string) => {
     const result = await dialog.showSaveDialog(mainWindow!, {
-      defaultPath: defaultName || 'config.json',
+      defaultPath: dialogDefaultPath(defaultName || 'config.json'),
       filters: [
         { name: 'JSON', extensions: ['json'] },
         { name: 'All Files', extensions: ['*'] }
@@ -708,11 +1172,12 @@ function setupIpcHandlers() {
     });
     if (!result.canceled && result.filePath) {
       await writeFile(result.filePath, jsonText, 'utf-8');
+      rememberDialogDir(result.filePath);
     }
     return result;
   });
 
-  ipcMain.handle('dialog:saveBinary', async (_event, data: Uint8Array, defaultName?: string) => {
+  ipc.handle('dialog:saveBinary', async (_event, data: Uint8Array, defaultName?: string) => {
     const name = defaultName || 'export.bin'
     const lower = name.toLowerCase()
     const filters = lower.endsWith('.json')
@@ -728,16 +1193,17 @@ function setupIpcHandlers() {
       : [ { name: 'All Files', extensions: ['*'] } ]
 
     const result = await dialog.showSaveDialog(mainWindow!, {
-      defaultPath: name,
+      defaultPath: dialogDefaultPath(name),
       filters,
     });
     if (!result.canceled && result.filePath) {
       await fs.writeFile(result.filePath, Buffer.from(data));
+      rememberDialogDir(result.filePath);
     }
     return result;
   });
 
-  ipcMain.handle('fs:readFile', async (_, filePath: string) => {
+  ipc.handle('fs:readFile', async (_, filePath: string) => {
     try {
       const projectPath = store.get('currentProjectPath');
       const fullPath = path.isAbsolute(filePath)
@@ -750,39 +1216,35 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:readFileBinary', async (_, filePath: string) => {
-    try {
-      const projectPath = store.get('currentProjectPath');
-      const fullPath = path.isAbsolute(filePath)
-        ? filePath
-        : (projectPath ? path.join(projectPath as string, filePath) : filePath);
-      const content = await readFile(fullPath);
-      return content;
-    } catch (error) {
-      throw new Error(`Failed to read file: ${error}`);
-    }
-  });
-
-  ipcMain.handle('fs:writeFile', async (_, filePath: string, content: string) => {
+  ipc.handle('fs:writeFile', async (_, filePath: string, content: string) => {
     try {
       // Allow absolute paths; if relative and a project exists, resolve relative to it
       const projectPath = store.get('currentProjectPath') as string | undefined
       const fullPath = path.isAbsolute(filePath) ? filePath : (projectPath ? path.join(projectPath, filePath) : filePath)
       // Ensure parent directory exists
-      const { dirname } = require('path');
-      const dir = dirname(fullPath);
+      const dir = path.dirname(fullPath);
       
       if (!existsSync(dir)) {
         await mkdir(dir, { recursive: true });
       }
-      
-      await writeFile(fullPath, content, 'utf-8');
+      // Write UTF-8 text content to a temp file, then rename it into place, so a concurrent
+      // read never sees a truncated or half-written file (#112)
+      const tmpPath = `${fullPath}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(tmpPath, content, 'utf8');
+      try {
+        await fs.rename(tmpPath, fullPath);
+      } catch (renameError) {
+        // Rename can fail on Windows when another process holds the file; fall back to writing in place
+        await fs.unlink(tmpPath).catch(() => {});
+        await writeFile(fullPath, content, 'utf8');
+      }
     } catch (error) {
+      console.error('[fs:writeFile] Failed', { filePath, error });
       throw new Error(`Failed to write file: ${error}`);
     }
   });
 
-  ipcMain.handle('fs:deleteFile', async (_event, filePath: string) => {
+  ipc.handle('fs:deleteFile', async (_event, filePath: string) => {
     try {
       const projectPath = store.get('currentProjectPath');
       if (!projectPath) throw new Error('No project path set');
@@ -795,7 +1257,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:createDirectory', async (_event, dirPath: string) => {
+  ipc.handle('fs:createDirectory', async (_event, dirPath: string) => {
     try {
       const projectPath = store.get('currentProjectPath') as string | undefined;
       const fullPath = path.isAbsolute(dirPath) ? dirPath : (projectPath ? path.join(projectPath, dirPath) : dirPath);
@@ -807,7 +1269,17 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:writeFileBinary', async (_event, filePath: string, uint8Array: Uint8Array) => {
+  // Bytes of a project file, e.g. for image thumbnails in the Editor (#178)
+  ipc.handle('fs:readFileBinary', async (_event, filePath: string) => {
+    const projectPath = store.get('currentProjectPath');
+    const fullPath = path.isAbsolute(filePath)
+      ? filePath
+      : (projectPath ? path.join(projectPath as string, filePath) : filePath);
+    const data = await fs.readFile(fullPath);
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  });
+
+  ipc.handle('fs:writeFileBinary', async (_event, filePath: string, uint8Array: Uint8Array) => {
     try {
       const projectPath = store.get('currentProjectPath');
       if (!projectPath) throw new Error('No project path set');
@@ -828,7 +1300,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:moveFile', async (_event, oldPath: string, newPath: string) => {
+  ipc.handle('fs:moveFile', async (_event, oldPath: string, newPath: string) => {
     try {
       const projectPath = store.get('currentProjectPath');
       if (!projectPath) throw new Error('No project path set');
@@ -852,23 +1324,62 @@ function setupIpcHandlers() {
         await mkdir(destDir, { recursive: true });
       }
       
+      const isDir = (await fs.stat(fullOldPath)).isDirectory();
+      const isMarkdown = !isDir && fullOldPath.toLowerCase().endsWith('.md');
+
       // Move the file/folder
       await fs.rename(fullOldPath, fullNewPath);
-      
-      // If it's a markdown file and has a metadata file, move that too
-      if (fullOldPath.endsWith('.md')) {
+
+      // Non-Markdown files may have a <file>.metadata.md sidecar holding their node metadata; move it along.
+      // (Directories carry their contents with them.)
+      let sidecarPath: string | null = null;
+      if (!isDir && !isMarkdown) {
         const oldMetadataPath = `${fullOldPath}.metadata.md`;
         const newMetadataPath = `${fullNewPath}.metadata.md`;
         if (existsSync(oldMetadataPath)) {
           try {
+            if (existsSync(newMetadataPath)) throw new Error(`Destination sidecar already exists: ${newMetadataPath}`);
             await fs.rename(oldMetadataPath, newMetadataPath);
+            sidecarPath = newMetadataPath;
           } catch (e) {
             console.warn('Failed to move metadata file:', e);
           }
         }
       }
-      
-      return { success: true };
+
+      // Keep an auto-derived front-matter title in step with the file name (#39).
+      let titleUpdated = false;
+      if (!isDir) {
+        try {
+          const oldBase = path.basename(fullOldPath);
+          const newBase = path.basename(fullNewPath);
+          if (isMarkdown) {
+            const oldStem = oldBase.replace(/\.md$/i, '');
+            const newStem = newBase.replace(/\.md$/i, '');
+            if (oldStem !== newStem) titleUpdated = await retitleAfterRename(fullNewPath, oldStem, newStem);
+          } else if (sidecarPath && oldBase !== newBase) {
+            titleUpdated = await retitleAfterRename(sidecarPath, oldBase, newBase);
+          }
+        } catch (e) {
+          console.warn('Failed to update title after rename:', e);
+        }
+      }
+
+      // Rewrite path-based links in other nodes that point at the old location.
+      let linksUpdated = 0;
+      const nodesDir = path.join(projectPath as string, 'nodes');
+      const oldRel = path.relative(nodesDir, fullOldPath).replace(/\\/g, '/');
+      const newRel = path.relative(nodesDir, fullNewPath).replace(/\\/g, '/');
+      const insideNodes = (rel: string) => rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+      if (insideNodes(oldRel) && insideNodes(newRel)) {
+        try {
+          linksUpdated = await rewriteInboundLinks(nodesDir, oldRel, newRel, isDir);
+        } catch (e) {
+          console.warn('Failed to rewrite inbound links after move:', e);
+        }
+      }
+
+      return { success: true, titleUpdated, linksUpdated };
     } catch (error) {
       console.error('Failed to move file:', error);
       throw error;
@@ -876,7 +1387,7 @@ function setupIpcHandlers() {
   });
 
   // Utility: path exists check (absolute or project-relative)
-  ipcMain.handle('fs:pathExists', async (_event, somePath: string) => {
+  ipc.handle('fs:pathExists', async (_event, somePath: string) => {
     try {
       const projectPath = store.get('currentProjectPath') as string | undefined
       const fullPath = path.isAbsolute(somePath) ? somePath : (projectPath ? path.join(projectPath, somePath) : somePath)
@@ -886,7 +1397,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('fs:readProjectFiles', async (_event, projectPath: string) => {
+  ipc.handle('fs:readProjectFiles', async (_event, projectPath: string) => {
     try {
       const files: Array<{ path: string; isDirectory: boolean }> = [];
       
@@ -919,7 +1430,7 @@ function setupIpcHandlers() {
   });
 
   // Project operations
-  ipcMain.handle('project:create', async (_, projectName: string, projectPath: string, projectDescription?: string) => {
+  ipc.handle('project:create', async (_, projectName: string, projectPath: string, projectDescription?: string) => {
     try {
       // Create project directory if it doesn't exist
       if (!existsSync(projectPath)) {
@@ -956,81 +1467,15 @@ function setupIpcHandlers() {
       
       // README.md: do not generate; copy from templates if present
 
-      // Seed templates from the global templates directory if configured
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string) 
-        || join(app.getPath('userData'), 'templates');
+      // Copy the global templates (Settings → Templates) into the project, after bringing them up
+      // to date with the shipped defaults; fall back to the shipped defaults if there are none
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (await exists(userTemplatesRoot)) return userTemplatesRoot;
-        if (defaults) return defaults;
-        return null;
-      };
-
-      // If user's global templates are missing, copy from defaults (repo assets in dev; packaged in prod)
+      // README from the global template, else the shipped default
       try {
-        const userTemplatesRoot = userGlobalTemplatesBase;
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Seed if base doesn't exist or lacks compiler/nodes
-        const needsSeed = !(await exists(userTemplatesRoot))
-          || !(await exists(path.join(userTemplatesRoot, 'compiler')))
-          || !(await exists(path.join(userTemplatesRoot, 'nodes')))
-          || !(await exists(path.join(userTemplatesRoot, 'project')))
-        if (needsSeed && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
+        await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, true);
       } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      // Choose source root and copy
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? userGlobalTemplatesBase;
-
-      // Copy README from templates if found (support projects/ or project/ and nested under templates/)
-      try {
-        const candidates = [
-          join(srcTemplates, 'projects', 'README.md'),
-          join(srcTemplates, 'project', 'README.md'),
-          join(srcTemplates, 'templates', 'projects', 'README.md'),
-          join(srcTemplates, 'templates', 'project', 'README.md'),
-        ];
-        for (const c of candidates) {
-          try {
-            await fs.access(c);
-            // Copy then substitute placeholders for project name/description
-            const dst = join(projectPath, 'README.md');
-            const raw = await fs.readFile(c, 'utf-8');
-            const replaced = raw
-              .replace(/\{\{\s*PROJECT_NAME\s*\}\}/g, projectName)
-              .replace(/\{\{\s*PROJECT_DESCRIPTION\s*\}\}/g, (projectDescription || '').trim());
-            await ensureDir(path.dirname(dst));
-            await fs.writeFile(dst, replaced, 'utf-8');
-            break;
-          } catch {}
-        }
-        // If not found, skip creating README; user can add later or via reseed
-      } catch (e) {
-        console.warn('Failed to copy README from templates:', e);
-      }
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
-
-      async function ensureDir(p: string) {
-        await fs.mkdir(p, { recursive: true });
-      }
-
-      async function copyFileOverwrite(src: string, dst: string) {
-        await ensureDir(path.dirname(dst));
-        await fs.copyFile(src, dst);
+        console.warn('Failed to write README from templates:', e);
       }
 
       async function copyTemplatesRecursive(srcRoot: string, dstRoot: string) {
@@ -1040,45 +1485,24 @@ function setupIpcHandlers() {
           if (entry.isDirectory()) {
             await copyTemplatesRecursive(srcPath, path.join(dstRoot, entry.name));
           } else {
-            await copyFileOverwrite(srcPath, path.join(dstRoot, entry.name));
+            await fs.mkdir(dstRoot, { recursive: true });
+            await fs.copyFile(srcPath, path.join(dstRoot, entry.name));
           }
         }
       }
 
-      // Copy only node templates into project/templates/nodes and compiler templates as-is
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyTemplatesRecursive(srcNodes, join(templatesDir, 'nodes'));
-      } else if (await pathExists(srcTemplates)) {
-        // Legacy: if user kept templates/*.md directly, migrate them into templates/nodes/
-        const entries = await fs.readdir(srcTemplates, { withFileTypes: true });
-        for (const entry of entries) {
-          const srcPath = path.join(srcTemplates, entry.name);
-          if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-            await copyFileOverwrite(srcPath, join(templatesDir, 'nodes', entry.name));
-          }
-        }
-      }
-
-      // Copy compiler templates subtree if present (handle both rooted-at-base and nested under base/templates)
-      let srcCompiler = join(srcTemplates, 'compiler');
-      if (!(await pathExists(srcCompiler))) {
-        srcCompiler = join(srcTemplates, 'templates', 'compiler');
-      }
-      if (await pathExists(srcCompiler)) {
-        await copyTemplatesRecursive(srcCompiler, join(templatesDir, 'compiler'));
-      }
+      if (sources.nodes) await copyTemplatesRecursive(sources.nodes, join(templatesDir, 'nodes'));
+      if (sources.compiler) await copyTemplatesRecursive(sources.compiler, join(templatesDir, 'compiler'));
 
       // Do not auto-generate Empty.md; only copy templates that exist in defaults
       
       // Initialize Git repository
-      const { spawn } = require('child_process');
       
       // Try to initialize with main as default branch (Git >= 2.28). Fallback to legacy init.
       await new Promise((resolve) => {
         const gitInitMain = spawn('git', ['init', '-b', 'main'], { 
           cwd: projectPath,
-          shell: true 
+          shell: false 
         });
         
         gitInitMain.on('close', (code: number) => {
@@ -1089,12 +1513,12 @@ function setupIpcHandlers() {
           console.warn('git init -b main failed; falling back to legacy init');
           const gitInit = spawn('git', ['init'], { 
             cwd: projectPath,
-            shell: true 
+            shell: false 
           });
           gitInit.on('close', () => {
             const gitCheckout = spawn('git', ['checkout', '-b', 'main'], { 
               cwd: projectPath,
-              shell: true 
+              shell: false 
             });
             gitCheckout.on('close', () => resolve(code));
             gitCheckout.on('error', () => resolve(code));
@@ -1111,7 +1535,7 @@ function setupIpcHandlers() {
       try {
         const gitAdd = spawn('git', ['add', '.'], { 
           cwd: projectPath,
-          shell: true 
+          shell: false 
         });
         
         await new Promise((resolve) => {
@@ -1120,9 +1544,9 @@ function setupIpcHandlers() {
         });
         
         const commitMessage = 'Initial commit'; // Add default commit message
-        const gitCommit = spawn('git', ['commit', '-m', `"${commitMessage}"`, '--'], { 
+        const gitCommit = spawn('git', ['commit', '-m', commitMessage, '--'], { 
           cwd: projectPath,
-          shell: true 
+          shell: false 
         });
         
         await new Promise((resolve) => {
@@ -1134,7 +1558,7 @@ function setupIpcHandlers() {
       }
       
       // Set current project path in electron-store for the main process
-      store.set('currentProjectPath', projectPath);
+      setCurrentProject(projectPath);
       // Cache userData path for renderer convenience
       try { store.set('userDataPath', app.getPath('userData')); } catch {}
       
@@ -1151,54 +1575,19 @@ function setupIpcHandlers() {
   });
 
   // Re-seed templates for an existing desktop project from the global templates directory
-  ipcMain.handle('project:reseedTemplates', async (_evt, projectPath: string) => {
+  ipc.handle('project:reseedTemplates', async (_evt, projectPath: string) => {
     try {
       // Validate the target path to prevent misuse: must match current project path
       const current = store.get('currentProjectPath') as string | undefined
-      if (!current || !projectPath || (require('path').resolve(projectPath) !== require('path').resolve(current))) {
+      if (!current || !projectPath || (path.resolve(projectPath) !== path.resolve(current))) {
         throw new Error('Invalid project path')
       }
       const templatesDir = join(projectPath, 'templates');
       await fs.mkdir(templatesDir, { recursive: true });
 
-      const userGlobalTemplatesBase = (store.get('globalTemplatesDir') as string)
-        || join(app.getPath('userData'), 'templates');
+      // Same source as a new project: the global templates, brought up to date with the defaults
+      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
 
-      // Helper to resolve a source root for templates (dev prefers repo assets)
-      const resolveTemplatesSource = async (): Promise<string | null> => {
-        const defaults = await resolveTemplatesDefaultsRoot();
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        // Prefer base if it looks like a templates root (has compiler or nodes)
-        const baseHasTemplates = (await (async () => {
-          const c = path.join(userGlobalTemplatesBase, 'compiler');
-          const n = path.join(userGlobalTemplatesBase, 'nodes');
-          return (await exists(c)) || (await exists(n));
-        })());
-        if (baseHasTemplates) return userGlobalTemplatesBase;
-        if (defaults) return defaults;
-        return userGlobalTemplatesBase; // fallback to base even if empty
-      };
-
-      // If user's global templates are missing, seed from defaults before reseed
-      try {
-        const userTemplatesRoot = join(userGlobalTemplatesBase, 'templates');
-        const packagedDefaults = await resolveTemplatesDefaultsRoot();
-        const ensureExists = async (p: string) => { try { await fs.mkdir(p, { recursive: true }); } catch {} };
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } };
-        if (!(await exists(userTemplatesRoot)) && packagedDefaults && await exists(packagedDefaults)) {
-          await ensureExists(userTemplatesRoot);
-          await copyTree(packagedDefaults, userTemplatesRoot);
-        }
-      } catch (e) {
-        console.warn('Failed to seed user global templates from packaged defaults:', e);
-      }
-
-      const srcChosen = await resolveTemplatesSource();
-      const srcTemplates = srcChosen ?? join(userGlobalTemplatesBase, 'templates');
-
-      async function pathExists(p: string): Promise<boolean> {
-        try { await fs.stat(p); return true } catch { return false }
-      }
       async function ensureDir(p: string) { await fs.mkdir(p, { recursive: true }); }
       async function copyFileOverwrite(src: string, dst: string) {
         await ensureDir(path.dirname(dst));
@@ -1217,16 +1606,14 @@ function setupIpcHandlers() {
       }
 
       // Copy node templates
-      const srcNodes = join(srcTemplates, 'nodes');
-      if (await pathExists(srcNodes)) {
-        await copyRecursive(srcNodes, join(templatesDir, 'nodes'));
+      if (sources.nodes) {
+        await copyRecursive(sources.nodes, join(templatesDir, 'nodes'));
       }
 
       // Copy compiler templates (ensure default ones exist if missing)
-      const srcCompiler = join(srcTemplates, 'compiler');
       const dstCompiler = join(templatesDir, 'compiler');
-      if (await pathExists(srcCompiler)) {
-        await copyRecursive(srcCompiler, dstCompiler);
+      if (sources.compiler) {
+        await copyRecursive(sources.compiler, dstCompiler);
       }
       // If compiler folder is still empty/missing, seed minimal defaults for markdown/pdf/docx/html/epub/odt
       try {
@@ -1435,6 +1822,20 @@ function setupIpcHandlers() {
         }
       } catch {}
 
+      // README: write it only if the project has none (never replace the user's own)
+      try {
+        let name = path.basename(projectPath);
+        let description: string | undefined;
+        try {
+          const cfg = JSON.parse(await fs.readFile(join(projectPath, '.verbweaver', 'project.json'), 'utf-8'));
+          if (typeof cfg?.name === 'string' && cfg.name.trim()) name = cfg.name;
+          if (typeof cfg?.description === 'string') description = cfg.description;
+        } catch {}
+        await writeProjectReadme(projectPath, name, description, userGlobalTemplatesBase, false);
+      } catch (e) {
+        console.warn('Failed to write README during reseed:', e);
+      }
+
       return { success: true };
     } catch (e) {
       console.error('Failed to reseed templates for desktop project:', e);
@@ -1443,50 +1844,42 @@ function setupIpcHandlers() {
   });
 
   // Seed global templates directory from defaults (repo assets in dev; packaged in prod)
-  ipcMain.handle('templates:seedGlobalDefaults', async (_evt, baseDir?: string) => {
+  // Settings → Templates: add missing global templates and update untouched ones (never replaces edits)
+  ipc.handle('templates:seedGlobalDefaults', async (_evt, baseDir?: string) => {
     try {
-      const base = baseDir || (store.get('globalTemplatesDir') as string) || join(app.getPath('userData'), 'templates')
-      const dstRoot = base
+      const base = baseDir || globalTemplatesBase()
       const defaults = await resolveTemplatesDefaultsRoot()
       if (!defaults) return { success: false, message: 'No defaults found' }
-      try { await fs.mkdir(dstRoot, { recursive: true }) } catch {}
-      // Always copy defaults (overwrite policy mirrors reseed/new project logic)
-      // Copy compiler and nodes into base/templates/**
-      const srcCompiler = join(defaults, 'compiler')
-      const srcNodes = join(defaults, 'nodes')
-      const dstTemplates = join(dstRoot, 'templates')
-      try { await fs.mkdir(dstTemplates, { recursive: true }) } catch {}
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcCompiler)) {
-        await copyTree(srcCompiler, join(dstTemplates, 'compiler'))
-      }
-      if (await (async p => { try { await fs.stat(p); return true } catch { return false } })(srcNodes)) {
-        await copyTree(srcNodes, join(dstTemplates, 'nodes'))
-      }
-      // Also seed project README
-      const projectsDefaults = join(defaults, 'projects')
-      const projectDst = join(dstRoot, 'project')
-      try { await fs.mkdir(projectDst, { recursive: true }) } catch {}
-      try {
-        const exists = async (p: string) => { try { await fs.stat(p); return true } catch { return false } }
-        if (await exists(projectsDefaults)) {
-          await copyTree(projectsDefaults, projectDst)
-        }
-      } catch {}
-      return { success: true }
+      const result = await syncGlobalTemplates(base, defaults)
+      return { success: true, ...result }
     } catch (e) {
       console.warn('templates:seedGlobalDefaults failed:', e)
       return { success: false, message: String(e) }
     }
   })
 
-  ipcMain.handle('project:open', async (_, projectPath: string) => {
+  // Which global templates have a shipped default, and which differ from it
+  ipc.handle('templates:describeDefaults', async (_evt, baseDir?: string) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) return { withDefault: [], changed: [] }
+    return describeDefaults(baseDir || globalTemplatesBase(), defaults)
+  })
+
+  // Replace global templates with the shipped defaults: the given ones, or every changed one
+  ipc.handle('templates:restoreDefaults', async (_evt, baseDir?: string, paths?: string[]) => {
+    const defaults = await resolveTemplatesDefaultsRoot()
+    if (!defaults) throw new Error('No default templates found')
+    return { restored: await restoreDefaults(baseDir || globalTemplatesBase(), defaults, paths) }
+  })
+
+  ipc.handle('project:open', async (_, projectPath: string) => {
     try {
       if (!existsSync(projectPath)) {
         throw new Error('Project path does not exist');
       }
       
       // Set current project path in electron-store for the main process
-      store.set('currentProjectPath', projectPath);
+      setCurrentProject(projectPath);
       // Cache userData path in case it wasn't already
       try { store.set('userDataPath', app.getPath('userData')); } catch {}
 
@@ -1504,11 +1897,11 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('project:getRecent', async () => {
+  ipc.handle('project:getRecent', async () => {
     return store.get('recentProjects', []) as string[];
   });
 
-  ipcMain.handle('project:pruneRecent', async () => {
+  ipc.handle('project:pruneRecent', async () => {
     const recent = (store.get('recentProjects', []) as string[]).filter(p => typeof p === 'string')
     const kept = recent.filter(p => existsSync(p))
     if (kept.length !== recent.length) {
@@ -1518,41 +1911,59 @@ function setupIpcHandlers() {
   });
 
   // Graph operations (new)
-  ipcMain.handle('graph:updateNodeMetadata', async (_, filePath: string, metadataChanges: Record<string, any>) => {
+  ipc.handle('graph:updateNodeMetadata', async (_, filePath: string, metadataChanges: Record<string, any>) => {
     try {
       const projectPath = store.get('currentProjectPath') as string | undefined;
       if (!projectPath) {
         throw new Error('No project path set. Cannot determine absolute file path.');
       }
 
-      // Ensure filePath is absolute. If it's relative, it should be relative to the project root.
-      const absoluteFilePath = path.isAbsolute(filePath) ? filePath : path.join(projectPath, filePath);
+      // Ensure filePath is absolute. If it's relative, resolve from project root,
+      // and if not found, try resolving under the nodes directory (renderer often sends ids relative to nodes/)
+      let absoluteFilePath = path.isAbsolute(filePath) ? filePath : path.join(projectPath, filePath);
+      if (!existsSync(absoluteFilePath)) {
+        const alt = path.join(projectPath, 'nodes', filePath);
+        if (existsSync(alt)) {
+          absoluteFilePath = alt;
+        }
+      }
 
       if (!existsSync(absoluteFilePath)) {
         throw new Error(`File not found: ${absoluteFilePath}`);
       }
 
       const fileContent = await fs.readFile(absoluteFilePath, 'utf8');
-      const { data: frontmatter, content: markdownContent } = matter(fileContent);
+      const { data: frontmatter, content: markdownContent } = matter(fileContent, {
+        engines: {
+          // Use YAML 1.2-like schema to avoid boolean-ish key coercion and needless quoting
+          yaml: {
+            parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+            stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+          }
+        }
+      });
 
       // Merge the changes into the existing frontmatter
       // For node position, metadataChanges would be { position: { x, y } }
       // A deep merge might be better if metadataChanges can be more complex
       const updatedFrontmatter = { ...frontmatter, ...metadataChanges };
 
-      const newFileContent = matter.stringify(markdownContent, updatedFrontmatter);
+      const newFileContent = matter.stringify(markdownContent, updatedFrontmatter, {
+        engines: {
+          yaml: {
+            parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+            stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+          }
+        }
+      });
       await fs.writeFile(absoluteFilePath, newFileContent, 'utf8');
-      
-      // Optionally, notify the renderer that the file has changed, if a generic file watcher isn't already doing this.
-      // mainWindow?.webContents.send('file:changed', absoluteFilePath);
-
     } catch (error) {
       console.error(`Failed to update node metadata for ${filePath}:`, error);
       throw error; // Re-throw to be caught by the renderer
     }
   });
 
-  ipcMain.handle('graph:loadData', async () => {
+  ipc.handle('graph:loadData', async () => {
     const projectPath = store.get('currentProjectPath') as string | undefined;
     if (!projectPath) {
       console.error('[graph:loadData] No project path set.');
@@ -1562,6 +1973,7 @@ function setupIpcHandlers() {
     const nodesDir = path.join(projectPath, 'nodes');
     const graphNodes: any[] = []; // Type later with Shared GraphNode
     const graphEdges: any[] = []; // Type later with Shared GraphEdge
+    const pathToId = new Map<string, string>();
 
     if (!existsSync(nodesDir)) {
       console.warn(`[graph:loadData] Nodes directory does not exist: ${nodesDir}`);
@@ -1584,7 +1996,14 @@ function setupIpcHandlers() {
         } else if (entry.isFile() && entry.name.endsWith('.md')) {
           try {
             const fileContent = await fs.readFile(fullEntryPath, 'utf8');
-            const { data: frontmatter, content: mdContent } = matter(fileContent);
+            const { data: frontmatter, content: mdContent } = matter(fileContent, {
+              engines: {
+                yaml: {
+                  parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+                  stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+                }
+              }
+            });
             
             // Use frontmatter title if available, otherwise try to derive a better display name from the filename
             let nodeName = frontmatter.title;
@@ -1596,10 +2015,7 @@ function setupIpcHandlers() {
               // Remove .md extension and try to convert from slug format back to readable format
               const filenameWithoutExt = entry.name.replace(/\.md$/, '');
               // Convert slug format (e.g., "my-node-name") back to readable format (e.g., "My Node Name")
-              nodeName = filenameWithoutExt
-                .split('-')
-                .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-                .join(' ');
+              nodeName = deslugify(filenameWithoutExt);
               console.log(`[graph:loadData] Derived nodeName from filename: "${nodeName}"`);
             } else {
               console.log(`[graph:loadData] Using frontmatter title: "${nodeName}"`);
@@ -1619,17 +2035,25 @@ function setupIpcHandlers() {
               tags: frontmatter.tags || [],
               status: frontmatter.status
             });
+            if (frontmatter.id) {
+              pathToId.set(relativeEntryPath, String(frontmatter.id));
+            }
 
-            // Edge extraction from frontmatter.links
+            // Edge extraction from frontmatter.links (IDs or paths)
             if (frontmatter.links && Array.isArray(frontmatter.links)) {
               frontmatter.links.forEach((linkTarget: string) => {
                 if (linkTarget && typeof linkTarget === 'string') {
-                  const targetNodeId = linkTarget.replace(/\\/g, '/');
-                  const edgeId = `fm-${relativeEntryPath}-${targetNodeId}`.replace(/[^a-zA-Z0-9-_]/g, '-');
+                  const raw = linkTarget.replace(/\\/g, '/');
+                  const isIdLike = /^node-/.test(raw);
+                  let targetRef = raw;
+                  if (!isIdLike && !/\.md$/i.test(targetRef)) {
+                    targetRef += '.md';
+                  }
+                  const edgeId = `fm-${relativeEntryPath}-${targetRef}`.replace(/[^a-zA-Z0-9-_]/g, '-');
                   graphEdges.push({
                     id: edgeId,
                     source: relativeEntryPath,
-                    target: targetNodeId,
+                    target: isIdLike ? `__ID__:${raw}` : targetRef,
                     type: 'soft',
                     label: frontmatter.linkLabel || 'links to'
                   });
@@ -1670,6 +2094,16 @@ function setupIpcHandlers() {
     try {
       // Start processing from the nodes directory with empty relative base
       await processDirectory(nodesDir, '');
+      // Resolve any edges that carry ID placeholders to actual paths
+      const idToPath = new Map<string, string>();
+      pathToId.forEach((id, p) => idToPath.set(id, p));
+      for (const e of graphEdges) {
+        if (typeof e.target === 'string' && e.target.startsWith('__ID__:')) {
+          const id = e.target.slice('__ID__:'.length);
+          const p = idToPath.get(id);
+          if (p) e.target = p;
+        }
+      }
       console.log(`[graph:loadData] Loaded ${graphNodes.length} nodes and ${graphEdges.length} edges.`);
       return { nodes: graphNodes, edges: graphEdges };
     } catch (error) {
@@ -1678,7 +2112,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('graph:createNodeFile', async (_, initialNodeData: Partial<any>) => {
+  ipc.handle('graph:createNodeFile', async (_, initialNodeData: Partial<any>) => {
     const projectPath = store.get('currentProjectPath') as string | undefined;
     if (!projectPath) {
       throw new Error('No project path set. Cannot create node file.');
@@ -1723,7 +2157,14 @@ function setupIpcHandlers() {
     // Remove label from frontmatter if it was just used for filename/title
     delete frontmatter.label; 
 
-    const fileContent = matter.stringify('\n# Overview\n\nStart writing your content here...\n', frontmatter);
+    const fileContent = matter.stringify('\n# Overview\n\nStart writing your content here...\n', frontmatter, {
+      engines: {
+        yaml: {
+          parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+          stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+        }
+      }
+    });
 
     try {
       await fs.writeFile(filePath, fileContent, 'utf8');
@@ -1751,7 +2192,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('graph:createNodeFromTemplateFile', async (_, { templateRelativePath, newNodeName, newParentRelativePath, initialMetadata }: { templateRelativePath: string, newNodeName: string, newParentRelativePath: string, initialMetadata: Record<string, any> }) => {
+  ipc.handle('graph:createNodeFromTemplateFile', async (_, { templateRelativePath, newNodeName, newParentRelativePath, initialMetadata }: { templateRelativePath: string, newNodeName: string, newParentRelativePath: string, initialMetadata: Record<string, any> }) => {
     const projectPath = store.get('currentProjectPath') as string | undefined;
     if (!projectPath) {
       throw new Error('No project path set. Cannot create node from template.');
@@ -1794,7 +2235,14 @@ function setupIpcHandlers() {
       throw new Error(`Template file not found: ${templateRelativePath}`);
     }
     const templateFileContent = await fs.readFile(absoluteTemplatePath, 'utf8');
-    const { data: templateFrontmatter, content: templateMarkdownContent } = matter(templateFileContent);
+    const { data: templateFrontmatter, content: templateMarkdownContent } = matter(templateFileContent, {
+      engines: {
+        yaml: {
+          parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+          stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+        }
+      }
+    });
 
     // 2. Prepare new node's frontmatter
     const now = new Date().toISOString();
@@ -1879,7 +2327,14 @@ function setupIpcHandlers() {
       counter++;
     }
 
-    const newFileContent = matter.stringify(newNodeMarkdownContent, newNodeFrontmatter);
+    const newFileContent = matter.stringify(newNodeMarkdownContent, newNodeFrontmatter, {
+      engines: {
+        yaml: {
+          parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+          stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+        }
+      }
+    });
 
     try {
       await fs.writeFile(newFilePathAbsolute, newFileContent, 'utf8');
@@ -1906,7 +2361,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('graph:deleteNodeFile', async (_, relativeFilePath: string) => {
+  ipc.handle('graph:deleteNodeFile', async (_, relativeFilePath: string) => {
     const projectPath = store.get('currentProjectPath') as string | undefined;
     if (!projectPath) {
       throw new Error('No project path set. Cannot delete node file.');
@@ -1921,7 +2376,14 @@ function setupIpcHandlers() {
       if (existsSync(absoluteFilePath)) {
         try {
           const content = await fs.readFile(absoluteFilePath, 'utf8');
-          const parsed = matter(content);
+          const parsed = matter(content, {
+            engines: {
+              yaml: {
+                parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+                stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+              }
+            }
+          });
           if (parsed && parsed.data && typeof parsed.data === 'object') {
             deletedNodeId = (parsed.data as any).id;
           }
@@ -1942,9 +2404,19 @@ function setupIpcHandlers() {
         return out;
       };
 
-      // If we know the deleted node's id, scan other nodes and remove backlinks
-      if (deletedNodeId) {
+      // Scan other nodes and remove backlinks by ID and path variants
+      {
         const nodesDir = path.join(projectPath, 'nodes');
+        const normRel = normalizedRel;
+        const relWithMd = /\.md$/i.test(normRel) ? normRel : `${normRel}.md`;
+        const relWithoutMd = /\.md$/i.test(normRel) ? normRel.slice(0, -3) : normRel;
+        const removalSet = new Set<string>([
+          ...(deletedNodeId ? [deletedNodeId] : []),
+          normRel,
+          relWithMd,
+          relWithoutMd,
+        ].filter(Boolean) as string[]);
+
         const walk = async (dir: string) => {
           const entries = await fs.readdir(dir, { withFileTypes: true });
           for (const entry of entries) {
@@ -1957,13 +2429,40 @@ function setupIpcHandlers() {
               if (path.resolve(full) === path.resolve(absoluteFilePath)) continue;
               try {
                 const fc = await fs.readFile(full, 'utf8');
-                const parsed = matter(fc);
+                const parsed = matter(fc, {
+                  engines: {
+                    yaml: {
+                      parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+                      stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+                    }
+                  }
+                });
                 const fm = (parsed.data || {}) as any;
                 const links: any[] = Array.isArray(fm.links) ? fm.links : [];
-                if (links.includes(deletedNodeId)) {
-                  const newLinks = links.filter((l: any) => l !== deletedNodeId);
+                const newLinks = links.filter((l: any) => {
+                  try {
+                    const s = String(l || '');
+                    if (!s) return false; // drop empty
+                    if (removalSet.has(s)) return false;
+                    const sNorm = s.replace(/\\/g, '/');
+                    if (removalSet.has(sNorm)) return false;
+                    const sWith = /\.md$/i.test(sNorm) ? sNorm : `${sNorm}.md`;
+                    if (removalSet.has(sWith)) return false;
+                    const sWithout = /\.md$/i.test(sNorm) ? sNorm.slice(0, -3) : sNorm;
+                    if (removalSet.has(sWithout)) return false;
+                    return true;
+                  } catch { return true; }
+                });
+                if (newLinks.length !== links.length) {
                   const newFrontmatter = removeUndefined({ ...fm, links: newLinks });
-                  const newContent = matter.stringify(parsed.content || '', newFrontmatter);
+                  const newContent = matter.stringify(parsed.content || '', newFrontmatter, {
+                    engines: {
+                      yaml: {
+                        parse: (src: string) => jsYaml.load(src, { schema: jsYaml.JSON_SCHEMA }) as any,
+                        stringify: (data: any) => jsYaml.dump(data, { schema: jsYaml.JSON_SCHEMA, indent: 2, lineWidth: -1 })
+                      }
+                    }
+                  });
                   await fs.writeFile(full, newContent, 'utf8');
                 }
               } catch (e) {
@@ -2002,13 +2501,12 @@ function setupIpcHandlers() {
   });
 
   // Git operations (stubs for now - would integrate with simple-git)
-  ipcMain.handle('git:init', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:init', async (_, projectPath: string) => {
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['init'], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       git.on('close', (code: number) => {
@@ -2025,14 +2523,13 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:status', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:status', async (_, projectPath: string) => {
     
     return new Promise((resolve, reject) => {
       // Use NUL-delimited porcelain output to robustly parse paths (including nested, spaces, renames)
       const git = spawn('git', ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-z'], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       const chunks: Buffer[] = [];
@@ -2081,8 +2578,7 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => {
     
     // First, add files if specified
     if (files && files.length > 0) {
@@ -2090,7 +2586,7 @@ function setupIpcHandlers() {
         // Only add specified files
         const gitAdd = spawn('git', ['add', '--'].concat(files), { 
           cwd: projectPath,
-          shell: true 
+          shell: false 
         });
         
         let errorOutput = '';
@@ -2110,14 +2606,11 @@ function setupIpcHandlers() {
     
     // Then commit only the staged changes
     return new Promise((resolve, reject) => {
-      // On Windows, we need special handling for the commit message
-      const commitArgs = process.platform === 'win32'
-        ? ['commit', '-m', `"${message.replace(/"/g, '\\"')}"`]
-        : ['commit', '-m', message];
+      const commitArgs = ['commit', '-m', message];
 
       const gitCommit = spawn('git', commitArgs, { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       let errorOutput = '';
@@ -2140,13 +2633,12 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:push', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:push', async (_, projectPath: string) => {
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['push'], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       git.on('close', (code: number) => {
@@ -2163,13 +2655,12 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:pull', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:pull', async (_, projectPath: string) => {
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['pull'], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       git.on('close', (code: number) => {
@@ -2186,8 +2677,7 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:getBranches', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:getBranches', async (_, projectPath: string) => {
     
     return new Promise((resolve, reject) => {
       // First try to get the current branch
@@ -2195,7 +2685,7 @@ function setupIpcHandlers() {
         return new Promise<string>((resolve) => {
           const gitRef = spawn('git', ['symbolic-ref', '--short', 'HEAD'], {
             cwd: projectPath,
-            shell: true
+            shell: false
           });
           
           let currentBranch = '';
@@ -2216,7 +2706,7 @@ function setupIpcHandlers() {
       
       const git = spawn('git', ['branch', '-a'], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       let output = '';
@@ -2263,13 +2753,10 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:getCommits', async (_, projectPath: string, limit: number = 50) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:getCommits', async (_, projectPath: string, limit: number = 50) => {
     
     return new Promise((resolve, reject) => {
-      // Keep pipes inside a single argument. Avoid shell on non‑Windows so '|' isn't treated as a pipeline.
-      const isWin = process.platform === 'win32';
-      const formatString = isWin ? '"%H|%an|%ae|%ad|%s"' : '%H|%an|%ae|%ad|%s';
+      const formatString = '%H|%an|%ae|%ad|%s';
 
       const git = spawn('git', [
         'log',
@@ -2278,7 +2765,7 @@ function setupIpcHandlers() {
         '--date=iso'
       ], {
         cwd: projectPath,
-        shell: isWin
+        shell: false
       });
       
       let output = '';
@@ -2315,13 +2802,15 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:createBranch', async (_, projectPath: string, branchName: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:createBranch', async (_, projectPath: string, branchName: string) => {
+    if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
+      throw new Error(`Invalid branch name: ${branchName}`);
+    }
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['checkout', '-b', branchName], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       let errorOutput = '';
@@ -2344,13 +2833,15 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:switchBranch', async (_, projectPath: string, branchName: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:switchBranch', async (_, projectPath: string, branchName: string) => {
+    if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
+      throw new Error(`Invalid branch name: ${branchName}`);
+    }
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', ['checkout', branchName], { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       let errorOutput = '';
@@ -2373,16 +2864,15 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
     
     const args = ['diff'];
-    if (filePath) args.push(filePath);
+    if (filePath) args.push('--', filePath);
     
     return new Promise((resolve, reject) => {
       const git = spawn('git', args, { 
         cwd: projectPath,
-        shell: true 
+        shell: false 
       });
       
       let output = '';
@@ -2410,13 +2900,15 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
+    if (typeof commitSha !== 'string' || !/^[0-9a-f]{4,64}$/i.test(commitSha)) {
+      throw new Error(`Invalid commit SHA: ${commitSha}`);
+    }
     return new Promise((resolve, reject) => {
       // Use 'git revert --no-edit <sha>' for a non-interactive revert
       const git = spawn('git', ['revert', '--no-edit', commitSha], {
         cwd: projectPath,
-        shell: true
+        shell: false
       });
 
       let errorOutput = '';
@@ -2439,13 +2931,12 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('git:resetHard', async (_, projectPath: string) => {
-    const { spawn } = require('child_process');
+  ipc.handle('git:resetHard', async (_, projectPath: string) => {
     return new Promise((resolve, reject) => {
       // Discard all uncommitted changes and untracked files
       const git = spawn('git', ['reset', '--hard'], {
         cwd: projectPath,
-        shell: true
+        shell: false
       });
 
       let errorOutput = '';
@@ -2457,7 +2948,7 @@ function setupIpcHandlers() {
       git.on('close', (code: number) => {
         if (code === 0) {
           // Also clean untracked files for a full reset
-          const clean = spawn('git', ['clean', '-fd'], { cwd: projectPath, shell: true });
+          const clean = spawn('git', ['clean', '-fd'], { cwd: projectPath, shell: false });
           let cleanErr = '';
           clean.stderr.on('data', (d: Buffer) => { cleanErr += d.toString(); });
           clean.on('close', (c: number) => {
@@ -2477,40 +2968,59 @@ function setupIpcHandlers() {
   });
 
   // System operations
-  ipcMain.handle('shell:openExternal', async (_, url: string) => {
+  ipc.handle('shell:openExternal', async (_, url: string) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       await shell.openExternal(url);
     }
   });
 
-  ipcMain.handle('shell:showItemInFolder', async (_, itemPath: string) => {
+  ipc.handle('shell:showItemInFolder', async (_, itemPath: string) => {
     try { shell.showItemInFolder(itemPath); } catch (e) { console.warn('showItemInFolder failed:', e); }
   });
 
-  ipcMain.handle('shell:openPath', async (_, anyPath: string) => {
-    // Open a folder or file path via shell.openPath
-    try { await shell.openPath(anyPath); } catch (e) { console.warn('openPath failed:', e); }
+  // Backend console log (Settings > Console Log, #207)
+  ipc.handle('backendLog:get', () => getBackendLogStore().getLines());
+  ipc.handle('backendLog:clear', () => { getBackendLogStore().clear(); });
+  ipc.handle('backendLog:save', async () => {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const result = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: dialogDefaultPath(`verbweaver-backend-${stamp}.log`),
+      filters: [
+        { name: 'Log file', extensions: ['log', 'txt'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (!result.canceled && result.filePath) {
+      await writeFile(result.filePath, getBackendLogStore().toText(), 'utf-8');
+      rememberDialogDir(result.filePath);
+    }
+    return { canceled: result.canceled, filePath: result.filePath };
   });
-
-  // Window operations
-  ipcMain.on('window:minimize', () => {
-    mainWindow?.minimize();
-  });
-
-  ipcMain.on('window:maximize', () => {
-    if (mainWindow?.isMaximized()) {
-      mainWindow.unmaximize();
-    } else {
-      mainWindow?.maximize();
+  ipc.handle('backendLog:openFolder', async () => {
+    const dir = backendLogDir();
+    try {
+      await mkdir(dir, { recursive: true });
+      return await shell.openPath(dir);
+    } catch (e) {
+      return String((e as Error)?.message || e);
     }
   });
 
-  ipcMain.on('window:close', () => {
-    mainWindow?.close();
+  ipc.handle('shell:openPath', async (_, anyPath: string) => {
+    // Open a folder or file path via shell.openPath. It reports failure (e.g. a missing file) by
+    // returning an error message rather than throwing; pass it on ('' means success).
+    try {
+      const error = await shell.openPath(anyPath);
+      if (error) console.warn('openPath failed:', error);
+      return error;
+    } catch (e) {
+      console.warn('openPath failed:', e);
+      return String((e as Error)?.message || e);
+    }
   });
 
   // Preferences
-  ipcMain.handle('preferences:get', async () => {
+  ipc.handle('preferences:get', async () => {
     return store.get('preferences', {
       theme: 'system',
       autoSave: true,
@@ -2520,24 +3030,23 @@ function setupIpcHandlers() {
     });
   });
 
-  ipcMain.handle('preferences:set', async (_, prefs: any) => {
+  ipc.handle('preferences:set', async (_, prefs: any) => {
     store.set('preferences', prefs);
   });
 
+  // Data Locations are only read when the backend starts, so Settings offers a restart after changing them
+  ipc.handle('preferences:dataLocations', async () => ({
+    defaults: getDataLocationDefaults(),
+    active: activeDataLocations,
+  }));
+
+  ipc.handle('app:relaunch', async () => {
+    app.relaunch();
+    app.quit();
+  });
+
   // Backend operations
-  ipcMain.handle('backend:start', async () => {
-    try {
-      return await startBackend();
-    } catch (error) {
-      throw new Error(`Failed to start backend: ${error}`);
-    }
-  });
-
-  ipcMain.handle('backend:stop', async () => {
-    await stopBackend();
-  });
-
-  ipcMain.handle('backend:status', async () => {
+  ipc.handle('backend:status', async () => {
     return {
       running: backendProcess !== null,
       port: backendPort,
@@ -2546,20 +3055,20 @@ function setupIpcHandlers() {
   });
 
   // Store operations (already implemented)
-  ipcMain.handle('get-store-value', async (_, key: string) => {
+  ipc.handle('get-store-value', async (_, key: string) => {
     return store.get(key);
   });
 
-  ipcMain.handle('set-store-value', async (_, key: string, value: any) => {
+  ipc.handle('set-store-value', async (_, key: string, value: any) => {
     store.set(key, value);
   });
 
 
-  ipcMain.handle('get-app-version', async () => {
+  ipc.handle('get-app-version', async () => {
     return app.getVersion();
   });
 
-  ipcMain.handle('fs:downloadFile', async (_event, filePath: string, originalName: string) => {
+  ipc.handle('fs:downloadFile', async (_event, filePath: string, originalName: string) => {
     try {
       const projectPath = store.get('currentProjectPath');
       if (!projectPath) throw new Error('No project path set');
@@ -2606,10 +3115,17 @@ function setupIpcHandlers() {
           children
         });
       } else if (item.name.endsWith('.md')) {
+        let title = item.name;
+        try {
+          title = extractDocTitle(await fs.readFile(fullPath, 'utf-8'), item.name);
+        } catch (error) {
+          console.warn(`Could not read doc title from ${fullPath}:`, error);
+        }
         result.push({
           name: item.name,
           path: relativePath,
-          type: 'file'
+          type: 'file',
+          title
         });
       }
     }
@@ -2618,34 +3134,52 @@ function setupIpcHandlers() {
   }
 
   // Docs handlers - update these to match the new names
-  ipcMain.handle('docs:list', async () => {
+  ipc.handle('docs:list', async () => {
     try {
       const docsPath = path.join(app.getAppPath(), '..', 'docs');
       console.log(`Listing docs from: ${docsPath}`);
       
       const all = await listDocsRecursive(docsPath);
-      console.log(`Found ${JSON.stringify(all, null, 2)} docs`);
-      // Flatten only top-level files; filter out directories for the left list UI
-      const filesOnly: Array<{ name: string; path: string; type: 'file' }> = [];
+      // Flatten to files only; directories are not shown in the left list UI
+      const filesOnly: DocFile[] = [];
       const walk = (nodes: DocFile[]) => {
         for (const n of nodes) {
-          if (n.type === 'file') filesOnly.push({ name: n.name, path: n.path, type: 'file' });
+          if (n.type === 'file') {
+            filesOnly.push({ name: n.name, path: n.path, type: 'file', title: n.title ?? n.name });
+          }
           if (n.children && n.children.length) walk(n.children);
         }
       };
-      walk(all as any);
-      return filesOnly;
+      walk(all);
+      const hidden = await loadDocsHiddenOnDesktop(docsPath);
+      const visible = filesOnly.filter((f) => !hidden.has(f.path.replace(/\\/g, '/').toLowerCase()));
+      visible.sort(compareDocsForHelp);
+      console.log(`Found ${visible.length} docs`);
+      return visible;
     } catch (error) {
       console.error('Failed to list docs:', error);
       throw error;
     }
   });
   
-  ipcMain.handle('docs:read', async (_event, fileName: string) => {
+  // Resolve a path inside the bundled docs folder, refusing anything that escapes it
+  const resolveDocsPath = (relativePath: string, subdir = ''): string => {
+    const root = path.resolve(app.getAppPath(), '..', 'docs', subdir);
+    const target = path.resolve(root, relativePath);
+    if (target !== root && !target.startsWith(root + path.sep)) {
+      throw new Error('Requested path is outside the documentation folder.');
+    }
+    return target;
+  };
+
+  ipc.handle('docs:read', async (_event, fileName: string) => {
     try {
-      // Resolve the path relative to the app's location
-      const docsPath = path.join(app.getAppPath(), '..', 'docs');
-      const filePath = path.join(docsPath, fileName);
+      const filePath = resolveDocsPath(fileName);
+      const docsRoot = resolveDocsPath('.');
+      const hidden = await loadDocsHiddenOnDesktop(docsRoot);
+      if (hidden.has(path.relative(docsRoot, filePath).replace(/\\/g, '/').toLowerCase())) {
+        throw new Error("This document isn't available.");
+      }
       console.log(`[main] Reading doc file: ${filePath}`);
       
       // Guard against directories
@@ -2655,15 +3189,31 @@ function setupIpcHandlers() {
       }
       
       const content = await fs.readFile(filePath, 'utf-8');
-      return content;
+      return filterDocForVariant(content, 'desktop');
     } catch (error) {
       console.error('Failed to read doc file:', error);
       throw error;
     }
   });
 
+  // Images referenced by docs (docs/images/<name>), returned as a data URL for the Help view
+  const DOC_IMAGE_TYPES: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml',
+  };
+  ipc.handle('docs:image', async (_event, imageName: string) => {
+    const mime = DOC_IMAGE_TYPES[path.extname(imageName).toLowerCase()];
+    if (!mime) throw new Error('Unsupported documentation image type.');
+    const data = await fs.readFile(resolveDocsPath(imageName, 'images'));
+    return `data:${mime};base64,${data.toString('base64')}`;
+  });
+
   // Dependency checker handlers
-  ipcMain.handle('dependencies:check', async () => {
+  ipc.handle('dependencies:check', async () => {
     try {
       return await checkDependencies();
     } catch (error) {
@@ -2672,7 +3222,11 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('dependencies:openInstallUrl', async (_, url: string) => {
+  ipc.handle('dependencies:openInstallUrl', async (_, url: string) => {
+    // Same rule as shell:openExternal: only web pages, never file:// or app protocols (#182)
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return { success: false, error: 'Only http(s) links can be opened' };
+    }
     try {
       await shell.openExternal(url);
       return { success: true };
@@ -2706,11 +3260,7 @@ app.whenReady().then(async () => {
       store.set('backendUrl', `http://127.0.0.1:${backendInfo.port}`);
     } catch (error) {
       console.error('Failed to start backend:', error);
-      dialog.showErrorBox('Backend Error', 
-        'Failed to start the backend server.\n\n' +
-        'Make sure Python is installed and in your PATH.\n' +
-        'You can also run the frontend and backend separately.'
-      );
+      await showBackendStartupError(error);
     }
   } else {
     console.log('Skipping backend startup (SKIP_BACKEND=true)');
@@ -2721,6 +3271,16 @@ app.whenReady().then(async () => {
   createWindow();
   createMenu();
   setupIpcHandlers();
+
+  // macOS keeps the app running after its last window closes; clicking the
+  // Dock icon should open a new window. IPC handlers, menu and backend are
+  // still alive, so only the window is recreated.
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+  setupAutoUpdater();
   // Persist userData path early so renderer can derive defaults
   try { store.set('userDataPath', app.getPath('userData')); } catch {}
   // Initialize default global templates base if not set
@@ -2755,7 +3315,10 @@ app.on('before-quit', () => {
   }
 });
 
-app.on('will-quit', () => { try { void stopBackend(); } catch {} });
+app.on('will-quit', () => {
+  projectWatcher.stop();
+  try { void stopBackend(); } catch {}
+});
 app.on('quit', () => {
   if (process.platform === 'win32') {
     try { spawn('taskkill', ['/im', 'verbweaver-backend.exe', '/f']); } catch {}
@@ -2791,16 +3354,6 @@ process.on('SIGINT', () => { try { void stopBackend(); } catch {} process.exit(0
 process.on('SIGTERM', () => { try { void stopBackend(); } catch {} process.exit(0); });
 
 // Dependency checker service
-interface DependencyCheck {
-  name: string;
-  available: boolean;
-  version?: string;
-  installUrl?: string;
-  installInstructions?: string;
-  // Indicates where the binary was resolved from
-  source?: 'bundled' | 'system';
-}
-
 function buildAugmentedEnvForSpawns(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const isWindows = process.platform === 'win32';
@@ -2889,15 +3442,15 @@ function resolveBundledExecutable(binaryName: string): string | null {
   return null;
 }
 
-async function checkDependencies(): Promise<DependencyCheck[]> {
-  const dependencies: DependencyCheck[] = [];
+async function checkDependencies(): Promise<DependencyStatus[]> {
+  const dependencies: DependencyStatus[] = [];
   
   // Check Pandoc
   try {
     const result = await new Promise<{ success: boolean; version?: string; source?: 'bundled' | 'system' }>((resolve) => {
       const resolvedPath = resolveBundledExecutable('pandoc');
       const pandocCmd = resolvedPath || 'pandoc';
-      const child = require('child_process').spawn(pandocCmd, ['--version'], {
+      const child = spawn(pandocCmd, ['--version'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: buildAugmentedEnvForSpawns()
       });
@@ -2958,7 +3511,7 @@ async function checkDependencies(): Promise<DependencyCheck[]> {
       return await new Promise<{ success: boolean; version?: string; source?: 'bundled' | 'system' }>((resolve) => {
         const resolvedPath = resolveBundledExecutable(cmd);
         const bin = resolvedPath || cmd;
-        const child = require('child_process').spawn(bin, ['--version'], {
+        const child = spawn(bin, ['--version'], {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: buildAugmentedEnvForSpawns()
         });
@@ -2984,7 +3537,7 @@ async function checkDependencies(): Promise<DependencyCheck[]> {
       available: pdf.success,
       version: pdf.version,
       source: pdf.source,
-      installUrl: 'https://miktex.org/download/',
+      installUrl: pdfEngineInstallUrl(),
       installInstructions: process.platform === 'linux'
         ? 'Install TeX Live (e.g., sudo apt-get install texlive texlive-xetex)'
         : (process.platform === 'darwin'
@@ -2995,7 +3548,7 @@ async function checkDependencies(): Promise<DependencyCheck[]> {
     dependencies.push({
       name: 'LaTeX (xelatex/pdflatex)',
       available: false,
-      installUrl: 'https://miktex.org/download/',
+      installUrl: pdfEngineInstallUrl(),
       installInstructions: process.platform === 'linux'
         ? 'Install TeX Live (e.g., sudo apt-get install texlive texlive-xetex)'
         : (process.platform === 'darwin'

@@ -18,12 +18,14 @@ import { Plus, CalendarDays, ListChecks, Settings, ChevronLeft, ChevronRight, Fi
 import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import interactionPlugin, { Draggable } from '@fullcalendar/interaction'
-import { formatISO, startOfWeek } from 'date-fns'
+import { startOfWeek } from 'date-fns'
 import { useProjectStore } from '../store/projectStore'
 import { useNodeStore } from '../store/nodeStore'
+import { useThemeStore } from '../store/themeStore'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { projectsApi } from '../api/projects'
-import { TaskState } from '@verbweaver/shared'
+import { HELP_DOCS, TaskState } from '@verbweaver/shared'
+import HelpButton from '../components/HelpButton'
 import TaskCard from '../components/tasks/TaskCard'
 import CreateTaskModal from '../components/tasks/CreateTaskModal'
 import TaskDetailModal from '../components/tasks/TaskDetailModal'
@@ -97,6 +99,12 @@ const defaultColumns: KanbanColumn[] = [
   { id: 'done', title: 'Done', color: 'bg-green-500' },
 ]
 
+// Theme variables are bare HSL triplets (e.g. "217 91% 60%"); canvas needs a full color string
+function themeColor(name: string, fallback: string): string {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  return v ? `hsl(${v})` : fallback
+}
+
 type TasksSubView = 'board' | 'calendar' | 'todo' | 'charts'
 
 function TasksView() {
@@ -131,7 +139,7 @@ function TasksView() {
   const [uncompleteDialog, setUncompleteDialog] = useState<{ open: boolean; nodePath?: string }>({ open: false })
   const [showCompleted, setShowCompleted] = useState<boolean>(false)
   const [uncompleteTarget, setUncompleteTarget] = useState<string>('')
-  const calendarElRef = useRef<HTMLDivElement | null>(null)
+  const { theme, customVars } = useThemeStore()
   const ganttCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const burndownCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -144,7 +152,6 @@ function TasksView() {
   const [columns, setColumns] = useState<KanbanColumn[]>(defaultColumns)
   const [defaultColumnId, setDefaultColumnId] = useState<string>(defaultColumns[0].id)
   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
-  const [isLoadingColumns, setIsLoadingColumns] = useState(true)
   const [confirmState, setConfirmState] = useState<{ open: boolean; nodePath?: string; nodeName?: string }>({ open: false })
   const [optimisticCompleted, setOptimisticCompleted] = useState<Set<string>>(new Set())
   const effectiveCompletedId = useMemo(() => {
@@ -255,7 +262,6 @@ function TasksView() {
     if (!currentProject) return
 
     try {
-      setIsLoadingColumns(true)
       const threadsSettings = await projectsApi.getTasksSettings(currentProject.id)
       if (threadsSettings.columns && threadsSettings.columns.length > 0) {
         setColumns(threadsSettings.columns)
@@ -272,8 +278,6 @@ function TasksView() {
     } catch (error) {
       console.error('Failed to load column configuration:', error)
       // Keep using default columns
-    } finally {
-      setIsLoadingColumns(false)
     }
   }
 
@@ -297,14 +301,20 @@ function TasksView() {
     }
   }
 
-  // Handle opening task from URL parameter
+  // Handle opening task from URL parameter (robustly resolve path variants)
   useEffect(() => {
     if (taskPath && nodes.size > 0) {
-      const decodedTaskPath = decodeURIComponent(taskPath)
-      const taskNode = nodes.get(decodedTaskPath)
-      
+      const decoded = decodeURIComponent(taskPath)
+      const norm = decoded.replace(/\\/g, '/').replace(/^\/+/, '')
+      const withMd = norm.endsWith('.md') ? norm : `${norm}.md`
+      // Try direct variants
+      let taskNode = nodes.get(norm) || nodes.get(withMd) || nodes.get(norm.replace(/^nodes\//, 'nodes/'))
+      // Fallback: unique suffix match
+      if (!taskNode) {
+        const matches = Array.from(nodes.values()).filter(n => n.path.replace(/\\/g,'/').endsWith(withMd) || n.path.replace(/\\/g,'/').endsWith(norm))
+        if (matches.length === 1) taskNode = matches[0]
+      }
       if (taskNode && taskNode.isMarkdown) {
-        console.log('Opening task from URL:', decodedTaskPath, taskNode)
         setSelectedTask(taskNode)
         setIsDetailModalOpen(true)
         // Clear the URL parameter after opening the task
@@ -523,7 +533,7 @@ function TasksView() {
     ctx.scale(DPR, DPR)
     ctx.clearRect(0, 0, width, height)
     ctx.font = '12px sans-serif'
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--foreground') || '#e5e7eb'
+    ctx.fillStyle = themeColor('--foreground', '#e5e7eb')
 
     if (!min || !max) {
       ctx.fillText('No dated tasks to display', 12, 20)
@@ -535,7 +545,7 @@ function TasksView() {
     const leftPad = 160
     const chartW = width - leftPad - 20
     // grid
-    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--border') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--border')})` : '#444'
+    ctx.strokeStyle = themeColor('--border', '#444')
     ctx.lineWidth = 1
     for (let i = 0; i <= totalDays; i++) {
       const x = leftPad + (i * chartW) / totalDays
@@ -548,7 +558,7 @@ function TasksView() {
     rows.forEach((r, idx) => {
       const y = 20 + idx * rowH
       // label
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted-foreground') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--muted-foreground')})` : '#bbb'
+      ctx.fillStyle = themeColor('--muted-foreground', '#bbb')
       ctx.fillText(r.title, 8, y + 12)
       // bar
       const s = new Date(r.start)
@@ -556,7 +566,7 @@ function TasksView() {
       const sx = leftPad + ((+s - +minD) / (86400000 * totalDays)) * chartW
       const ex = leftPad + ((+e - +minD) / (86400000 * totalDays)) * chartW
       const w = Math.max(6, ex - sx)
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--primary')})` : '#3b82f6'
+      ctx.fillStyle = themeColor('--chart-bar', '#3b82f6')
       ctx.fillRect(sx, y, w, 12)
     })
   }, [ganttData])
@@ -575,7 +585,7 @@ function TasksView() {
     ctx.scale(DPR, DPR)
     ctx.clearRect(0, 0, width, height)
     ctx.font = '12px sans-serif'
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted-foreground') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--muted-foreground')})` : '#bbb'
+    ctx.fillStyle = themeColor('--muted-foreground', '#bbb')
     if (labels.length === 0) {
       ctx.fillText('No tasks with dates to chart', 12, 20)
       return
@@ -585,10 +595,10 @@ function TasksView() {
     const chartH = height - topPad - bottomPad
     const maxY = Math.max(1, ...values)
     // axes
-    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--border') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--border')})` : '#444'; ctx.lineWidth = 1
+    ctx.strokeStyle = themeColor('--border', '#444'); ctx.lineWidth = 1
     ctx.beginPath(); ctx.moveTo(leftPad, topPad); ctx.lineTo(leftPad, height - bottomPad); ctx.lineTo(width - rightPad, height - bottomPad); ctx.stroke()
     // data line
-    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--secondary') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--secondary')})` : '#10b981'; ctx.lineWidth = 2
+    ctx.strokeStyle = themeColor('--chart-actual', '#10b981'); ctx.lineWidth = 2
     ctx.beginPath()
     values.forEach((v, i) => {
       const x = leftPad + (i * chartW) / Math.max(1, values.length - 1)
@@ -597,7 +607,7 @@ function TasksView() {
     })
     ctx.stroke()
     // ideal line
-    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent') ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue('--accent')})` : '#f59e0b'; ctx.setLineDash([4, 4])
+    ctx.strokeStyle = themeColor('--chart-ideal', '#f59e0b'); ctx.setLineDash([4, 4])
     ctx.beginPath()
     for (let i = 0; i < values.length; i++) {
       const x = leftPad + (i * chartW) / Math.max(1, values.length - 1)
@@ -608,10 +618,11 @@ function TasksView() {
   }, [burndownData])
 
   useEffect(() => {
-    if (subView === 'charts') {
-      drawGantt(); drawBurndown()
-    }
-  }, [subView, drawGantt, drawBurndown])
+    if (subView !== 'charts') return
+    // Wait a frame so App has applied the theme class before colors are read
+    const raf = requestAnimationFrame(() => { drawGantt(); drawBurndown() })
+    return () => cancelAnimationFrame(raf)
+  }, [subView, drawGantt, drawBurndown, theme, customVars])
 
   const exportCanvas = (ref: React.RefObject<HTMLCanvasElement>, filename: string) => {
     const cnv = ref.current
@@ -727,6 +738,21 @@ function TasksView() {
     setIsDetailModalOpen(true)
   }
 
+  /** Remove a task's due date (used when it is dragged onto the Unscheduled list). */
+  const clearDueDate = async (path: string) => {
+    const node = useNodeStore.getState().nodes.get(path)
+    const task = node?.metadata?.task
+    if (!node || !task?.dueDate) return
+    const updated = { ...task }
+    delete updated.dueDate
+    await useNodeStore.getState().updateNode(path, { metadata: { task: updated } })
+  }
+
+  const isOverUnscheduled = (x: number, y: number) => {
+    const rect = document.getElementById('vw-unscheduled')?.getBoundingClientRect()
+    return !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+  }
+
   const handleRequestDelete = (node: VerbweaverNode) => {
     const name = node.metadata?.title || node.name
     setConfirmState({ open: true, nodePath: node.path, nodeName: name })
@@ -758,7 +784,10 @@ function TasksView() {
       <div className="px-6 py-4 border-b border-border">
         <div className="grid items-start gap-2 md:grid-cols-[1fr_auto]">
           <div>
-            <h1 className="text-2xl font-bold">Tasks</h1>
+            <div className="flex items-center gap-1">
+              <h1 className="text-2xl font-bold">Tasks</h1>
+              <HelpButton doc={HELP_DOCS.TASKS} label="Tasks" />
+            </div>
             <p className="text-sm text-muted-foreground mt-1">
               Manage your project tasks and track progress. Every node in your project is a task.
             </p>
@@ -1020,6 +1049,13 @@ function TasksView() {
                     }
                   }
                 }}
+                eventDragStop={async (info) => {
+                  // Dragged out of the calendar onto the Unscheduled list: remove the due date
+                  const { clientX, clientY } = info.jsEvent as MouseEvent
+                  if (isOverUnscheduled(clientX, clientY)) {
+                    await clearDueDate(info.event.id)
+                  }
+                }}
                 eventReceive={async (info) => {
                   // External drop from Unscheduled list
                   const nodePath = info.event.id
@@ -1065,14 +1101,9 @@ function TasksView() {
                   {/* Overdue */}
                   <div className="border border-border rounded p-2 flex flex-col overflow-hidden">
                     <h3 className="text-sm font-medium mb-2">Overdue Tasks</h3>
-                    <div className="flex-1 overflow-auto space-y-2" onDragOver={(e)=>e.preventDefault()} onDrop={(e)=>{
-                      const path = e.dataTransfer.getData('text/task-path');
-                      if (path) {
-                        // Clear due date when dropped into overdue panel? Keep as is; do nothing
-                      }
-                    }}>
+                    <div className="flex-1 overflow-auto space-y-2">
                       {overdueTasks.map(t => (
-                        <div key={t.path} className={clsx("p-2 rounded border border-border flex items-center justify-between", isTaskCompleted(t) && "opacity-60") }>
+                        <div key={t.path} className={clsx("p-2 rounded border border-border flex items-center justify-between", isTaskCompleted(t) && "opacity-60") } draggable onDragStart={(e)=>{ e.dataTransfer.setData('text/task-path', t.path) }}>
                           <label className="inline-flex items-center gap-2 text-sm">
                             <input
                               type="checkbox"
@@ -1111,7 +1142,7 @@ function TasksView() {
                         </div>
                       ))}
                     </div>
-                    <div className="mt-2 text-xs text-muted-foreground">Drag from Unscheduled to add to selected day. Drag a task out to Unscheduled to remove date.</div>
+                    <div className="mt-2 text-xs text-muted-foreground">Drag a task here to schedule it for this day. Drag a task onto Unscheduled to remove its due date.</div>
                   </div>
                 </div>
               </div>
@@ -1164,7 +1195,18 @@ function TasksView() {
               </div>
             )}
             {showUnscheduled && (
-              <div className="w-80 border-l border-border p-3 overflow-y-auto" id="vw-unscheduled">
+              <div
+                className="w-80 border-l border-border p-3 overflow-y-auto"
+                id="vw-unscheduled"
+                onDragOver={(e)=>{ if (e.dataTransfer.types.includes('text/task-path')) e.preventDefault() }}
+                onDrop={async (e)=>{
+                  const path = e.dataTransfer.getData('text/task-path')
+                  if (path) {
+                    e.preventDefault()
+                    await clearDueDate(path)
+                  }
+                }}
+              >
                 <h3 className="text-sm font-medium mb-2">Unscheduled</h3>
                 <div className="space-y-2">
                   {Array.from(nodes.values()).filter(n => !n.isDirectory && n.hasTask && !n.metadata?.task?.dueDate && !n.path.startsWith('uploads/nodes/'))

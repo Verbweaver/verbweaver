@@ -2,16 +2,18 @@
 Users endpoints
 """
 
+import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Any, Dict
 
-from app.database import get_db
+from app.db.session import get_db
 from app.core.security import get_current_user
 from app.models.user import User
 
-router = APIRouter(prefix="/users", tags=["users"])
+logger = logging.getLogger(__name__)
+router = APIRouter()
 
 
 @router.get("/me/preferences")
@@ -48,5 +50,6 @@ async def update_my_preferences(
         await db.refresh(user)
         return {"preferences": user.preferences or {}}
     except Exception as e:
+        logger.exception('Failed to update preferences: %s', e)
         await db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to update preferences: {e}")

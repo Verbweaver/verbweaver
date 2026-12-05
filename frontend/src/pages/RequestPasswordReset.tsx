@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useAuthStore } from '../services/auth'; // Assuming auth service will have requestPasswordReset
+import { useAuthStore } from '../services/auth';
 import toast from 'react-hot-toast';
 
 export default function RequestPasswordReset() {
-  const { requestPasswordReset } = useAuthStore(); // Placeholder, will be added to store
+  const { requestPasswordReset } = useAuthStore();
   const [email, setEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -14,23 +14,9 @@ export default function RequestPasswordReset() {
     setIsLoading(true);
     setMessage('');
     try {
-      // This function needs to be added to useAuthStore
-      // It should call the backend API: /api/v1/auth/password-reset-request
-      // await requestPasswordReset(email);
-      // For now, let's assume the backend handles the response as per OWASP (generic success message)
-      // And the actual API call will be implemented in useAuthStore
-      
-      // Simulate API call for now until it's in useAuthStore
-      const authService = useAuthStore.getState();
-      if (authService.requestPasswordReset) { // Check if function exists
-        await authService.requestPasswordReset(email);
-        setMessage("If an account with that email exists, a password reset link has been sent. Please check your inbox (and spam folder).");
-      } else {
-        // Fallback if not yet implemented in store - THIS IS FOR DEV ONLY
-        console.warn('requestPasswordReset not yet implemented in useAuthStore');
-        setMessage("Password reset request submitted (simulated). Check backend console for link if email sending is mocked.");
-      }
-
+      // The backend answers the same way whether or not the email exists (OWASP)
+      await requestPasswordReset(email);
+      setMessage("If an account with that email exists, a password reset link has been sent. Please check your inbox (and spam folder).");
     } catch (error: any) {
       // The backend should ideally not reveal if email exists, so errors here might be network-related
       // Or if the backend *does* send specific errors (not recommended for this endpoint)

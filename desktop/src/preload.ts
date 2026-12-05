@@ -1,123 +1,20 @@
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, IpcRendererEvent, webUtils } from 'electron';
+import type { BackendLogEntry, ElectronAPI, FileChangeEvent } from '@verbweaver/shared';
 
-// Define types for the API
-export interface DocFile {
-  name: string;
-  path: string; // filename for docs, relative path for general case
-  type: 'file' | 'directory';
-  children?: DocFile[];
-}
-
-export interface ElectronAPI {
-  // File operations
-  openFile: () => Promise<{ canceled: boolean; filePaths: string[] }>;
-  openDirectory: () => Promise<{ canceled: boolean; filePaths: string[] }>;
-  saveFile: (content: string) => Promise<{ canceled: boolean; filePath?: string }>;
-  saveJsonFile: (defaultName: string, jsonText: string) => Promise<{ canceled: boolean; filePath?: string }>;
-  readFile: (filePath: string) => Promise<string>;
-  readFileBinary: (filePath: string) => Promise<Buffer>;
-  writeFile: (filePath: string, content: string) => Promise<void>;
-  writeFileBinary: (filePath: string, uint8Array: Uint8Array) => Promise<{ success: boolean }>;
-  readDirectory: (dirPath: string) => Promise<Array<{ name: string; path: string; type: 'file' | 'directory' }>>;
-  createDirectory: (dirPath: string) => Promise<{ success: boolean }>;
-  deleteFile: (filePath: string) => Promise<void>;
-  downloadFile: (filePath: string, originalName: string) => Promise<{ success: boolean; data: Buffer; filename: string; mimeType: string }>;
-  moveFile: (oldPath: string, newPath: string) => Promise<{ success: boolean }>;
-  readProjectFiles: (projectPath: string) => Promise<Array<{ path: string; isDirectory: boolean }>>;
-  pathExists: (somePath: string) => Promise<boolean>;
-  saveBinaryFile: (data: Uint8Array, defaultName?: string) => Promise<{ canceled: boolean; filePath?: string }>;
-  
-  // Project operations
-  createProject: (name: string, path: string, description?: string) => Promise<string>;
-  openProject: (path: string) => Promise<void>;
-  getRecentProjects: () => Promise<string[]>;
-  pruneRecentProjects: () => Promise<string[]>;
-  reseedTemplates: (projectPath: string) => Promise<{ success: boolean }>;
-  seedGlobalTemplates: (baseDir?: string) => Promise<{ success: boolean; message?: string }>;
-  
-  // Git operations
-  gitInit: (projectPath: string) => Promise<void>;
-  gitStatus: (projectPath: string) => Promise<any>;
-  gitCommit: (projectPath: string, message: string, files?: string[]) => Promise<void>;
-  gitPush: (projectPath: string) => Promise<void>;
-  gitPull: (projectPath: string) => Promise<void>;
-  gitGetBranches: (projectPath: string) => Promise<Array<{ name: string; is_current: boolean; is_remote: boolean }>>;
-  gitGetCommits: (projectPath: string, limit?: number) => Promise<Array<{ sha: string; author: string; email: string; date: string; message: string }>>;
-  gitCreateBranch: (projectPath: string, branchName: string) => Promise<void>;
-  gitSwitchBranch: (projectPath: string, branchName: string) => Promise<void>;
-  gitGetDiff: (projectPath: string, filePath?: string) => Promise<string>;
-  gitRevert: (projectPath: string, commitSha: string) => Promise<void>;
-  gitResetHard: (projectPath: string) => Promise<void>;
-  
-  // System operations
-  getAppVersion: () => Promise<string>;
-  openExternal: (url: string) => Promise<void>;
-  showItemInFolder: (path: string) => Promise<void>;
-  openPath: (path: string) => Promise<void>;
-  
-  // Window operations
-  minimizeWindow: () => void;
-  maximizeWindow: () => void;
-  closeWindow: () => void;
-  
-  // Preferences
-  getPreferences: () => Promise<any>;
-  setPreferences: (prefs: any) => Promise<void>;
-  
-  // Export operations
-  exportToPDF: (html: string, options?: any) => Promise<void>;
-  exportToWord: (content: string, options?: any) => Promise<void>;
-  
-  // Backend operations
-  startBackend: () => Promise<{ port: number; pid: number }>;
-  stopBackend: () => Promise<void>;
-  getBackendStatus: () => Promise<{ running: boolean; port?: number; pid?: number }>;
-  
-  // Store operations
-  getStoreValue: (key: string) => Promise<any>;
-  setStoreValue: (key: string, value: any) => Promise<void>;
-  
-  // Events
-  onFileChanged: (callback: (event: IpcRendererEvent, path: string) => void) => () => void;
-  onUpdateAvailable: (callback: (event: IpcRendererEvent, info: any) => void) => () => void;
-  onProjectOpened: (callback: (event: IpcRendererEvent, path: string) => void) => () => void;
-  onBackendLog: (callback: (event: IpcRendererEvent, log: string) => void) => () => void;
-  
-  // Menu events
-  onMenuNewProject: (callback: () => void) => () => void;
-  onMenuOpenProject: (callback: () => void) => () => void;
-  onMenuSettings: (callback: () => void) => () => void;
-  onMenuHelpDocumentation: (callback: () => void) => () => void;
-  
-  // For Help View
-  listDocs: () => Promise<DocFile[]>;
-  readDocContent: (fileName: string) => Promise<string>;
-  
-  // File watching
-  watchProject: (callback: (event: any) => void) => void;
-  unwatchProject: () => void;
-  
-  // Graph operations (new)
-  updateNodeMetadata: (filePath: string, metadataChanges: Record<string, any>) => Promise<void>;
-  loadGraphData: () => Promise<{ nodes: any[], edges: any[] }>;
-  createNodeFile: (initialNodeData: Partial<any>) => Promise<any | null>;
-  deleteNodeFile: (relativeFilePath: string) => Promise<void>;
-  createNodeFromTemplateFile: (args: { templateRelativePath: string, newNodeName: string, newParentRelativePath: string, initialMetadata: Record<string, any> }) => Promise<any>;
-}
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
-const electronAPI = {
+const electronAPI: ElectronAPI = {
   // File operations
-  openFile: () => ipcRenderer.invoke('dialog:openFile'),
   openDirectory: () => ipcRenderer.invoke('dialog:openDirectory'),
   saveFile: (content: string) => ipcRenderer.invoke('dialog:saveFile', content),
   saveJsonFile: (defaultName: string, jsonText: string) => ipcRenderer.invoke('dialog:saveJson', defaultName, jsonText),
   readFile: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
-  readFileBinary: (filePath: string) => ipcRenderer.invoke('fs:readFileBinary', filePath),
   writeFile: (filePath: string, content: string) => ipcRenderer.invoke('fs:writeFile', filePath, content),
   writeFileBinary: (filePath: string, uint8Array: Uint8Array) => ipcRenderer.invoke('fs:writeFileBinary', filePath, uint8Array),
+  readFileBinary: (filePath: string) => ipcRenderer.invoke('fs:readFileBinary', filePath),
   readDirectory: (dirPath: string) => ipcRenderer.invoke('fs:readDirectory', dirPath),
+  statFiles: (paths: string[]) => ipcRenderer.invoke('fs:statFiles', paths),
   createDirectory: (dirPath: string) => ipcRenderer.invoke('fs:createDirectory', dirPath),
   deleteFile: (filePath: string) => ipcRenderer.invoke('fs:deleteFile', filePath),
   downloadFile: (filePath: string, originalName: string) => ipcRenderer.invoke('fs:downloadFile', filePath, originalName),
@@ -134,6 +31,8 @@ const electronAPI = {
   pruneRecentProjects: () => ipcRenderer.invoke('project:pruneRecent'),
   reseedTemplates: (projectPath: string) => ipcRenderer.invoke('project:reseedTemplates', projectPath),
   seedGlobalTemplates: (baseDir?: string) => ipcRenderer.invoke('templates:seedGlobalDefaults', baseDir),
+  describeTemplateDefaults: (baseDir?: string) => ipcRenderer.invoke('templates:describeDefaults', baseDir),
+  restoreTemplateDefaults: (baseDir?: string, paths?: string[]) => ipcRenderer.invoke('templates:restoreDefaults', baseDir, paths),
   
   // Git operations
   gitInit: (projectPath: string) => ipcRenderer.invoke('git:init', projectPath),
@@ -155,23 +54,18 @@ const electronAPI = {
   showItemInFolder: (path: string) => ipcRenderer.invoke('shell:showItemInFolder', path),
   // Fallback to open arbitrary paths (folders/files)
   openPath: (path: string) => ipcRenderer.invoke('shell:openPath', path),
-  
-  // Window operations
-  minimizeWindow: () => ipcRenderer.send('window:minimize'),
-  maximizeWindow: () => ipcRenderer.send('window:maximize'),
-  closeWindow: () => ipcRenderer.send('window:close'),
+  // File.path was removed in Electron 32; webUtils is the supported replacement
+  getPathForFile: (file: File) => {
+    try { return webUtils.getPathForFile(file); } catch { return ''; }
+  },
   
   // Preferences
   getPreferences: () => ipcRenderer.invoke('preferences:get'),
   setPreferences: (prefs: any) => ipcRenderer.invoke('preferences:set', prefs),
-  
-  // Export operations
-  exportToPDF: (html: string, options?: any) => ipcRenderer.invoke('export:pdf', html, options),
-  exportToWord: (content: string, options?: any) => ipcRenderer.invoke('export:word', content, options),
+  getDataLocations: () => ipcRenderer.invoke('preferences:dataLocations'),
+  relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   
   // Backend operations
-  startBackend: () => ipcRenderer.invoke('backend:start'),
-  stopBackend: () => ipcRenderer.invoke('backend:stop'),
   getBackendStatus: () => ipcRenderer.invoke('backend:status'),
   
   // Store operations
@@ -179,24 +73,20 @@ const electronAPI = {
   setStoreValue: (key: string, value: any) => ipcRenderer.invoke('set-store-value', key, value),
   
   // Events with proper cleanup
-  onFileChanged: (callback: (event: IpcRendererEvent, path: string) => void) => {
-    ipcRenderer.on('file:changed', callback);
-    return () => ipcRenderer.removeListener('file:changed', callback);
-  },
-  onUpdateAvailable: (callback: (event: IpcRendererEvent, info: any) => void) => {
-    ipcRenderer.on('update:available', callback);
-    return () => ipcRenderer.removeListener('update:available', callback);
-  },
   // Manual update check
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   onProjectOpened: (callback: (event: IpcRendererEvent, path: string) => void) => {
     ipcRenderer.on('project:opened', callback);
     return () => ipcRenderer.removeListener('project:opened', callback);
   },
-  onBackendLog: (callback: (event: IpcRendererEvent, log: string) => void) => {
+  onBackendLog: (callback: (event: IpcRendererEvent, entry: BackendLogEntry) => void) => {
     ipcRenderer.on('backend:log', callback);
     return () => ipcRenderer.removeListener('backend:log', callback);
   },
+  getBackendLog: () => ipcRenderer.invoke('backendLog:get'),
+  clearBackendLog: () => ipcRenderer.invoke('backendLog:clear'),
+  saveBackendLog: () => ipcRenderer.invoke('backendLog:save'),
+  openBackendLogFolder: () => ipcRenderer.invoke('backendLog:openFolder'),
   
   // Menu events
   onMenuNewProject: (callback: () => void) => {
@@ -223,18 +113,17 @@ const electronAPI = {
   // For Help View
   listDocs: () => ipcRenderer.invoke('docs:list'),
   readDocContent: (fileName: string) => ipcRenderer.invoke('docs:read', fileName),
+  readDocImage: (imageName: string) => ipcRenderer.invoke('docs:image', imageName),
   
   // Dependency checker
   checkDependencies: () => ipcRenderer.invoke('dependencies:check'),
   openInstallUrl: (url: string) => ipcRenderer.invoke('dependencies:openInstallUrl', url),
   
   // File watching
-  watchProject: (callback: (event: any) => void) => {
-    ipcRenderer.on('file:changed', callback);
-  },
-  
-  unwatchProject: () => {
-    ipcRenderer.removeAllListeners('file:changed');
+  watchProject: (callback: (change: FileChangeEvent) => void) => {
+    const listener = (_event: IpcRendererEvent, change: FileChangeEvent) => callback(change);
+    ipcRenderer.on('file:changed', listener);
+    return () => ipcRenderer.removeListener('file:changed', listener);
   },
   
   // Graph operations (new)
@@ -243,7 +132,7 @@ const electronAPI = {
   createNodeFile: (initialNodeData: Partial<any>) => ipcRenderer.invoke('graph:createNodeFile', initialNodeData),
   deleteNodeFile: (relativeFilePath: string) => ipcRenderer.invoke('graph:deleteNodeFile', relativeFilePath),
   createNodeFromTemplateFile: (args: { templateRelativePath: string, newNodeName: string, newParentRelativePath: string, initialMetadata: Record<string, any> }) => ipcRenderer.invoke('graph:createNodeFromTemplateFile', args),
-} as ElectronAPI;
+};
 
 // Securely expose the API to the renderer process
 if (process.contextIsolated) {

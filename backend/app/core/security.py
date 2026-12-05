@@ -2,12 +2,13 @@
 Security utilities
 """
 
+import logging
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.models import User
-from app.database import get_db
+from app.db.session import get_db
 from datetime import datetime, timedelta
 from typing import Optional, Any
 from jose import jwt, JWTError
@@ -17,8 +18,8 @@ from app.core.config import settings
 import re
 import secrets
 from app.db.redis_client import get_redis_client
-import redis
 
+logger = logging.getLogger(__name__)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -174,18 +175,6 @@ async def get_current_user_optional(
     return user
 
 
-async def get_current_active_superuser(
-    current_user: User = Depends(get_current_user),
-) -> User:
-    """Get current active superuser."""
-    if not current_user.is_superuser:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not enough permissions"
-        )
-    return current_user
-
-
 def create_access_token(subject: str | Any) -> str:
     """Create an access token with expiration."""
     expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -220,7 +209,7 @@ async def add_jti_to_blacklist(jti: str, expires_delta: timedelta):
     except Exception as e:
         # Log this error, but don't let blacklist failure break the main flow if possible
         # Depending on policy, you might want to be stricter.
-        print(f"Error adding JTI {jti} to blacklist: {e}")
+        logger.warning('Error adding JTI %s to blacklist: %s', jti, e)
 
 async def is_jti_blacklisted(jti: str) -> bool:
     """Check if a JTI is in the blacklist in Redis."""
@@ -228,7 +217,7 @@ async def is_jti_blacklisted(jti: str) -> bool:
         r = get_redis_client()
         return await r.exists(f"{JRL_PREFIX}{jti}") > 0
     except Exception as e:
-        print(f"Error checking JTI {jti} in blacklist: {e}")
+        logger.warning('Error checking JTI %s in blacklist: %s', jti, e)
         # Fail safe: if Redis check fails, consider the token not blacklisted to avoid DoS
         # Or, depending on strictness, could treat as blacklisted / raise error.
         return False

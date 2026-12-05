@@ -6,16 +6,18 @@ from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 import logging
 import os
 import yaml
 from pathlib import Path
 # import os # No longer directly needed here
 
-from app.database import get_db
+from app.db.session import get_db
 from app.models import Project
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse # GitConfigBase removed as initialize_project returns it
 from app.services.git_service import GitService
+from app.services.project_readme import write_project_readme
 from app.core.config import settings
 # from app.services.node_service import NodeService # No longer needed
 from app.core.security import get_current_user
@@ -23,6 +25,16 @@ from app.models import User
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def merge_tasks_settings(existing: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge a (possibly partial) tasks-settings update into the saved settings.
+
+    Keys in ``incoming`` replace saved values; keys it omits are kept, so saving one setting
+    never resets another. A key sent as ``None`` is removed (back to its default).
+    """
+    merged = {**(existing or {}), **(incoming or {})}
+    return {key: value for key, value in merged.items() if value is not None}
 
 # get_git_service factory is removed
 
@@ -93,6 +105,8 @@ async def create_project(
 
     # 4. Instantiate GitService with the persisted project model (which now has an ID)
     git_service = GitService(project=db_project)
+    # initialize_project edits git_config in place, so keep a copy to tell whether it changed
+    git_config_before = dict(db_project.git_config or {})
     
     # 5. Initialize the project repository. This creates files/folders and may update git_config 
     #    (e.g., resolve to an absolute path, or set a default path if none was provided).
@@ -101,9 +115,10 @@ async def create_project(
     
     # 6. If git_config was changed by the service (e.g. path resolved or defaulted),
     #    update the project in the database.
-    if db_project.git_config != updated_git_config_schema.dict():
-        logger.info(f"Git config changed during initialization. Old: {db_project.git_config}, New: {updated_git_config_schema.dict()}")
+    if git_config_before != updated_git_config_schema.dict():
+        logger.info(f"Git config changed during initialization. Old: {git_config_before}, New: {updated_git_config_schema.dict()}")
         db_project.git_config = updated_git_config_schema.dict()
+        flag_modified(db_project, 'git_config')
         await db.commit()
         await db.refresh(db_project) # Refresh again after update
         logger.info(f"Project '{db_project.name}' (ID: {db_project.id}) git_config updated in DB.")
@@ -113,7 +128,7 @@ async def create_project(
     # NodeService calls for creating initial folders/templates are removed 
     # as GitService.initialize_project() now handles this.
     
-    # 7. Seed project with global templates (templates tree + README copied as-is) if available
+    # 7. Seed project with global templates (node and compiler templates) if available; GitService wrote the README
     try:
         project_path = db_project.git_config.get('path') or ''
         if project_path and os.path.isdir(settings.GLOBAL_TEMPLATES_DIR or ''):
@@ -247,7 +262,7 @@ async def get_project_settings(
             settings = yaml.safe_load(f)
         return {"settings": settings or {}}
     except Exception as e:
-        logger.error(f"Error reading project settings: {e}")
+        logger.exception("Error reading project settings: %s", e)
         raise HTTPException(status_code=500, detail="Error reading project settings")
 
 
@@ -288,7 +303,7 @@ async def update_project_settings(
         
         return {"message": "Project settings updated successfully"}
     except Exception as e:
-        logger.error(f"Error updating project settings: {e}")
+        logger.exception("Error updating project settings: %s", e)
         raise HTTPException(status_code=500, detail="Error updating project settings")
 
 
@@ -315,18 +330,11 @@ async def reseed_project_templates(
 
     try:
         import shutil
-        # README: copy from global templates if present (prefer projects/ then project/), overwrite existing
+        # README: write it only if the project has none, with the name and description filled in
         try:
-            candidates = [
-                os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'projects', 'README.md'),
-                os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'project', 'README.md'),
-            ]
-            for c in candidates:
-                if os.path.exists(c):
-                    shutil.copy2(c, os.path.join(project_path, 'README.md'))
-                    break
+            write_project_readme(project_path, project.name, project.description)
         except Exception as e:
-            logger.warning(f"Failed to copy README during reseed: {e}")
+            logger.warning(f"Failed to write README during reseed: {e}")
 
         # templates tree from global store
         src_templates = os.path.join(settings.GLOBAL_TEMPLATES_DIR, 'templates')
@@ -365,7 +373,7 @@ async def reseed_project_templates(
 
         return {"message": "Templates re-seeded (overwrote existing files)"}
     except Exception as e:
-        logger.error(f"Re-seed templates failed: {e}")
+        logger.exception("Re-seed templates failed: %s", e)
         raise HTTPException(status_code=500, detail="Failed to re-seed templates")
 
 
@@ -405,7 +413,7 @@ async def get_compiler_settings(
         compiler_settings = settings.get('compiler', {})
         return {"compiler": compiler_settings}
     except Exception as e:
-        logger.error(f"Error reading compiler settings: {e}")
+        logger.exception("Error reading compiler settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error reading compiler settings"
@@ -482,7 +490,7 @@ async def get_tasks_settings(
         return {"tasks": tasks_response}
 
     except Exception as e:
-        logger.error(f"Error reading tasks settings: {e}")
+        logger.exception("Error reading tasks settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error reading tasks settings"
@@ -507,7 +515,7 @@ async def update_tasks_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Update tasks-specific settings (Kanban columns). Also mirror to legacy 'threads' key."""
+    """Update tasks settings. Partial updates are merged; also mirror to legacy 'threads' key."""
     # Get project to verify access
     result = await db.execute(
         select(Project)
@@ -541,9 +549,11 @@ async def update_tasks_settings(
         else:
             settings = {}
 
-        # Update tasks settings and mirror to legacy
-        settings['tasks'] = tasks_settings
-        settings['threads'] = tasks_settings
+        # Merge into the saved tasks settings (same legacy fallback as the GET) and mirror
+        existing = settings.get('tasks') or settings.get('threads') or {}
+        merged = merge_tasks_settings(existing, tasks_settings)
+        settings['tasks'] = merged
+        settings['threads'] = merged
 
         # Write back to file
         with open(settings_file, 'w', encoding='utf-8') as f:
@@ -555,7 +565,7 @@ async def update_tasks_settings(
         return {"message": "Tasks settings updated successfully"}
 
     except Exception as e:
-        logger.error(f"Error updating tasks settings: {e}")
+        logger.exception("Error updating tasks settings: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Error updating tasks settings"
@@ -621,5 +631,5 @@ async def update_compiler_settings(
         
         return {"message": "Compiler settings updated successfully"}
     except Exception as e:
-        logger.error(f"Error updating compiler settings: {e}")
+        logger.exception("Error updating compiler settings: %s", e)
         raise HTTPException(status_code=500, detail="Error updating compiler settings") 

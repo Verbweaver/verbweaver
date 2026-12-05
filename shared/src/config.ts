@@ -1,16 +1,23 @@
 /**
- * Configuration utility for handling environment variables
+ * Backend URL resolution for the desktop (Electron) and web builds
  */
 
-// Detect if running in Electron
-const isElectron = (): boolean => {
+/** True when running inside the Electron desktop app (preload exposes window.electronAPI). */
+export const isElectron = (): boolean => {
   return typeof window !== 'undefined' && (window as any).electronAPI !== undefined;
 };
+
+/** Development overrides for the web build, from VITE_API_URL / VITE_WS_URL. */
+export interface WebUrlOverrides {
+  apiUrl?: string;
+  wsUrl?: string;
+}
 
 export class ConfigManager {
   private static instance: ConfigManager;
   private backendUrl: string | null = null;
   private wsUrl: string | null = null;
+  private webOverrides: WebUrlOverrides = {};
 
   private constructor() {}
 
@@ -19,6 +26,14 @@ export class ConfigManager {
       ConfigManager.instance = new ConfigManager();
     }
     return ConfigManager.instance;
+  }
+
+  /**
+   * Shared is compiled by tsc, so it can't read import.meta.env itself; the frontend
+   * passes the Vite variables in at startup. They only apply to web development on localhost.
+   */
+  setWebOverrides(overrides: WebUrlOverrides): void {
+    this.webOverrides = { ...overrides };
   }
 
   async initializeForElectron(): Promise<void> {
@@ -92,12 +107,11 @@ export class ConfigManager {
       return '/api/v1';
     }
     
-    // For web development, use environment variables or default
-    // Check for Vite environment variables (import.meta.env)
-    if (typeof window !== 'undefined' && (window as any).import?.meta?.env?.VITE_API_URL) {
-      return (window as any).import.meta.env.VITE_API_URL;
+    // For web development, use the Vite override if set
+    if (this.webOverrides.apiUrl) {
+      return this.webOverrides.apiUrl;
     }
-    
+
     // Fallback to default development URL
     return 'http://localhost:8000/api/v1';
   }
@@ -114,12 +128,11 @@ export class ConfigManager {
       return `${protocol}//${window.location.host}/ws`;
     }
     
-    // For web development, use environment variables or default
-    // Check for Vite environment variables (import.meta.env)
-    if (typeof window !== 'undefined' && (window as any).import?.meta?.env?.VITE_WS_URL) {
-      return (window as any).import.meta.env.VITE_WS_URL;
+    // For web development, use the Vite override if set
+    if (this.webOverrides.wsUrl) {
+      return this.webOverrides.wsUrl;
     }
-    
+
     // Fallback to default development URL
     return 'ws://localhost:8000/ws';
   }
@@ -140,33 +153,7 @@ if (typeof window !== 'undefined' && isElectron()) {
   }, 100);
 }
 
-/**
- * Shared configuration values
- */
-export const config = {
-  // API configuration - these will be overridden by ConfigManager
-  api: {
-    get baseUrl() { return configManager.getApiBaseUrl(); },
-    get wsUrl() { return configManager.getWsUrl(); },
-    timeout: 30000,
-  },
-  
-  // Default values
-  defaults: {
-    theme: 'dark' as const,
-    editorFontSize: 14,
-    autoSaveInterval: 30000, // 30 seconds
-  },
-  
-  // Feature flags
-  features: {
-    collaboration: false,
-    aiAssistant: false,
-    advancedExport: true,
-  },
-};
-
-// Legacy helper functions for backward compatibility
+// Helper functions
 export function getApiUrl(): string {
   return configManager.getApiBaseUrl();
 }

@@ -1,9 +1,10 @@
-import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useEffect, useRef } from 'react'
 import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
 import Dashboard from './pages/Dashboard'
 import Editor from './pages/Editor'
+import Viewer from './pages/Viewer'
 import Graph from './pages/Graph'
 import Tasks from './views/TasksView'
 import Version from './pages/Version'
@@ -21,10 +22,18 @@ import ProjectSettingsPage from './pages/UserSettings/ProjectSettingsPage'
 import TemplatesSettingsPage from './pages/UserSettings/TemplatesSettingsPage'
 import CollaborationSettingsPage from './pages/UserSettings/CollaborationSettingsPage'
 import DependenciesSettingsPage from './pages/UserSettings/DependenciesSettingsPage'
+import ConsoleLogSettingsPage from './pages/UserSettings/ConsoleLogSettingsPage'
 import DependencyChecker from './components/DependencyChecker'
 import { useProjectStore } from './store/projectStore'
 import { useThemeStore } from './store/themeStore'
 import { useAuthStore } from './services/auth'
+import { useTabStore, TabType } from './store/tabStore'
+
+// Legacy /threads/:taskPath URLs. <Navigate to="/tasks/:taskPath"> would not substitute the param.
+function ThreadsRedirect() {
+  const { taskPath } = useParams()
+  return <Navigate to={`/tasks/${encodeURIComponent(taskPath ?? '')}`} replace />
+}
 
 function App() {
   const navigate = useNavigate()
@@ -76,6 +85,10 @@ function App() {
 
   // Global keyboard shortcuts to switch views
   useEffect(() => {
+    // Switch to the view's tab (as the sidebar does), so the tab bar matches the page
+    const openView = (type: TabType, href: string, title: string) => {
+      navigate(useTabStore.getState().openViewTab(type, href, title))
+    }
     const handler = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase()
       const active = document.activeElement as HTMLElement | null
@@ -84,7 +97,7 @@ function App() {
       // Ctrl+Alt+C → Compiler (avoid Chromium's Ctrl+Shift+C conflict)
       if ((e.ctrlKey || e.metaKey) && e.altKey && key === 'c') {
         e.preventDefault()
-        navigate('/compiler')
+        openView('compiler', '/compiler', 'Compiler')
         return
       }
 
@@ -93,30 +106,30 @@ function App() {
       switch (key) {
         case 'e':
           if (isTextInput) return
-          navigate('/editor'); e.preventDefault(); break
+          openView('editor', '/editor', 'Editor'); e.preventDefault(); break
         case 'g':
           if (isTextInput) return
-          navigate('/graph'); e.preventDefault(); break
+          openView('graph', '/graph', 'Graph'); e.preventDefault(); break
         case 'v':
           if (isTextInput) return
-          navigate('/version'); e.preventDefault(); break
+          openView('version', '/version', 'Version Control'); e.preventDefault(); break
         case 't':
           if (isTextInput) return
-          navigate('/tasks'); e.preventDefault(); break
+          openView('tasks', '/tasks', 'Tasks'); e.preventDefault(); break
         case 'h':
           if (isTextInput) return
-          navigate('/help'); e.preventDefault(); break
+          openView('help', '/help', 'Help'); e.preventDefault(); break
         case 's':
           if (isTextInput) return
-          navigate('/settings'); e.preventDefault(); break
+          openView('settings', '/settings', 'Settings'); e.preventDefault(); break
         case 'c':
         case 'm':
         case 'x':
           // Fallbacks for Compiler if Ctrl+Shift is used (may be intercepted by Chromium)
-          navigate('/compiler'); e.preventDefault(); break
+          openView('compiler', '/compiler', 'Compiler'); e.preventDefault(); break
         case 'd':
           if (isTextInput) return
-          navigate('/dashboard'); e.preventDefault(); break
+          openView('dashboard', '/dashboard', 'Dashboard'); e.preventDefault(); break
         default:
           break
       }
@@ -148,12 +161,13 @@ function App() {
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="editor" element={<Editor />} />
           <Route path="editor/:filePath" element={<Editor />} />
+          <Route path="viewer" element={<Viewer />} />
           <Route path="graph" element={<Graph />} />
           <Route path="tasks" element={<Tasks />} />
           <Route path="tasks/:taskPath" element={<Tasks />} />
           {/* Backward compatibility redirects */}
           <Route path="threads" element={<Navigate to="/tasks" replace />} />
-          <Route path="threads/:taskPath" element={<Navigate to="/tasks/:taskPath" replace />} />
+          <Route path="threads/:taskPath" element={<ThreadsRedirect />} />
           <Route path="version" element={<Version />} />
           <Route path="compiler" element={<Compiler />} />
             <Route path="settings" element={<Settings />}>
@@ -164,6 +178,7 @@ function App() {
             <Route path="collaboration" element={<CollaborationSettingsPage />} />
             <Route path="templates" element={<TemplatesSettingsPage />} />
             <Route path="dependencies" element={<DependenciesSettingsPage />} />
+            {window.electronAPI && <Route path="console-log" element={<ConsoleLogSettingsPage />} />}
           </Route>
           <Route path="help" element={<Help />} />
           <Route path="support" element={<Support />} />

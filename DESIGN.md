@@ -57,6 +57,7 @@ The Views are:
 * Graph
 * Tasks
 * Editor
+* Viewer
 * Version Control
 * Compiler
 
@@ -75,6 +76,10 @@ There should be an Appearance section of the settings that lets the user pick be
 The Editor panel allows the user to edit files. This allows the user to write content and designs. The files they are editing are the same files in the Git repository for the Project that are also represented by the Graph view and compose the Tasks. As such, any changes they make in the editor should automatically be reflected in the Graph and in Tasks for project management purposes.
 
 Use the open-source projects "Visual Studio Code" and "Obsidian" as inspiration when designing the interface of the Editor.
+
+##### Viewer
+
+The Viewer lets the user read through a project without the editor. It uses the same file list as the Editor but cannot move, rename, upload or create files. Pages show as their rendered preview. Uploads show inline where possible: images, PDFs and text files. Other files show as a card with ways to open or download them. The Details, Links and Attachments panes are the Editor's, but view-only. Above the file list, a switch shows the open page's headings (Contents) in its place, and choosing one goes to it; the whole side pane can be hidden. The Viewer tab is named after its file. It keeps the reader's place in the page and its layout (side pane hidden or shown, Files or Contents, open folders and headings) across tab switches and restarts. Buttons hand the open page over to the Editor, or to Tasks when the page is a task. The Viewer never changes a file. It is also the natural home for users who may only read a project, should the web version gain project roles.
 
 ##### Graph
 
@@ -119,6 +124,12 @@ The Compiler panel lets you export documents. Choose a tree of nodes within the 
 # Templates
 
 Templates should be stored at the scope of the application. The User can upload template definition files to be able to import them. Projects should be able to import them. When a Project imports a Template, it should be copied into the Project's repository in the `templates` folder. Any templates in a Project's repository are available to that Project.
+
+Templates come in three layers:
+
+- **Shipped defaults** are bundled with Verbweaver (`assets/templates`). Users never edit them; each release replaces them.
+- **Global templates** are the user's own copies, edited on Settings → Templates. New projects and "Re-seed templates into this project" copy from them. Verbweaver adds missing global templates and updates ones the user hasn't changed, but never replaces a template the user edited unless they choose Restore Default or Restore All Defaults.
+- **Project templates** live in each Project's `templates` folder and belong to that Project.
 
 # Documentation
 

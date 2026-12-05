@@ -1,12 +1,13 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { useNodeStore } from '../../store/nodeStore'
-import { TaskState, MarkdownMetadata } from '@verbweaver/shared'
+import { TaskState, TaskPriority, MarkdownMetadata, isElectron } from '@verbweaver/shared'
 import toast from 'react-hot-toast'
 import { useProjectStore } from '../../store/projectStore'
 import { templatesApi, Template } from '../../api/templates'
+import { listProjectTemplates } from '../../api/projectTemplates'
 import { projectsApi } from '../../api/projects'
-import { createNodeFromTemplateDesktop, desktopTemplatesApi } from '../../api/desktop-templates'
+import { createNodeFromTemplateDesktop } from '../../api/desktop-templates'
 
 interface CreateTaskModalProps {
   projectId?: string
@@ -16,14 +17,13 @@ interface CreateTaskModalProps {
 }
 
 // Check if we're in Electron
-const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 
 function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: CreateTaskModalProps) {
   const { currentProjectPath } = useProjectStore()
   const { loadNodes } = useNodeStore()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium')
+  const [priority, setPriority] = useState<TaskPriority>('medium')
   const [dueDate, setDueDate] = useState('')
   const [startDate, setStartDate] = useState('')
   const [assignee, setAssignee] = useState('')
@@ -72,15 +72,8 @@ function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: 
     const loadTemplates = async () => {
       try {
         setIsLoadingTemplates(true)
-        if (isElectron && currentProjectPath) {
-          const list = await desktopTemplatesApi.listTemplates(currentProjectPath)
-          setTemplates(list)
-        } else if (!isElectron && projectId) {
-          const list = await templatesApi.listTemplates(projectId)
-          setTemplates(list)
-        } else {
-          setTemplates([])
-        }
+        const list = await listProjectTemplates(currentProjectPath, projectId)
+        setTemplates(list ?? [])
       } catch (e) {
         console.error('Failed to load templates', e)
         setTemplates([])
@@ -129,25 +122,26 @@ function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: 
         tags: tags ? tags.split(',').map(t => t.trim()).filter(Boolean) : [],
         task: {
           status: (selectedStatus || defaultStatus) as TaskState,
-          priority: priority as 'low' | 'medium' | 'high',
+          priority,
           assignee: assignee || undefined,
           // Store date-only string to match the rest of the app and avoid timezone issues
           dueDate: dueDate ? dueDate : undefined,
           startDate: startDate ? startDate : undefined,
-          levelOfEffort: levelOfEffort ? Number(levelOfEffort) : undefined,
+          // Free text, saved as typed (same as the task details window)
+          levelOfEffort: levelOfEffort.trim() ? levelOfEffort.trim().slice(0, 100) : undefined,
           completedDate: undefined
         }
       }
 
       // Desktop
-      if (isElectron && currentProjectPath && window.electronAPI) {
+      if (isElectron() && currentProjectPath && window.electronAPI) {
         await createNodeFromTemplateDesktop(
           selectedTemplatePath,
           title,
           'nodes',
           initialMetadata
         )
-      } else if (!isElectron && projectId) {
+      } else if (!isElectron() && projectId) {
         // Web: use templates API
         const templateName = selectedTemplatePath
           .replace(/^templates\//, '')
@@ -253,12 +247,13 @@ function CreateTaskModal({ projectId, defaultStatus, onClose, defaultDueDate }: 
               <label className="block text-sm font-medium mb-1">Priority</label>
               <select
                 value={priority}
-                onChange={(e) => setPriority(e.target.value as any)}
+                onChange={(e) => setPriority(e.target.value as TaskPriority)}
                 className="w-full px-3 py-2 border border-input rounded-md bg-background"
               >
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
+                <option value="urgent">Urgent</option>
               </select>
             </div>
           </div>

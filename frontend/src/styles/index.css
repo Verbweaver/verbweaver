@@ -24,6 +24,10 @@
     --input: 214.3 31.8% 91.4%;
     --ring: 222.2 84% 4.9%;
     --radius: 0.5rem;
+    /* Tasks > Charts: Gantt bars, burndown actual line, burndown ideal line */
+    --chart-bar: 217 91% 60%;
+    --chart-actual: 160 84% 39%;
+    --chart-ideal: 38 92% 50%;
   }
 
   .dark {
@@ -46,6 +50,9 @@
     --border: 217.2 32.6% 17.5%;
     --input: 217.2 32.6% 17.5%;
     --ring: 212.7 26.8% 83.9%;
+    --chart-bar: 217 91% 60%;
+    --chart-actual: 160 84% 39%;
+    --chart-ideal: 38 92% 50%;
   }
 }
 
@@ -95,6 +102,25 @@
 .react-flow__handle {
   width: 8px;
   height: 8px;
+}
+
+/* React Flow 12 draws its zoom controls, minimap and credit link in fixed light colours, with
+   control icons inheriting our text colour, so they went blank in dark themes (#149). Take the
+   colours from the app theme instead so every theme (including custom ones) works. */
+.react-flow {
+  --xy-controls-button-background-color: hsl(var(--card));
+  --xy-controls-button-background-color-hover: hsl(var(--accent));
+  --xy-controls-button-color: hsl(var(--card-foreground));
+  --xy-controls-button-color-hover: hsl(var(--accent-foreground));
+  --xy-controls-button-border-color: hsl(var(--border));
+  --xy-controls-box-shadow: 0 0 0 1px hsl(var(--border));
+  --xy-minimap-background-color: hsl(var(--card));
+  --xy-minimap-mask-background-color: hsl(var(--muted) / 0.6);
+  --xy-attribution-background-color: hsl(var(--background) / 0.6);
+}
+
+.react-flow__attribution a {
+  color: hsl(var(--muted-foreground));
 }
 
 /* Animations */

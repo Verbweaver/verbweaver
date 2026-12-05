@@ -2,17 +2,20 @@
 Git service for repository operations
 """
 
+import logging
 import os
 import subprocess
-from typing import Dict, Any, List, Optional
+from typing import List, Optional
 from pathlib import Path
 import aiofiles
-import asyncio
 import shutil # Added for directory deletion
 
 from app.schemas.project import GitConfigBase
 from app.models import Project
 from app.core.config import settings
+from app.services.project_readme import write_project_readme
+
+logger = logging.getLogger(__name__)
 
 
 class GitService:
@@ -65,7 +68,7 @@ class GitService:
                 subprocess.run(['git', 'init', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
             except subprocess.CalledProcessError:
                 # Fallback for older Git versions: legacy init, then create main branch
-                init_result = subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
+                subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
                 # Best-effort branch switch/creation to main; ignore errors so we don't block project creation
                 try:
                     subprocess.run(['git', 'checkout', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
@@ -118,38 +121,24 @@ Thumbs.db
                         for file in files:
                             shutil.copy2(Path(root) / file, target_dir / file)
             except Exception as e:
-                print(f"Warning: failed to seed default templates: {e}")
+                logger.warning('Failed to seed default templates: %s', e)
 
-            # Copy README from global templates (prefer projects/ then project/) and substitute placeholders
+            # README from the global templates (projects/ then project/), else the built-in default
             try:
-                candidates = [
-                    Path(settings.GLOBAL_TEMPLATES_DIR) / 'projects' / 'README.md',
-                    Path(settings.GLOBAL_TEMPLATES_DIR) / 'project' / 'README.md',
-                ]
-                for c in candidates:
-                    if c.exists():
-                        try:
-                            tmpl = c.read_text(encoding='utf-8')
-                            name = self.project.name or 'Project'
-                            desc = (self.project.description or '').strip()
-                            content = tmpl.replace('{{ PROJECT_NAME }}', name).replace('{{ PROJECT_DESCRIPTION }}', desc)
-                            (repo_path_obj / 'README.md').write_text(content, encoding='utf-8')
-                        except Exception:
-                            # If substitution fails, copy raw file
-                            shutil.copy2(str(c), str(repo_path_obj / 'README.md'))
-                        break
+                # Keep an existing README: the desktop app writes its own before registering the project
+                write_project_readme(repo_path_obj, self.project.name, self.project.description)
             except Exception as e:
-                print(f"Warning: failed to copy README template: {e}")
+                logger.warning('Failed to write README: %s', e)
 
             # Stage and commit all initial files (includes README/templates)
             subprocess.run(['git', 'add', '.'], cwd=str(repo_path_obj), check=True, capture_output=True)
             subprocess.run(['git', 'commit', '-m', 'Initial commit with project structure and Empty template'], cwd=str(repo_path_obj), check=True, capture_output=True)
             
         except subprocess.CalledProcessError as e:
-            print(f"Git initialization or initial commit failed: {e.stdout.decode() if e.stdout else ''} {e.stderr.decode() if e.stderr else ''}")
+            logger.warning('Git initialization or initial commit failed: %s %s', e.stdout.decode() if e.stdout else '', e.stderr.decode() if e.stderr else '')
             # Continue anyway - project can work without git for now
         except Exception as e:
-            print(f"An error occurred during project initialization: {e}")
+            logger.exception('An error occurred during project initialization: %s', e)
             # Decide if to raise or handle
 
         # Return the potentially updated git_config
@@ -159,7 +148,7 @@ Thumbs.db
     async def add_and_commit(self, files: List[str], message: str) -> None:
         """Add files and create a commit"""
         if not self.repo_path:
-            print("No repo_path configured, skipping git add/commit.")
+            logger.info('No repo_path configured, skipping git add/commit.')
             return
         
         try:
@@ -172,17 +161,17 @@ Thumbs.db
             # Commit changes
             subprocess.run(['git', 'commit', '-m', message], cwd=self.repo_path, check=True, capture_output=True)
         except subprocess.CalledProcessError as e:
-            print(f"Git commit failed: {e.stdout.decode() if e.stdout else ''} {e.stderr.decode() if e.stderr else ''}")
+            logger.warning('Git commit failed: %s %s', e.stdout.decode() if e.stdout else '', e.stderr.decode() if e.stderr else '')
             # Continue anyway - changes are still saved to disk
         except ValueError as e: # Can be raised by relative_to if path is not under repo_path
-            print(f"Error making path relative for git add: {e}")
+            logger.warning('Error making path relative for git add: %s', e)
         except Exception as e:
-            print(f"An unexpected error occurred during add_and_commit: {e}")
+            logger.exception('An unexpected error occurred during add_and_commit: %s', e)
     
     async def remove_and_commit(self, files: List[str], message: str) -> None:
         """Remove files and create a commit"""
         if not self.repo_path:
-            print("No repo_path configured, skipping git rm/commit.")
+            logger.info('No repo_path configured, skipping git rm/commit.')
             return
         
         try:
@@ -194,16 +183,16 @@ Thumbs.db
             # Commit changes
             subprocess.run(['git', 'commit', '-m', message], cwd=self.repo_path, check=True, capture_output=True)
         except subprocess.CalledProcessError as e:
-            print(f"Git remove failed: {e.stdout.decode() if e.stdout else ''} {e.stderr.decode() if e.stderr else ''}")
+            logger.warning('Git remove failed: %s %s', e.stdout.decode() if e.stdout else '', e.stderr.decode() if e.stderr else '')
         except ValueError as e:
-            print(f"Error making path relative for git rm: {e}")
+            logger.warning('Error making path relative for git rm: %s', e)
         except Exception as e:
-            print(f"An unexpected error occurred during remove_and_commit: {e}")
+            logger.exception('An unexpected error occurred during remove_and_commit: %s', e)
     
     async def commit_changes(self, message: str, files: Optional[List[str]] = None) -> None:
         """Commit changes with an optional list of files. If no files specified, commits all changes."""
         if not self.repo_path:
-            print("No repo_path configured, skipping git commit.")
+            logger.info('No repo_path configured, skipping git commit.')
             return
         
         try:
@@ -219,16 +208,16 @@ Thumbs.db
             # Commit changes
             subprocess.run(['git', 'commit', '-m', message], cwd=self.repo_path, check=True, capture_output=True)
         except subprocess.CalledProcessError as e:
-            print(f"Git commit failed: {e.stdout.decode() if e.stdout else ''} {e.stderr.decode() if e.stderr else ''}")
+            logger.warning('Git commit failed: %s %s', e.stdout.decode() if e.stdout else '', e.stderr.decode() if e.stderr else '')
         except ValueError as e:
-            print(f"Error making path relative for git add: {e}")
+            logger.warning('Error making path relative for git add: %s', e)
         except Exception as e:
-            print(f"An unexpected error occurred during commit_changes: {e}")
+            logger.exception('An unexpected error occurred during commit_changes: %s', e)
     
     async def delete_project_repository(self) -> None:
         """Delete the project's git repository from the filesystem."""
         if not self.repo_path or not Path(self.repo_path).exists():
-            print(f"Repository path {self.repo_path} not found or not set. Skipping deletion.")
+            logger.warning('Repository path %s not found or not set. Skipping deletion.', self.repo_path)
             return
 
         try:
@@ -238,19 +227,14 @@ Thumbs.db
             is_configured_path = self.project.git_config and self.project.git_config.get('path') == self.repo_path
 
             if not (is_default_location or is_configured_path):
-                 print(f"Error: Attempting to delete a repository outside of expected locations: {self.repo_path}")
+                 logger.error('Attempting to delete a repository outside of expected locations: %s', self.repo_path)
                  # Potentially raise an exception here or just log and return
                  # For now, just preventing deletion.
                  return
 
             shutil.rmtree(self.repo_path)
-            print(f"Successfully deleted repository at {self.repo_path}")
+            logger.info('Successfully deleted repository at %s', self.repo_path)
         except OSError as e:
-            print(f"Error deleting repository at {self.repo_path}: {e}")
+            logger.warning('Error deleting repository at %s: %s', self.repo_path, e)
             # Potentially raise an exception or handle more gracefully
     
-    async def delete_repository(self, git_config: Dict[str, Any]):
-        """Delete a git repository"""
-        # TODO: Implement repository deletion if needed
-        pass 
-
