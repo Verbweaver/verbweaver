@@ -393,6 +393,102 @@ async function gitRepoInfo(dir: string): Promise<{ inRepo: boolean; prefix: stri
   return { inRepo: inside.trim() === 'true', prefix: prefix.trim(), result: r };
 }
 
+// Same text as the backend writes for web projects (backend/app/services/git_service.py)
+const PROJECT_GITIGNORE = `# Verbweaver gitignore
+.verbweaver/cache/
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+# nodes/ and templates/ should NOT be ignored
+# nodes/
+# templates/
+`;
+
+/** Whether a folder is a Verbweaver project. Other repos can have nodes/ or templates/ too. */
+function isVerbweaverProject(dir: string): boolean {
+  return existsSync(join(dir, '.verbweaver'));
+}
+
+/** `git init` with main as the branch. Never rejects: a project can be used without Git. */
+async function initProjectRepo(projectPath: string): Promise<void> {
+  const init = await runGit(projectPath, ['init', '-b', 'main']);
+  if (init.code === 0) return;
+  if (init.spawnError) {
+    console.warn('Git not available or init failed:', init.spawnError);
+    return;
+  }
+  // Git before 2.28 has no "-b"
+  console.warn('git init -b main failed; falling back to legacy init');
+  await runGit(projectPath, ['init']);
+  await runGit(projectPath, ['checkout', '-b', 'main']);
+}
+
+/**
+ * Turn a folder into a Verbweaver project: settings, templates, README and .gitignore, saved as one
+ * Git commit. Only adds what is missing, and commits only the files it added, so anything already in
+ * the folder (such as a clone from GitHub) stays as it was.
+ */
+async function setUpProject(projectPath: string, name: string, description?: string): Promise<void> {
+  const added: string[] = []; // relative to the project, for the commit
+  const addFile = async (rel: string, write: (dst: string) => Promise<void>) => {
+    const dst = join(projectPath, rel);
+    if (existsSync(dst)) return;
+    await mkdir(path.dirname(dst), { recursive: true });
+    await write(dst);
+    added.push(rel);
+  };
+
+  for (const dir of ['.verbweaver', 'templates', 'nodes']) {
+    await mkdir(join(projectPath, dir), { recursive: true });
+  }
+
+  const projectConfig = {
+    name,
+    version: app.getVersion(),
+    created: new Date().toISOString(),
+    verbweaver: { version: app.getVersion(), type: 'project' },
+  };
+  await addFile('.verbweaver/project.json', (dst) => writeFile(dst, JSON.stringify(projectConfig, null, 2), 'utf-8'));
+  await addFile('.gitignore', (dst) => writeFile(dst, PROJECT_GITIGNORE, 'utf-8'));
+
+  // Copy the global templates (Settings → Templates) into the project, after bringing them up
+  // to date with the shipped defaults; fall back to the shipped defaults if there are none
+  const { base, sources } = await prepareGlobalTemplates();
+  try {
+    if (await writeProjectReadme(projectPath, name, description, base, false)) added.push('README.md');
+  } catch (e) {
+    console.warn('Failed to write README from templates:', e);
+  }
+  const addTemplates = async (srcRoot: string, relRoot: string) => {
+    for (const entry of await fs.readdir(srcRoot, { withFileTypes: true })) {
+      const src = join(srcRoot, entry.name);
+      const rel = `${relRoot}/${entry.name}`;
+      if (entry.isDirectory()) await addTemplates(src, rel);
+      else await addFile(rel, (dst) => fs.copyFile(src, dst));
+    }
+  };
+  if (sources.nodes) await addTemplates(sources.nodes, 'templates/nodes');
+  if (sources.compiler) await addTemplates(sources.compiler, 'templates/compiler');
+
+  // Initialize Git, unless the folder is already in a repository (such as a clone from GitHub,
+  // or a subfolder of one): a nested repository there would hide the project from that repo
+  const existingRepo = (await gitRepoInfo(projectPath)).inRepo;
+  if (!existingRepo) await initProjectRepo(projectPath);
+
+  // Failures here don't stop the project from being created. "git add" reports files the user's
+  // .gitignore excludes but still stages the rest.
+  if (added.length === 0) return;
+  const add = await runGit(projectPath, ['add', '--', ...added]);
+  if (add.code !== 0) console.warn('git add failed:', gitErrorMessage(add, projectPath, 'git add'));
+  const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '-z', '--relative', '--', ...added]);
+  const files = staged.code === 0 ? staged.stdout.toString('utf8').split('\0').filter(Boolean) : [];
+  if (files.length === 0) return;
+  const message = existingRepo ? 'Add Verbweaver project' : 'Initial commit';
+  const commit = await runGit(projectPath, ['commit', '-m', message, '--', ...files]);
+  if (commit.code !== 0) console.warn('git commit failed:', gitErrorMessage(commit, projectPath, 'git commit'));
+}
+
 const BACKEND_STARTUP_TIMEOUT = 60000; // 60 seconds
 const REPORT_ISSUE_URL = 'https://github.com/Verbweaver/verbweaver/issues';
 
@@ -1500,126 +1596,8 @@ function setupIpcHandlers() {
       }
       projectPath = path.resolve(projectPath);
 
-      // Create project directory if it doesn't exist
-      if (!existsSync(projectPath)) {
-        await mkdir(projectPath, { recursive: true });
-      }
-      
-      // Create Verbweaver project structure
-      const verbweaverDir = join(projectPath, '.verbweaver');
-      const templatesDir = join(projectPath, 'templates');
-      const nodesDir = join(projectPath, 'nodes');
-      // const tasksDir = join(projectPath, 'tasks'); // REMOVED
-      
-      await mkdir(verbweaverDir, { recursive: true });
-      await mkdir(templatesDir, { recursive: true }); // Ensure templatesDir is created
-      await mkdir(nodesDir, { recursive: true }); // Ensure nodesDir is created
-      // await mkdir(tasksDir, { recursive: true }); // REMOVED
-      
-      // Create project configuration file
-      const projectConfig = {
-        name: projectName,
-        version: app.getVersion(),
-        created: new Date().toISOString(),
-        verbweaver: {
-          version: app.getVersion(),
-          type: "project"
-        }
-      };
-      
-      await writeFile(
-        join(verbweaverDir, 'project.json'),
-        JSON.stringify(projectConfig, null, 2),
-        'utf-8'
-      );
-      
-      // README.md: do not generate; copy from templates if present
+      await setUpProject(projectPath, projectName, projectDescription);
 
-      // Copy the global templates (Settings → Templates) into the project, after bringing them up
-      // to date with the shipped defaults; fall back to the shipped defaults if there are none
-      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
-
-      // README from the global template, else the shipped default. Keep an existing README, e.g.
-      // in a folder cloned from GitHub
-      let readmeWritten = false;
-      try {
-        readmeWritten = await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, false);
-      } catch (e) {
-        console.warn('Failed to write README from templates:', e);
-      }
-
-      async function copyTemplatesRecursive(srcRoot: string, dstRoot: string) {
-        const entries = await fs.readdir(srcRoot, { withFileTypes: true });
-        for (const entry of entries) {
-          const srcPath = path.join(srcRoot, entry.name);
-          if (entry.isDirectory()) {
-            await copyTemplatesRecursive(srcPath, path.join(dstRoot, entry.name));
-          } else {
-            await fs.mkdir(dstRoot, { recursive: true });
-            await fs.copyFile(srcPath, path.join(dstRoot, entry.name));
-          }
-        }
-      }
-
-      if (sources.nodes) await copyTemplatesRecursive(sources.nodes, join(templatesDir, 'nodes'));
-      if (sources.compiler) await copyTemplatesRecursive(sources.compiler, join(templatesDir, 'compiler'));
-
-      // Do not auto-generate Empty.md; only copy templates that exist in defaults
-      
-      // Initialize Git, unless the folder is already in a repository (such as a clone from GitHub,
-      // or a subfolder of one): a nested repository there would hide the project from that repo
-      const repo = await gitRepoInfo(projectPath);
-      const existingRepo = repo.inRepo;
-      if (!existingRepo) await new Promise((resolve) => {
-        // Try to initialize with main as default branch (Git >= 2.28). Fallback to legacy init.
-        const gitInitMain = spawn('git', ['init', '-b', 'main'], { 
-          cwd: projectPath,
-          shell: false 
-        });
-        
-        gitInitMain.on('close', (code: number) => {
-          if (code === 0) {
-            resolve(code);
-            return;
-          }
-          console.warn('git init -b main failed; falling back to legacy init');
-          const gitInit = spawn('git', ['init'], { 
-            cwd: projectPath,
-            shell: false 
-          });
-          gitInit.on('close', () => {
-            const gitCheckout = spawn('git', ['checkout', '-b', 'main'], { 
-              cwd: projectPath,
-              shell: false 
-            });
-            gitCheckout.on('close', () => resolve(code));
-            gitCheckout.on('error', () => resolve(code));
-          });
-          gitInit.on('error', () => resolve(code));
-        });
-        gitInitMain.on('error', (error: Error) => {
-          console.warn('Git not available or init failed:', error);
-          resolve(null); // Resolve even if git is not available
-        });
-      });
-      
-      // Commit only what Verbweaver created, never other files already in the folder or changes
-      // the user had staged. Failures here don't stop the project from being created.
-      try {
-        const ours = ['.verbweaver', 'templates', 'nodes', ...(readmeWritten ? ['README.md'] : [])];
-        const add = await runGit(projectPath, ['add', '--', ...ours]);
-        if (add.code !== 0) console.warn('git add failed:', gitErrorMessage(add, projectPath, 'git add'));
-        const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '-z', '--relative', '--', ...ours]);
-        const files = staged.code === 0 ? staged.stdout.toString('utf8').split('\0').filter(Boolean) : [];
-        if (files.length > 0) {
-          const message = existingRepo ? 'Add Verbweaver project' : 'Initial commit';
-          const commit = await runGit(projectPath, ['commit', '-m', message, '--', ...files]);
-          if (commit.code !== 0) console.warn('git commit failed:', gitErrorMessage(commit, projectPath, 'git commit'));
-        }
-      } catch (error) {
-        console.warn('Git commit failed:', error);
-      }
-      
       // Set current project path in electron-store for the main process
       setCurrentProject(projectPath);
       // Cache userData path for renderer convenience
@@ -1940,6 +1918,22 @@ function setupIpcHandlers() {
       if (!existsSync(projectPath)) {
         throw new Error('Project path does not exist');
       }
+
+      // Opening a project never changes it. Any other folder is only set up if the user agrees (#235)
+      if (!isVerbweaverProject(projectPath)) {
+        const { response } = await showAppMessageBox({
+          type: 'question',
+          title: 'Set Up Project',
+          message: `"${path.basename(projectPath)}" isn't set up as a Verbweaver project yet. Set it up now?`,
+          detail: 'Verbweaver will add its folders, templates and settings, and save them as a new version ' +
+            'in Git. Files already in the folder are kept as they are.',
+          buttons: ['Set Up Project', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (response !== 0) return false;
+        await setUpProject(projectPath, path.basename(projectPath));
+      }
       
       // Set current project path in electron-store for the main process
       setCurrentProject(projectPath);
@@ -1953,7 +1947,7 @@ function setupIpcHandlers() {
       
       // Notify renderer that project is opened so it can update its state
       mainWindow?.webContents.send('project:opened', projectPath);
-      // No explicit return value needed here as renderer handles UI update based on event
+      return true;
     } catch (error) {
       console.error('Failed to open project:', error);
       throw error; // Re-throw to be caught by the renderer

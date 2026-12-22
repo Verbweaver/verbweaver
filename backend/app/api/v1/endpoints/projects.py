@@ -86,6 +86,12 @@ async def create_project(
 ):
     """Create a new project"""
     logger.info(f"Creating project: {project_data.name} for user {current_user.id}")
+
+    if not project_data.initialize and not os.path.isdir(project_data.git_config.path or ''):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Project folder not found"
+        )
     
     # 1. Create Project DB model instance with initial git_config
     db_project = Project(
@@ -102,6 +108,10 @@ async def create_project(
     # 3. Refresh to get all DB-generated fields (like ID, created_at)
     await db.refresh(db_project)
     logger.info(f"Project '{db_project.name}' (ID: {db_project.id}) record created in DB. Initial git_config: {db_project.git_config}")
+
+    # The desktop app registers folders it opens; those must stay exactly as they are (#235)
+    if not project_data.initialize:
+        return db_project
 
     # 4. Instantiate GitService with the persisted project model (which now has an ID)
     git_service = GitService(project=db_project)

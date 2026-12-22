@@ -153,7 +153,7 @@ function Layout() {
         console.log('Selected project:', projectPath)
         
         // Open the project using the Electron API
-        await window.electronAPI.openProject?.(projectPath)
+        if (!(await window.electronAPI.openProject(projectPath))) return
         
         // Update the project store with the current project path. Layout then restores this
         // project's tabs and shows its active tab.

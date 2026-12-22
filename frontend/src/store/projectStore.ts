@@ -44,13 +44,16 @@ interface ProjectState {
   
   loadProjects: () => Promise<void>
   selectProject: (projectId: string) => void
-  setCurrentProjectPath: (path: string, name?: string) => void  // For Electron
+  setCurrentProjectPath: (path: string, name?: string) => Promise<void>  // For Electron
   createProject: (project: Omit<ProjectConfig, 'id' | 'created' | 'modified'>) => Promise<void>
   updateProject: (projectId: string, updates: Partial<ProjectConfig>) => Promise<void>
   deleteProject: (projectId: string) => Promise<void>
   startCollaborationSchedulers: () => Promise<void>
   stopCollaborationSchedulers: () => void
 }
+
+// The project folder being opened right now, if any (see setCurrentProjectPath)
+let opening: { path: string; promise: Promise<void> } | null = null
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
@@ -136,125 +139,137 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
   },
 
-  setCurrentProjectPath: async (path: string, name?: string) => {
-    // For Electron projects, register with backend to get proper UUID
-    const projectName = name || path.split(/[/\\]/).pop() || 'Unknown Project'
-    
-    try {
-      // First, check if this project already exists in the backend by querying all projects
-      let existingProject = null
+  setCurrentProjectPath: (path: string, name?: string) => {
+    // Opening a project calls this twice: from the page that opened it and from the main process's
+    // project:opened event. Share one run, or the project would be registered twice (#235).
+    if (opening?.path === path) return opening.promise
+
+    const open = async () => {
+      // For Electron projects, register with backend to get proper UUID
+      const projectName = name || path.split(/[/\\]/).pop() || 'Unknown Project'
       
       try {
-        // Get all projects from backend to check for existing one
-        const backendProjects = await projectsApi.getProjects()
-        existingProject = backendProjects.find(p => 
-          p.git_config?.type === 'local' && 
-          p.git_config?.path === path
-        )
-      } catch (error) {
-        console.warn('Failed to check existing projects from backend:', error)
-        // Fallback to local check
-        const { projects } = get()
-        existingProject = projects.find(p => 
-          p.gitRepository?.type === 'local' && 
-          p.gitRepository?.path === path
-        )
-      }
-      
-      if (!existingProject) {
-        // Create the project in the backend
-        const gitConfig: GitConfig = {
-          type: 'local',
-          path: path,
-          branch: 'main',
-          autoPush: false
+        // First, check if this project already exists in the backend by querying all projects
+        let existingProject = null
+        
+        try {
+          // Get all projects from backend to check for existing one
+          const backendProjects = await projectsApi.getProjects()
+          existingProject = backendProjects.find(p => 
+            p.git_config?.type === 'local' && 
+            p.git_config?.path === path
+          )
+        } catch (error) {
+          console.warn('Failed to check existing projects from backend:', error)
+          // Fallback to local check
+          const { projects } = get()
+          existingProject = projects.find(p => 
+            p.gitRepository?.type === 'local' && 
+            p.gitRepository?.path === path
+          )
         }
         
-        const projectData: ProjectCreate = {
+        if (!existingProject) {
+          // Create the project in the backend
+          const gitConfig: GitConfig = {
+            type: 'local',
+            path: path,
+            branch: 'main',
+            autoPush: false
+          }
+          
+          const projectData: ProjectCreate = {
+            name: projectName,
+            description: `Local project at ${path}`,
+            git_config: gitConfig,
+            // The main process sets up new projects; opening one must not change it (#235)
+            initialize: false
+          }
+          
+          // Create project via API to get proper UUID
+          const createdProject = await projectsApi.createProject(projectData)
+          
+          // Convert API Project to ProjectConfig format
+          const projectConfig: ProjectConfig = {
+            id: createdProject.id,
+            name: createdProject.name,
+            description: createdProject.description || `Local project at ${path}`,
+            created: createdProject.created_at,
+            modified: createdProject.updated_at || createdProject.created_at,
+            settings: createdProject.settings || {},
+            gitRepository: {
+              url: createdProject.git_config.url || '',
+              branch: createdProject.git_config.branch || 'main',
+              type: createdProject.git_config.type || 'local'
+            }
+          }
+          
+          // Add to local projects list
+          set(state => ({
+            projects: [...state.projects, projectConfig],
+            currentProject: projectConfig,
+            currentProjectPath: path
+          }))
+          
+          existingProject = projectConfig
+          get().stopCollaborationSchedulers()
+          get().startCollaborationSchedulers()
+        } else {
+          const projectConfig = toProjectConfig(existingProject, path)
+
+          // Update local projects list to include this project if not already present
+          set(state => {
+            const existingInLocal = state.projects.find(p => p.id === projectConfig.id)
+            if (!existingInLocal) {
+              return {
+                projects: [...state.projects, projectConfig],
+                currentProject: projectConfig,
+                currentProjectPath: path
+              }
+            } else {
+              return {
+                currentProject: projectConfig,
+                currentProjectPath: path
+              }
+            }
+          })
+          
+          existingProject = projectConfig
+        }
+        
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
+        toast.success(`Opened project: ${projectName}`)
+      } catch (error) {
+        console.error('Failed to register project with backend:', error)
+        // Fallback to the old behavior if backend registration fails
+        const mockProject: ProjectConfig = {
+          id: path, // Use path as ID for Electron projects
           name: projectName,
           description: `Local project at ${path}`,
-          git_config: gitConfig
-        }
-        
-        // Create project via API to get proper UUID
-        const createdProject = await projectsApi.createProject(projectData)
-        
-        // Convert API Project to ProjectConfig format
-        const projectConfig: ProjectConfig = {
-          id: createdProject.id,
-          name: createdProject.name,
-          description: createdProject.description || `Local project at ${path}`,
-          created: createdProject.created_at,
-          modified: createdProject.updated_at || createdProject.created_at,
-          settings: createdProject.settings || {},
+          created: new Date().toISOString(),
+          modified: new Date().toISOString(),
+          settings: {},
           gitRepository: {
-            url: createdProject.git_config.url || '',
-            branch: createdProject.git_config.branch || 'main',
-            type: createdProject.git_config.type || 'local'
+            url: '',
+            branch: 'main',
+            type: 'local'
           }
         }
         
-        // Add to local projects list
-        set(state => ({
-          projects: [...state.projects, projectConfig],
-          currentProject: projectConfig,
-          currentProjectPath: path
-        }))
-        
-        existingProject = projectConfig
-        get().stopCollaborationSchedulers()
-        get().startCollaborationSchedulers()
-      } else {
-        const projectConfig = toProjectConfig(existingProject, path)
-
-        // Update local projects list to include this project if not already present
-        set(state => {
-          const existingInLocal = state.projects.find(p => p.id === projectConfig.id)
-          if (!existingInLocal) {
-            return {
-              projects: [...state.projects, projectConfig],
-              currentProject: projectConfig,
-              currentProjectPath: path
-            }
-          } else {
-            return {
-              currentProject: projectConfig,
-              currentProjectPath: path
-            }
-          }
+        set({ 
+          currentProject: mockProject,
+          currentProjectPath: path 
         })
         
-        existingProject = projectConfig
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
+        toast.error(`Opened project locally: ${projectName} (offline mode)`)
       }
-      
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
-      toast.success(`Opened project: ${projectName}`)
-    } catch (error) {
-      console.error('Failed to register project with backend:', error)
-      // Fallback to the old behavior if backend registration fails
-      const mockProject: ProjectConfig = {
-        id: path, // Use path as ID for Electron projects
-        name: projectName,
-        description: `Local project at ${path}`,
-        created: new Date().toISOString(),
-        modified: new Date().toISOString(),
-        settings: {},
-        gitRepository: {
-          url: '',
-          branch: 'main',
-          type: 'local'
-        }
-      }
-      
-      set({ 
-        currentProject: mockProject,
-        currentProjectPath: path 
-      })
-      
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
-      toast.error(`Opened project locally: ${projectName} (offline mode)`)
     }
+
+    const current = { path, promise: open().finally(() => { if (opening === current) opening = null }) }
+    opening = current
+    return current.promise
   },
 
   createProject: async (projectData: Omit<ProjectConfig, 'id' | 'created' | 'modified'>) => {

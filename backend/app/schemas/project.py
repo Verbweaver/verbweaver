@@ -27,6 +27,8 @@ class ProjectBase(BaseModel):
 class ProjectCreate(ProjectBase):
     """Schema for creating a project"""
     git_config: GitConfigBase
+    # False registers an existing local folder without changing its files or Git history
+    initialize: bool = True
 
 
 class ProjectUpdate(BaseModel):

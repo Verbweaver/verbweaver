@@ -26,7 +26,7 @@ const electronAPI: ElectronAPI = {
   
   // Project operations
   createProject: (name: string, path: string, description?: string): Promise<string> => ipcRenderer.invoke('project:create', name, path, description),
-  openProject: (path: string): Promise<void> => ipcRenderer.invoke('project:open', path),
+  openProject: (path: string): Promise<boolean> => ipcRenderer.invoke('project:open', path),
   getRecentProjects: () => ipcRenderer.invoke('project:getRecent'),
   pruneRecentProjects: () => ipcRenderer.invoke('project:pruneRecent'),
   reseedTemplates: (projectPath: string) => ipcRenderer.invoke('project:reseedTemplates', projectPath),
