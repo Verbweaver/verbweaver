@@ -18,6 +18,31 @@ from app.services.project_readme import write_project_readme
 logger = logging.getLogger(__name__)
 
 
+
+def _inside_work_tree(path: Path) -> bool:
+    """True if `path` is inside an existing Git working tree."""
+    result = subprocess.run(
+        ['git', 'rev-parse', '--is-inside-work-tree'], cwd=str(path), capture_output=True, text=True
+    )
+    return result.returncode == 0 and result.stdout.strip() == 'true'
+
+
+def _commit_paths(repo_path: Path, paths: List[str], message: str) -> None:
+    """Stage `paths` (relative to `repo_path`) and commit exactly the staged files under them.
+
+    Does nothing if none of them has changes. Raises CalledProcessError if git fails.
+    """
+    cwd = str(repo_path)
+    subprocess.run(['git', 'add', '--', *paths], cwd=cwd, check=True, capture_output=True)
+    staged = subprocess.run(
+        ['git', 'diff', '--cached', '--name-only', '-z', '--relative', '--', *paths],
+        cwd=cwd, check=True, capture_output=True,
+    )
+    files = [f for f in staged.stdout.decode('utf-8').split('\0') if f]
+    if files:
+        subprocess.run(['git', 'commit', '-m', message, '--', *files], cwd=cwd, check=True, capture_output=True)
+
+
 class GitService:
     """Service for Git operations"""
     
@@ -61,20 +86,26 @@ class GitService:
                  self.project.git_config['type'] = 'local'
 
 
-        # Initialize git repository
+        # Initialize git repository, unless the folder is already inside one (e.g. a clone from
+        # GitHub, or a subfolder of one): a nested repository would hide the project from it
         try:
-            # Prefer creating repo with main as default branch when supported (Git >= 2.28)
-            try:
-                subprocess.run(['git', 'init', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
-            except subprocess.CalledProcessError:
-                # Fallback for older Git versions: legacy init, then create main branch
-                subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
-                # Best-effort branch switch/creation to main; ignore errors so we don't block project creation
+            # Projects the server keeps under GIT_PROJECTS_ROOT always get their own repository (in
+            # development that root sits inside the Verbweaver source checkout)
+            managed = repo_path_obj.resolve().parent == Path(settings.GIT_PROJECTS_ROOT).resolve()
+            existing_repo = not managed and _inside_work_tree(repo_path_obj)
+            if not existing_repo:
+                # Prefer creating repo with main as default branch when supported (Git >= 2.28)
                 try:
-                    subprocess.run(['git', 'checkout', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
+                    subprocess.run(['git', 'init', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
                 except subprocess.CalledProcessError:
-                    pass
-            
+                    # Fallback for older Git versions: legacy init, then create main branch
+                    subprocess.run(['git', 'init'], cwd=str(repo_path_obj), check=True, capture_output=True)
+                    # Best-effort branch switch/creation to main; ignore errors so we don't block project creation
+                    try:
+                        subprocess.run(['git', 'checkout', '-b', 'main'], cwd=str(repo_path_obj), check=True, capture_output=True)
+                    except subprocess.CalledProcessError:
+                        pass
+
             # Create initial .gitignore
             gitignore_content = """# Verbweaver gitignore
 .verbweaver/cache/
@@ -86,9 +117,12 @@ Thumbs.db
 # nodes/
 # templates/
 """
+            # Keep an existing .gitignore (e.g. one from a cloned repository)
             gitignore_path = repo_path_obj / '.gitignore'
-            async with aiofiles.open(gitignore_path, 'w') as f:
-                await f.write(gitignore_content)
+            gitignore_written = not gitignore_path.exists()
+            if gitignore_written:
+                async with aiofiles.open(gitignore_path, 'w') as f:
+                    await f.write(gitignore_content)
             
             # Create nodes and templates directories
             (repo_path_obj / 'nodes').mkdir(exist_ok=True)
@@ -124,15 +158,23 @@ Thumbs.db
                 logger.warning('Failed to seed default templates: %s', e)
 
             # README from the global templates (projects/ then project/), else the built-in default
+            readme_written = False
             try:
-                # Keep an existing README: the desktop app writes its own before registering the project
-                write_project_readme(repo_path_obj, self.project.name, self.project.description)
+                # Keep an existing README: the desktop app writes its own before registering the
+                # project, and a cloned repository may already have one
+                readme_written = write_project_readme(repo_path_obj, self.project.name, self.project.description)
             except Exception as e:
                 logger.warning('Failed to write README: %s', e)
 
-            # Stage and commit all initial files (includes README/templates)
-            subprocess.run(['git', 'add', '.'], cwd=str(repo_path_obj), check=True, capture_output=True)
-            subprocess.run(['git', 'commit', '-m', 'Initial commit with project structure and Empty template'], cwd=str(repo_path_obj), check=True, capture_output=True)
+            # Commit only what Verbweaver created, never other files already in the folder or
+            # changes the user had staged
+            ours = ['templates', 'nodes']
+            if gitignore_written:
+                ours.append('.gitignore')
+            if readme_written:
+                ours.append('README.md')
+            message = 'Add Verbweaver project' if existing_repo else 'Initial commit with project structure and Empty template'
+            _commit_paths(repo_path_obj, ours, message)
             
         except subprocess.CalledProcessError as e:
             logger.warning('Git initialization or initial commit failed: %s %s', e.stdout.decode() if e.stdout else '', e.stderr.decode() if e.stderr else '')

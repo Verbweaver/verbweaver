@@ -51,10 +51,11 @@ export default function NewProjectDialog({ isOpen, onClose }: NewProjectDialogPr
     try {
       if (isElectron() && window.electronAPI) {
         // Desktop version: Create project with specified path
-        await window.electronAPI.createProject(projectName, projectPath, projectDescription || undefined)
-        
+        // The main process returns the full path it used (e.g. with "~" expanded)
+        const createdPath = await window.electronAPI.createProject(projectName, projectPath, projectDescription || undefined)
+
         // Set the current project path in the store
-        setCurrentProjectPath(projectPath, projectName)
+        setCurrentProjectPath(createdPath || projectPath, projectName)
       } else {
         // Web version: Create project on server
         const gitConfig = {

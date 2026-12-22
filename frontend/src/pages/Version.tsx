@@ -30,6 +30,12 @@ interface FileChange {
   status: 'added' | 'modified' | 'deleted';
 }
 
+/** The message from an IPC error, without Electron's "Error invoking remote method '...': Error:" prefix. */
+function ipcErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+}
+
 export default function VersionControlView() {
   const { currentProject, currentProjectPath } = useProjectStore();
   const { theme } = useThemeStore();
@@ -47,6 +53,8 @@ export default function VersionControlView() {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [isGitInitialized, setIsGitInitialized] = useState(true);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  // Why Git failed, shown above the page (e.g. Git missing, or a folder owned by another user)
+  const [gitError, setGitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (currentProject || currentProjectPath) {
@@ -56,35 +64,42 @@ export default function VersionControlView() {
 
   const loadGitStatus = async () => {
     if (isElectron() && currentProjectPath && window.electronAPI) {
-      // For Electron, use actual Git commands
+      // For Electron, use actual Git commands. Load each part separately so one failing command
+      // doesn't blank the others, and show any failure instead of an empty page.
       setIsLoading(true);
       try {
-        // Get status
-        const status = await window.electronAPI.gitStatus(currentProjectPath);
-        setChanges(status.changes || []);
-        
-        // Get branches
-        const branchList = await window.electronAPI.gitGetBranches(currentProjectPath);
-        setBranches(branchList);
-        const current = branchList.find((b: Branch) => b.is_current);
-        if (current) setCurrentBranch(current.name);
-        
-        // Get commits
-        const commitList = await window.electronAPI.gitGetCommits(currentProjectPath, 50);
-        setCommits(commitList);
-        
-        // If we got here, git is initialized
-        setIsGitInitialized(true);
-      } catch (error: any) {
-        console.error('Failed to load git status:', error);
-        // Check if it's because git is not initialized
-        if (error.message?.includes('not a git repository')) {
-          setIsGitInitialized(false);
+        const api = window.electronAPI;
+        const [status, branchList, commitList] = await Promise.allSettled([
+          api.gitStatus(currentProjectPath),
+          api.gitGetBranches(currentProjectPath),
+          api.gitGetCommits(currentProjectPath, 50),
+        ]);
+
+        setChanges(status.status === 'fulfilled' ? status.value.changes || [] : []);
+        if (branchList.status === 'fulfilled') {
+          setBranches(branchList.value);
+          const current = branchList.value.find((b: Branch) => b.is_current);
+          if (current) setCurrentBranch(current.name);
+        } else {
+          setBranches([]);
         }
-        // Reset state
-        setChanges([]);
-        setBranches([]);
-        setCommits([]);
+        setCommits(commitList.status === 'fulfilled' ? commitList.value : []);
+
+        const failures = [status, branchList, commitList]
+          .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+          .map((r) => ipcErrorMessage(r.reason));
+        if (failures.some((m) => /not a git repository/i.test(m))) {
+          setIsGitInitialized(false);
+          setGitError(null);
+        } else {
+          setIsGitInitialized(true);
+          const message = failures[0] ?? null;
+          if (message) {
+            console.error('Failed to load git status:', failures);
+            if (message !== gitError) toast.error('Version Control could not read this project\'s history');
+          }
+          setGitError(message);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -141,7 +156,7 @@ export default function VersionControlView() {
       }
     } catch (error) {
       console.error('Failed to commit:', error);
-      toast.error('Failed to commit changes');
+      toast.error(`Failed to commit changes: ${ipcErrorMessage(error)}`);
     }
   };
 
@@ -329,7 +344,14 @@ export default function VersionControlView() {
   }
 
   return (
-    <div className="h-full flex">
+    <div className="h-full flex flex-col">
+      {gitError && (
+        <div role="alert" className="m-4 mb-0 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm">
+          <p className="font-medium text-destructive">Version Control can&apos;t read this project&apos;s history</p>
+          <p className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-foreground">{gitError}</p>
+        </div>
+      )}
+    <div className="flex-1 min-h-0 flex">
       {/* Left Panel - Changes */}
       <div className="w-80 border-r bg-background p-4 overflow-y-auto">
         <div className="mb-4 flex items-center justify-between">
@@ -642,12 +664,13 @@ export default function VersionControlView() {
               toast.success('Uncommitted changes discarded');
             } catch (error) {
               console.error('Failed to reset changes:', error);
-              toast.error('Failed to reset changes');
+              toast.error(`Failed to reset changes: ${ipcErrorMessage(error)}`);
             }
           }}
           onCancel={() => setResetConfirmOpen(false)}
         />
       )}
+    </div>
     </div>
   );
 } 
