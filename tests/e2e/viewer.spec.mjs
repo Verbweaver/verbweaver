@@ -87,6 +87,20 @@ const test = base.extend({
         '## Characters', '', filler(40), '',
       ].join('\n')
     );
+    // Every kind of list, each after a paragraph so that none run together
+    await fs.writeFile(
+      path.join(projectPath, 'nodes', 'lists.md'),
+      [
+        '---', 'id: page-lists', 'title: Lists', 'type: node', 'links: []', 'task:', '  status: todo', '---', '',
+        'Numbers', '', '1. one', '2. two', '',
+        'Small letters', '', 'a) one', 'b) two', '',
+        'Capital letters', '', 'A)  one', 'B)  two', '',
+        'Small Roman', '', 'iii. three', 'iv. four', '',
+        'Capital Roman', '', 'I)  one', 'II)  two', '',
+        'Bullets', '', '- one', '    - two', '        - three', '',
+        'Tasks', '', '- [ ] to do', '- [x] done', '',
+      ].join('\n')
+    );
     await fs.writeFile(path.join(projectPath, 'uploads', 'pic.png'), PNG);
     await fs.writeFile(path.join(projectPath, 'uploads', 'doc.pdf'), PDF);
     await fs.writeFile(path.join(projectPath, 'uploads', 'notes.txt'), 'Plain notes text.\n');
@@ -114,6 +128,14 @@ const scrollTop = (win) => preview(win).evaluate((el) => el.scrollTop);
 const selectedTab = (win) => appTabs(win).locator('[role="tab"][aria-selected="true"]');
 const preview = (win) => win.getByTestId('markdown-preview');
 const title = (win) => win.getByTestId('viewer-title');
+/** The marker each list in `root` really shows, once the app's own CSS has been applied. */
+const listMarkers = (root) =>
+  root.locator('ol, ul').evaluateAll((lists) => lists.map((l) => getComputedStyle(l).listStyleType));
+const LIST_MARKERS = [
+  'decimal', 'lower-alpha', 'upper-alpha', 'lower-roman', 'upper-roman', // numbered lists
+  'disc', 'circle', 'square', // bullets, one inside the other
+  'none', // checkboxes stand in for bullets
+];
 
 /** Open a file from the Viewer's file list, opening its folder first if needed. */
 async function openFromTree(win, folder, fileName) {
@@ -176,6 +198,29 @@ test.describe('Viewer', () => {
     await expect(attachments.getByRole('button', { name: 'Open File' })).toBeVisible();
     await expect(attachments.getByRole('button', { name: 'Unattach' })).toHaveCount(0);
     await expect(attachments.getByRole('button', { name: 'Delete File' })).toHaveCount(0);
+  });
+
+  test('lists show their numbers, letters and bullets in the Viewer, Editor and Tasks', async ({ viewer }) => {
+    const { win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'lists.md');
+    await expect(title(win)).toHaveText('Lists');
+    await expect(preview(win).locator('ol').first()).toBeVisible();
+    expect(await listMarkers(preview(win))).toEqual(LIST_MARKERS);
+
+    await win.getByTestId('viewer-open-tasks').click();
+    await win.getByRole('button', { name: 'Node Content Preview' }).click();
+    const taskPreview = win.locator('.prose', { has: win.locator('.markdown-preview') });
+    await expect(taskPreview.locator('ol').first()).toBeVisible();
+    expect(await listMarkers(taskPreview)).toEqual(LIST_MARKERS);
+    await win.locator('.fixed.inset-0.bg-black\\/50 .border-b button').last().click(); // close
+
+    await tab(win, 'Viewer').locator('span').first().click();
+    await win.getByTestId('viewer-open-editor').click();
+    await expect(tab(win, 'lists.md')).toHaveAttribute('aria-selected', 'true');
+    await win.getByTitle('Toggle preview').click();
+    await expect(preview(win).locator('ol').first()).toBeVisible();
+    expect(await listMarkers(preview(win))).toEqual(LIST_MARKERS);
   });
 
   test('links in the page and in Links open the page in the Viewer', async ({ viewer }) => {
