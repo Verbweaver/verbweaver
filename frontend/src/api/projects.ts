@@ -14,6 +14,8 @@ export interface ProjectCreate {
   description?: string
   git_config: GitConfig
   settings?: Record<string, any>
+  /** False registers an existing local folder without changing its files or Git history */
+  initialize?: boolean
 }
 
 export interface ProjectUpdate {

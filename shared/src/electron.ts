@@ -68,7 +68,8 @@ export interface ElectronAPI {
   
   // Project operations
   createProject: (name: string, path: string, description?: string) => Promise<string>;
-  openProject: (path: string) => Promise<void>;
+  /** Resolves to false if the folder isn't a project and the user chose not to set it up. */
+  openProject: (path: string) => Promise<boolean>;
   getRecentProjects: () => Promise<string[]>;
   pruneRecentProjects: () => Promise<string[]>;
   reseedTemplates: (projectPath: string) => Promise<{ success: boolean }>;
