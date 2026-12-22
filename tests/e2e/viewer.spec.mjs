@@ -10,6 +10,7 @@ import path from 'node:path';
 import {
   buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend,
 } from '../../scripts/lib/electron-app.mjs';
+import { checkFilesButtonsStay, DEEP_FOLDERS } from './files-list.mjs';
 
 // A 2x2 red PNG
 const PNG = Buffer.from(
@@ -335,6 +336,15 @@ test.describe('Viewer', () => {
     await expect(selectedTab(win2)).toHaveText(/^Viewer - long\.md/);
     await expect(title(win2)).toHaveText('Long');
     await expect.poll(() => scrollTop(win2)).toBe(place2);
+  });
+
+  test('the file list buttons stay in place as folders are opened (#231)', async ({ viewer }) => {
+    const { win, projectPath } = viewer;
+    await fs.mkdir(path.join(projectPath, 'nodes', ...DEEP_FOLDERS), { recursive: true });
+    await openViewer(win, projectPath);
+    const v = win.getByTestId('viewer');
+    await v.getByRole('button', { name: 'nodes', exact: true }).click();
+    await checkFilesButtonsStay(v, 3);
   });
 
   test('Find in Files keeps every folder, and closing it leaves the list as it was', async ({ viewer }) => {

@@ -903,7 +903,8 @@ function EditorView() {
   if (!filePath && !(isElectron() ? localFilePath : currentFile)) {
     return (
       <div className="h-full flex">
-        {sidebar}
+        {/* A set width, about what the list gets beside an open file, so its content can't resize it (#231) */}
+        <div className="w-1/5 min-w-56 shrink-0">{sidebar}</div>
         <div className="flex-1 flex items-center justify-center bg-background">
           <div className="text-center">
             <FileText className="w-16 h-16 text-muted-foreground mx-auto mb-4" />

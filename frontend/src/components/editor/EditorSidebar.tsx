@@ -673,16 +673,13 @@ Add any additional notes or references here.
   }
 
   return (
-    <div className="h-full bg-muted/30 border-r border-border flex flex-col">
-      {/* Header */}
-      <div className="flex items-center justify-between p-2 border-b border-border">
-        <div>
-          <h3 className="text-sm font-semibold">Files</h3>
-          {selectedFolder && selectedFolder !== 'nodes' && (
-            <p className="text-xs text-muted-foreground">in {selectedFolder}</p>
-          )}
-        </div>
-        <div className="flex items-center gap-1">
+    <div className="h-full bg-muted/30 border-r border-border flex flex-col" data-testid="files-list">
+      {/* Header. The buttons wrap when the pane is narrow, and the selected folder has its own line,
+          so neither can push buttons out of the pane (#231) */}
+      <div className="p-2 border-b border-border">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <h3 className="text-sm font-semibold">Files</h3>
+        <div className="flex flex-wrap items-center" data-testid="files-buttons">
           <button
             onClick={() => setFindOpen(v => !v)}
             className={clsx("p-1 rounded hover:bg-accent", findOpen && "bg-accent")}
@@ -778,6 +775,14 @@ Add any additional notes or references here.
           </button>
           </>}
         </div>
+        </div>
+        {selectedFolder && selectedFolder !== 'nodes' && (
+          <p className="flex mt-1 text-xs text-muted-foreground whitespace-pre" title={selectedFolder} data-testid="files-selected-folder">
+            {/* The parent folders are shortened before the folder's own name */}
+            <span className="truncate min-w-0">in {selectedFolder.slice(0, selectedFolder.lastIndexOf('/') + 1)}</span>
+            <span className="truncate shrink-0 max-w-full">{selectedFolder.slice(selectedFolder.lastIndexOf('/') + 1)}</span>
+          </p>
+        )}
       </div>
 
       {/* Find Bar */}
