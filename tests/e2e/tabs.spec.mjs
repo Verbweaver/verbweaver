@@ -11,6 +11,7 @@ import path from 'node:path';
 import {
   buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend, sleep,
 } from '../../scripts/lib/electron-app.mjs';
+import { checkFilesButtonsStay, DEEP_FOLDERS } from './files-list.mjs';
 
 const test = base.extend({
   tabs: async ({}, use) => {
@@ -330,6 +331,43 @@ test.describe('Tabs', () => {
     });
     expect(missing).toBe(0);
     await expect(inner).toBeVisible();
+  });
+
+  test('the Editor file list buttons stay in place as folders are opened (#231)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await fs.mkdir(path.join(projectPath, 'nodes', ...DEEP_FOLDERS), { recursive: true });
+    await openProject(win, projectPath);
+    await fs.rm(path.join(projectPath, 'README.md'), { force: true });
+    const list = win.getByTestId('files-list');
+    const closeFolders = async () => {
+      for (const name of [...DEEP_FOLDERS].reverse()) await list.getByRole('button', { name, exact: true }).click();
+      await list.getByRole('button', { name: 'nodes', exact: true }).click(); // nodes: no folder line
+      await list.getByRole('button', { name: 'nodes', exact: true }).click();
+    };
+
+    // With no file open
+    await openNav(win, 'Editor');
+    await expect(win.getByText('No File Open')).toBeVisible();
+    await list.getByRole('button', { name: 'nodes', exact: true }).click();
+    const width = (await list.boundingBox()).width;
+    await checkFilesButtonsStay(win, 7);
+    expect((await list.boundingBox()).width).toBe(width);
+    await closeFolders();
+
+    // With a file open
+    await list.getByRole('button', { name: 'alpha.md', exact: true }).click();
+    await expect(editorText(win)).toContainText('Alpha page text.');
+    await checkFilesButtonsStay(win, 7);
+    await closeFolders();
+
+    // With the list as narrow as it goes
+    const before = await list.boundingBox();
+    await win.mouse.move(before.x + before.width + 2, before.y + 300);
+    await win.mouse.down();
+    await win.mouse.move(before.x + 20, before.y + 300, { steps: 5 });
+    await win.mouse.up();
+    await expect.poll(async () => (await list.boundingBox()).width).toBeLessThan(before.width - 20);
+    await checkFilesButtonsStay(win, 7);
   });
 
   test('the Editor file list keeps open folders across tabs and a restart (#232)', async ({ tabs }) => {
