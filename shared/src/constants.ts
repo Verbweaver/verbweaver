@@ -90,6 +90,8 @@ export const STORAGE_KEYS = {
   EDITOR_LINKS_EXPANDED: 'verbweaver_editor_links_expanded',
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
   EDITOR_DETAILS_EXPANDED: 'verbweaver_editor_details_expanded',
+  // Followed by _<project>: folders open in the Editor's Files list
+  EDITOR_OPEN_FOLDERS: 'verbweaver_editor_open_folders',
   VIEWER_LINKS_EXPANDED: 'verbweaver_viewer_links_expanded',
   VIEWER_ATTACHMENTS_EXPANDED: 'verbweaver_viewer_attachments_expanded',
   VIEWER_DETAILS_EXPANDED: 'verbweaver_viewer_details_expanded',

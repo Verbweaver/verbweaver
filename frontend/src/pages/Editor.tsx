@@ -29,6 +29,7 @@ import LinksPane, { NOT_A_NODE_TITLE } from '../components/editor/LinksPane'
 import AttachmentsPane from '../components/editor/AttachmentsPane'
 import { resolveRelativePath } from '../utils/relativeLinks'
 import { usePersistedExpanded } from '../hooks/usePersistedExpanded'
+import { useEditorOpenFolders } from '../hooks/useEditorOpenFolders'
 
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
@@ -145,6 +146,10 @@ function EditorView() {
   const attachedFiles = useMemo(() => getNodeFiles(currentNode), [currentNode])
   const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, linkedNodes.length)
   const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, attachedFiles.length)
+  // Folders open in the Files list, kept when the sidebar is shown again (#232)
+  const projectKey = isElectron() ? currentProjectPath : (currentProject?.id || null)
+  const [openFolders, saveOpenFolders] = useEditorOpenFolders(projectKey)
+  const sidebar = <EditorSidebar key={projectKey ?? ''} initialExpandedDirs={openFolders} onExpandedDirsChange={saveOpenFolders} />
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()
@@ -898,7 +903,7 @@ function EditorView() {
   if (!filePath && !(isElectron() ? localFilePath : currentFile)) {
     return (
       <div className="h-full flex">
-        <EditorSidebar />
+        {sidebar}
         <div className="flex-1 flex items-center justify-center bg-background">
           <div className="text-center">
             <FileText className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
@@ -1259,7 +1264,7 @@ function EditorView() {
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
-          <EditorSidebar />
+          {sidebar}
         </Panel>
         
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
