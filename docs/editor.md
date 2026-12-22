@@ -69,10 +69,15 @@ Verbweaver uses [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdow
 - Another item
   - An item inside it
 
+1. First step
+2. Second step
+
 | Column A | Column B |
 |----------|----------|
 | A1       | B1       |
 ```
+
+Leave a blank line before a list. Without one, it runs into the paragraph above.
 
 **Ctrl+B** makes the selected text bold, **Ctrl+I** makes it italic, and **Ctrl+K** inserts a link.
 
