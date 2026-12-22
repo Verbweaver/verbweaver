@@ -40,9 +40,19 @@ If your project is connected to an online copy, such as one on GitHub:
 
 You can turn on automatic pushing and pulling in **Settings → Collaboration**.
 
+<!-- only: desktop -->
+### Projects in a folder from GitHub
+
+If you create a project in a folder you cloned from GitHub, or in a folder inside one, Verbweaver uses that folder's existing history instead of starting a new one. Version Control lists only the pages in your project folder, and **Push** and **Pull** use the GitHub copy.
+<!-- /only -->
+
 ## Starting over
 
 **Reset** throws away every change since your last saved version, including newly added pages. This can't be undone, so use it with care.
+
+## If Version Control shows an error
+
+If Verbweaver can't read your project's history, a red message at the top of the page explains why, for example that Git isn't installed or that the folder belongs to another user account. Follow the advice in the message, then click the refresh icon.
 
 ## Tips
 
