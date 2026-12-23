@@ -132,6 +132,42 @@ test.describe('Files and templates', () => {
     await expect(plus(win)).toHaveAttribute('title', 'Create node in nodes');
   });
 
+  test('+ creates beside the selected file (#236)', async ({ tpl }) => {
+    const { win } = tpl;
+    const create = async (name) => {
+      await plus(win).click();
+      await win.getByRole('heading', { name: 'Basic', exact: true }).click();
+      await win.locator('#node-name').fill(name);
+      await win.getByRole('button', { name: 'Create Node', exact: true }).click();
+      await expect(tab(win)).toContainText(`${name}.md`);
+    };
+    const file = (name) => list(win).getByRole('button', { name, exact: true });
+    const inPart = () => expect(plus(win)).toHaveAttribute('title', 'Create node in nodes/part');
+
+    await file('second-page.md').click();
+    await inPart();
+    await create('beside');
+    expect(await exists(tpl, 'nodes/part/beside.md')).toBe(true);
+
+    // Another file, then back by its tab
+    await file('hero.md').click();
+    await expect(plus(win)).toHaveAttribute('title', 'Create node in nodes');
+    await win.getByRole('tab', { name: /^beside\.md/ }).locator('span').first().click();
+    await inPart();
+
+    // Leaving the Editor and coming back
+    await win.getByRole('link', { name: 'Dashboard', exact: true }).first().click();
+    await win.getByRole('tab', { name: /^beside\.md/ }).locator('span').first().click();
+    await inPart();
+    await create('again');
+    expect(await exists(tpl, 'nodes/part/again.md')).toBe(true);
+    expect(await exists(tpl, 'nodes/again.md')).toBe(false);
+
+    // A file outside any folder: pages go in nodes/
+    await file('README.md').click();
+    await expect(plus(win)).toHaveAttribute('title', 'Create node in nodes');
+  });
+
   test('a new file never replaces one that is there (#236)', async ({ tpl }) => {
     const { win } = tpl;
     await openEditor(win);

@@ -32,6 +32,8 @@ Two words are filled in when you make a page from a template:
 
 ## Compiler templates
 
+This section covers the basics. For full details, see [Compiler Template System](compiler-template-system.md).
+
 1. Click **Create template** and choose **Compiler template**.
 2. Type a name, such as `Manuscript`.
 3. Tick the formats you'll export to. They all share one file, so you only edit it once.

@@ -24,6 +24,9 @@ type FileNode = TreeNode
 
 const isInNodes = (folder: string) => folder === 'nodes' || folder.startsWith('nodes/')
 
+/** Where new files go when this file is selected: its own folder, or nodes/ for one outside any folder. */
+const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/'))) || 'nodes'
+
 const hasFolder = (nodes: FileNode[], path: string): boolean =>
   nodes.some(n => n.type === 'directory' && (n.path === path || (path.startsWith(`${n.path}/`) && hasFolder(n.children || [], path))))
 
@@ -34,13 +37,15 @@ interface EditorSidebarProps {
   onOpenFile?: (path: string, name: string) => void
   /** Project-relative path of the open file, to highlight it */
   activePath?: string | null
+  /** Project-relative path of the Editor's open file. It becomes the selection, so + creates beside it. */
+  openPath?: string | null
   /** Folders to start with open (e.g. the Viewer tab's saved ones) */
   initialExpandedDirs?: string[]
   /** Called when folders are opened or closed */
   onExpandedDirsChange?: (dirs: string[]) => void
 }
 
-function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
@@ -78,6 +83,13 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
       loadFileTree()
     }
   }, [currentProject, currentProjectPath])
+
+  // Select the open file, also after switching tabs or when the list is shown again
+  useEffect(() => {
+    if (!openPath) return
+    setSelectedNode({ id: openPath, name: openPath.split('/').pop() || openPath, path: openPath, type: 'file' })
+    setSelectedFolder(folderOf(openPath))
+  }, [openPath])
 
   // Live refresh (#172): files added, removed or renamed outside the app show up in the list
   const lastExternalChange = useNodeStore(s => s.lastExternalChange)
@@ -357,6 +369,7 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
   const handleFileClick = async (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
+      setSelectedFolder(folderOf(node.path))
       if (onOpenFile) { onOpenFile(node.path, node.name); return }
       // Create or switch to editor tab (paths become absolute on desktop)
       navigate(openFileInTab(node.path, node.name))

@@ -161,7 +161,17 @@ function EditorView() {
   // Folders open in the Files list, kept when the sidebar is shown again (#232)
   const projectKey = isElectron() ? currentProjectPath : (currentProject?.id || null)
   const [openFolders, saveOpenFolders] = useEditorOpenFolders(projectKey)
-  const sidebar = <EditorSidebar key={projectKey ?? ''} initialExpandedDirs={openFolders} onExpandedDirsChange={saveOpenFolders} />
+  // From the address, not the loaded file, so it's right as soon as a file is clicked
+  const openPath = useMemo(() => {
+    if (!filePath) return null
+    let path = filePath
+    try { path = decodeURIComponent(filePath) } catch { /* already decoded */ }
+    path = path.replace(/\\/g, '/')
+    const root = isElectron() && currentProjectPath ? `${currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')}/` : ''
+    if (root && path.startsWith(root)) return path.slice(root.length)
+    return /^(\/|[A-Za-z]:)/.test(path) ? null : path
+  }, [filePath, currentProjectPath])
+  const sidebar = <EditorSidebar key={projectKey ?? ''} openPath={openPath} initialExpandedDirs={openFolders} onExpandedDirsChange={saveOpenFolders} />
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()

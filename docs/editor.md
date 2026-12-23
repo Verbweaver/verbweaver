@@ -10,7 +10,7 @@ To read through your project without the editing tools, use the [Viewer](viewer.
 
 Each page you open gets its own tab along the top. Clicking **Editor** in the sidebar opens your project's `README.md`, or an empty Editor tab if there isn't one; the next page you open replaces the empty tab.
 
-The **Files** list shows your project's folders and pages. Click a page to open it. It remembers which folders you opened, even after you switch views or restart. Select a folder, then use the buttons at the top of the list to:
+The **Files** list shows your project's folders and pages. Click a page to open it. It remembers which folders you opened, even after you switch views or restart. Select a folder, or a file in it, then use the buttons at the top of the list to:
 
 - **Create** (the **+** button) in the folder:
   - In `nodes`, or with nothing selected, add a new page. Start it from a template, or choose **Blank file**.

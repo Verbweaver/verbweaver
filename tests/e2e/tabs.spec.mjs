@@ -405,7 +405,7 @@ test.describe('Tabs', () => {
     await expect(inner(win)).toBeVisible();
 
     // Closing a folder is remembered too, and all of it after a restart
-    await win.getByText('Deep', { exact: true }).first().click();
+    await entry(win, 'Deep').click();
     await expect(inner(win)).toHaveCount(0);
     await win.waitForTimeout(500);
     const win2 = await relaunch();
