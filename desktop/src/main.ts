@@ -27,7 +27,7 @@ import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
 import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
 import { BackendLog } from './backendLog';
-import { runGit, gitErrorMessage, isNotARepo, gitRepoInfo } from './git';
+import { runGit, runGitOnFiles, gitErrorMessage, isNotARepo, gitRepoInfo } from './git';
 import {
   abortMerge, assertNoMerge, finishMerge, pull, push, resolvePull, revertCommit, syncStatus, withRepo,
 } from './gitSync';
@@ -2565,13 +2565,17 @@ function setupIpcHandlers() {
     if (files && files.length > 0) {
       // Stage the ticked files ("-A" so deletions are staged too), then commit exactly those
       // files, leaving anything else that was staged (possibly outside the project) alone
-      const add = await runGit(projectPath, ['add', '-A', '--', ...files]);
+      const add = await runGitOnFiles(projectPath, ['add', '-A'], files);
       if (add.code !== 0) throw new Error(gitErrorMessage(add, projectPath, 'git add'));
-      const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '-z', '--relative', '--', ...files]);
+      // "--no-renames" lists both names of a moved file; otherwise only the new one would be
+      // committed and the old one would stay behind (#247)
+      const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--relative']);
       if (staged.code !== 0) throw new Error(gitErrorMessage(staged, projectPath, 'git diff'));
-      const paths = staged.stdout.toString('utf8').split('\0').filter(Boolean);
+      const selected = new Set(files);
+      const paths = staged.stdout.toString('utf8').split('\0').filter(Boolean)
+        .filter((p) => selected.has('.') || selected.has(p));
       if (paths.length === 0) throw new Error('There are no changes to commit in the selected files.');
-      const commit = await runGit(projectPath, ['commit', '-m', message, '--', ...paths]);
+      const commit = await runGitOnFiles(projectPath, ['commit', '-m', message], paths);
       if (commit.code !== 0) throw new Error(gitErrorMessage(commit, projectPath, 'Git commit'));
       return true;
     }

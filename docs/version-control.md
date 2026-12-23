@@ -11,7 +11,7 @@ If you see **Git Not Initialized**, click **Initialize Git Repository** once. Th
 ## Saving a version
 
 1. The **Changes** list on the left shows every page you've added, edited, or deleted since your last saved version.
-2. Tick the pages you want to include.
+2. Tick the pages you want to include, or click **Select All**.
 3. Type a short note describing what changed, such as "Finished chapter 3 draft".
 4. Click **Commit**.
 

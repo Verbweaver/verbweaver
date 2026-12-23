@@ -110,12 +110,20 @@ export default function VersionControlView() {
     setLastChecked(null);
     setSyncFailure(null);
     setPullConflicts(null);
+    setSelectedFiles(new Set());
     loadSyncStatus(false).then(() => loadSyncStatus(true));
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') loadSyncStatus(true);
     }, REMOTE_CHECK_MS);
     return () => clearInterval(timer);
   }, [loadSyncStatus]);
+
+  /** Show the changed files, and untick any that are no longer among them (#247). */
+  const showChanges = (list: FileChange[]) => {
+    setChanges(list);
+    const paths = new Set(list.map((change) => change.path));
+    setSelectedFiles((prev) => new Set([...prev].filter((path) => paths.has(path))));
+  };
 
   /** Reload the page's local information after an action. */
   const reloadLocal = () => Promise.all([loadGitStatus(), loadSyncStatus(false)]);
@@ -133,7 +141,7 @@ export default function VersionControlView() {
           api.gitGetCommits(currentProjectPath, 50),
         ]);
 
-        setChanges(status.status === 'fulfilled' ? status.value.changes || [] : []);
+        showChanges(status.status === 'fulfilled' ? status.value.changes || [] : []);
         if (branchList.status === 'fulfilled') {
           setBranches(branchList.value);
           const current = branchList.value.find((b: Branch) => b.is_current);
@@ -179,7 +187,7 @@ export default function VersionControlView() {
 
         // Load changes
         const changesRes = await api.get('/git/status');
-        setChanges(changesRes.data.changes || []);
+        showChanges(changesRes.data.changes || []);
       } catch (error) {
         console.error('Failed to load git status:', error);
       } finally {
@@ -215,6 +223,7 @@ export default function VersionControlView() {
     } catch (error) {
       console.error('Failed to commit:', error);
       toast.error(`Failed to commit changes: ${ipcErrorMessage(error)}`);
+      reloadLocal(); // the list may be out of date, e.g. a ticked file was deleted
     }
   };
 
@@ -237,6 +246,9 @@ export default function VersionControlView() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commitMessage, selectedFiles, isMerging, currentProjectPath, currentProject]);
+
+  const allSelected = changes.length > 0 && changes.every((change) => selectedFiles.has(change.path));
+  const toggleAll = () => setSelectedFiles(new Set(allSelected ? [] : changes.map((change) => change.path)));
 
   const handleFileToggle = (path: string) => {
     const newSelected = new Set(selectedFiles);
@@ -505,6 +517,16 @@ export default function VersionControlView() {
           <p className="text-muted-foreground text-sm">No changes to commit</p>
         ) : (
           <div className="space-y-2">
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-muted-foreground">{selectedFiles.size} of {changes.length} selected</span>
+              <button
+                onClick={toggleAll}
+                disabled={isMerging}
+                className="px-2 py-1 border rounded hover:bg-accent disabled:opacity-50"
+              >
+                {allSelected ? 'Clear All' : 'Select All'}
+              </button>
+            </div>
             {changes.map((change) => (
               <div
                 key={change.path}
@@ -514,6 +536,7 @@ export default function VersionControlView() {
                   type="checkbox"
                   checked={selectedFiles.has(change.path)}
                   onChange={() => handleFileToggle(change.path)}
+                  aria-label={change.path}
                   className="rounded"
                 />
                 <span className="flex-1 text-sm truncate" title={change.path}>{change.path}</span>

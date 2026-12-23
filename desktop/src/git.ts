@@ -15,6 +15,8 @@ export interface RunGitOptions {
   env?: NodeJS.ProcessEnv;
   /** Stop git and return `timedOut` after this long. Default: no limit. */
   timeoutMs?: number;
+  /** Text to send to git's standard input */
+  input?: string;
 }
 
 /**
@@ -39,6 +41,10 @@ export function runGit(cwd: string, args: string[], options: RunGitOptions = {})
       shell: false,
       env: { ...process.env, LC_ALL: 'C', LANGUAGE: '', GIT_TERMINAL_PROMPT: '0', ...options.env },
     });
+    if (options.input !== undefined) {
+      git.stdin.on('error', () => { /* git stopped early; its exit code says why */ });
+      git.stdin.end(options.input);
+    }
     git.stdout.on('data', (d: Buffer) => chunks.push(Buffer.from(d)));
     git.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
     git.on('error', (err: NodeJS.ErrnoException) => done({ code: null, spawnError: err }));
@@ -81,4 +87,15 @@ export async function gitRepoInfo(dir: string): Promise<{ inRepo: boolean; prefi
   if (r.code !== 0) return { inRepo: false, prefix: '', result: r };
   const [inside, prefix = ''] = r.stdout.toString('utf8').split('\n');
   return { inRepo: inside.trim() === 'true', prefix: prefix.trim(), result: r };
+}
+
+/**
+ * Run a git command on a list of files. The names go through standard input, because a long list
+ * doesn't fit on a Windows command line, and are matched literally, so "Part [1].md" is only that
+ * file (#247). Works with the commands that take --pathspec-from-file, such as add and commit.
+ */
+export function runGitOnFiles(cwd: string, args: string[], files: string[]): Promise<GitResult> {
+  return runGit(cwd, ['--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], {
+    input: files.join('\0'),
+  });
 }
