@@ -29,6 +29,7 @@ Each page also has a **Help** button that opens its guide.
 
 - [Project Files and Folders](repository-paths.md): what's inside a project folder.
 - [Export Tools](dependency-checker.md): the programs used for exporting, and what to do if one is missing.
+- [Templates](templates.md): make your own starting points for pages and layouts for exported documents.
 - [Compiler Template System](compiler-template-system.md): build your own layouts for exported documents. This one is more technical.
 
 ## Getting help

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronRight, ChevronDown, FileText, Folder, Plus, FolderPlus, GripVertical, RefreshCcw, Upload, FolderOpen, Search, X as CloseIcon, Pencil } from 'lucide-react'
+import { ChevronRight, ChevronDown, FileText, Folder, Plus, FolderPlus, GripVertical, RefreshCcw, Upload, FolderOpen, LayoutTemplate, Search, X as CloseIcon, Pencil } from 'lucide-react'
 import { useProjectStore } from '../../store/projectStore'
 import { editorApi } from '../../api/editorApi'
 import { TemplateSelectionDialog } from '../TemplateSelectionDialog'
@@ -11,6 +11,9 @@ import { apiClient } from '../../api/client'
 import clsx from 'clsx'
 import FileCreateDialog from './FileCreateDialog'
 import { PromptDialog } from '../PromptDialog'
+import CreateTemplateDialog from '../templates/CreateTemplateDialog'
+import { createProjectFile, errorMessage } from '../../api/projectFiles'
+import { TemplateKind, templateKindForFolder } from '../../utils/createTemplate'
 import toast from 'react-hot-toast'
 import { useTabStore } from '../../store/tabStore'
 import { useNodeStore } from '../../store/nodeStore'
@@ -19,6 +22,14 @@ import { TreeNode, fromApiTree, toggleInSet } from '../../utils/fileTree'
 
 type FileNode = TreeNode
 
+const isInNodes = (folder: string) => folder === 'nodes' || folder.startsWith('nodes/')
+
+/** Where new files go when this file is selected: its own folder, or nodes/ for one outside any folder. */
+const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/'))) || 'nodes'
+
+const hasFolder = (nodes: FileNode[], path: string): boolean =>
+  nodes.some(n => n.type === 'directory' && (n.path === path || (path.startsWith(`${n.path}/`) && hasFolder(n.children || [], path))))
+
 interface EditorSidebarProps {
   /** Hide everything that changes files (move, rename, upload, create): the Viewer (#189) */
   readOnly?: boolean
@@ -26,24 +37,31 @@ interface EditorSidebarProps {
   onOpenFile?: (path: string, name: string) => void
   /** Project-relative path of the open file, to highlight it */
   activePath?: string | null
+  /** Project-relative path of the Editor's open file. It becomes the selection, so + creates beside it. */
+  openPath?: string | null
   /** Folders to start with open (e.g. the Viewer tab's saved ones) */
   initialExpandedDirs?: string[]
   /** Called when folders are opened or closed */
   onExpandedDirsChange?: (dirs: string[]) => void
 }
 
-function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
+function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, initialExpandedDirs, onExpandedDirsChange }: EditorSidebarProps = {}) {
   const navigate = useNavigate()
   const { currentProject, currentProjectPath } = useProjectStore()
   const [fileTree, setFileTree] = useState<FileNode[]>([])
   const fileTreeRef = useRef<FileNode[]>([])
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(initialExpandedDirs ?? []))
+  // For refreshes started from listeners and after a new file, which would otherwise see old folders
+  const expandedDirsRef = useRef(expandedDirs)
+  useEffect(() => { expandedDirsRef.current = expandedDirs }, [expandedDirs])
   const onExpandedDirsChangeRef = useRef(onExpandedDirsChange)
   useEffect(() => { onExpandedDirsChangeRef.current = onExpandedDirsChange })
   useEffect(() => { onExpandedDirsChangeRef.current?.(Array.from(expandedDirs)) }, [expandedDirs])
   const [isLoading, setIsLoading] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showTemplateDialog, setShowTemplateDialog] = useState(false)
+  // The kind of template being created, while its window is open
+  const [templateToCreate, setTemplateToCreate] = useState<{ kind: TemplateKind; format?: string } | null>(null)
   const [showFolderDialog, setShowFolderDialog] = useState(false)
   const [selectedFolder, setSelectedFolder] = useState<string>('nodes') // Track selected folder
   const [selectedNode, setSelectedNode] = useState<FileNode | null>(null) // Track selected file or folder
@@ -65,6 +83,13 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
       loadFileTree()
     }
   }, [currentProject, currentProjectPath])
+
+  // Select the open file, also after switching tabs or when the list is shown again
+  useEffect(() => {
+    if (!openPath) return
+    setSelectedNode({ id: openPath, name: openPath.split('/').pop() || openPath, path: openPath, type: 'file' })
+    setSelectedFolder(folderOf(openPath))
+  }, [openPath])
 
   // Live refresh (#172): files added, removed or renamed outside the app show up in the list
   const lastExternalChange = useNodeStore(s => s.lastExternalChange)
@@ -129,7 +154,7 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
         // after every save) doesn't empty them and fill them back in one by one (#182). While Find
         // is open, read every folder, so the folders holding matches can be opened.
         const fillOpenFolders = async (nodes: FileNode[]): Promise<FileNode[]> => Promise.all(nodes.map(async (n) => {
-          if (n.type !== 'directory' || (!findOpen && !expandedDirs.has(n.path))) return n
+          if (n.type !== 'directory' || (!findOpen && !expandedDirsRef.current.has(n.path))) return n
           try {
             return { ...n, children: await fillOpenFolders(await readChildren(n.path)), loaded: true }
           } catch (error) {
@@ -344,6 +369,7 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
   const handleFileClick = async (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
+      setSelectedFolder(folderOf(node.path))
       if (onOpenFile) { onOpenFile(node.path, node.name); return }
       // Create or switch to editor tab (paths become absolute on desktop)
       navigate(openFileInTab(node.path, node.name))
@@ -355,69 +381,49 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, initialExpand
     }
   }
 
+  // Show a new file in the list and open it
+  const showNewFile = async (path: string) => {
+    const name = path.split('/').pop() || path
+    const parts = path.split('/').slice(0, -1)
+    const open = new Set(expandedDirsRef.current)
+    parts.forEach((_, i) => open.add(parts.slice(0, i + 1).join('/')))
+    expandedDirsRef.current = open
+    setExpandedDirs(open)
+    setSelectedNode({ id: path, name, path, type: 'file' })
+    await loadFileTree({ background: true })
+    if (path.startsWith('nodes/')) void useNodeStore.getState().loadNodes()
+    navigate(openFileInTab(path, name))
+  }
+
+  // The folder new files go in: the selected one, or nodes/ if it has since been moved or deleted
+  const targetFolder = async (): Promise<string> => {
+    const exists = isElectron() && window.electronAPI
+      ? await window.electronAPI.pathExists(`${currentProjectPath}/${selectedFolder}`)
+      : hasFolder(fileTreeRef.current, selectedFolder)
+    if (exists) return selectedFolder
+    setSelectedFolder('nodes')
+    return 'nodes'
+  }
+
+  // The + button makes what belongs in the selected folder (#236)
+  const handleCreateHere = async () => {
+    const folder = await targetFolder()
+    const template = templateKindForFolder(folder)
+    if (template) setTemplateToCreate(template)
+    else if (isInNodes(folder)) setShowTemplateDialog(true)
+    else setShowCreateDialog(true)
+  }
+
   const handleCreateFile = async (fileName: string) => {
-    if (!currentProject) return
-    
+    let path: string
     try {
-      if (isElectron() && currentProjectPath && window.electronAPI) {
-        // For Electron, create the file in the nodes directory
-        const filePath = `${currentProjectPath}/nodes/${fileName}`
-        const initialContent = `# ${fileName.replace('.md', '').replace(/[-_]/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
-
-<!-- 
-Verbweaver Metadata
-Type: document
-Created: ${new Date().toISOString()}
-Tags: []
--->
-
-## Overview
-
-Start writing your content here...
-
-## Sections
-
-### Section 1
-
-Content for section 1.
-
-### Section 2
-
-Content for section 2.
-
-## Related Links
-
-- [[Related Node 1]]
-- [[Related Node 2]]
-
-## Notes
-
-Add any additional notes or references here.
-`
-        
-        // Write the file using Electron API
-        await window.electronAPI.writeFile(filePath, initialContent)
-        
-        // Reload the file tree
-        await loadFileTree()
-        
-        // Optionally navigate to the new file
-        // Since we don't have a proper ID system for local files yet,
-        // we'll just show a success message
-        toast?.success?.(`File "${fileName}" created successfully`) || 
-          alert(`File "${fileName}" created successfully`)
-      } else {
-        // For web version, use the API
-        await editorApi.createFile(currentProject.id, `nodes/${fileName}`, '# New File\n\nContent goes here...')
-        // Reload the file tree
-        await loadFileTree()
-        toast?.success?.(`File "${fileName}" created successfully`) || 
-          alert(`File "${fileName}" created successfully`)
-      }
+      path = await createProjectFile(`${selectedFolder}/${fileName}`, '')
     } catch (error) {
       console.error('Failed to create file:', error)
-      alert('Failed to create file: ' + error)
+      throw new Error(errorMessage(error, 'Failed to create file'))
     }
+    toast.success('Blank file created')
+    await showNewFile(path)
   }
 
   const handleCreateFolder = async (folderName: string) => {
@@ -456,44 +462,37 @@ Add any additional notes or references here.
     const metadataForNewNode: Record<string, any> = {}
     
     try {
+      let created: string
       if (templatePath === '__EMPTY__') {
-        // Create a raw empty file
-        const fileRel = `${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`.replace(/\\/g,'/').replace(/\/\//g,'/')
-        if (window.electronAPI && currentProjectPath) {
-          const abs = `${currentProjectPath}/${fileRel}`.replace(/\\/g,'/').replace(/\/\//g,'/')
-          await window.electronAPI.writeFile(abs, '')
-        } else if (!window.electronAPI && currentProject?.id) {
-          await editorApi.createFile(currentProject.id, fileRel, '', { raw: true, metadata: undefined })
-        }
+        created = await createProjectFile(`${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`, '')
       } else if (window.electronAPI && currentProjectPath) {
         // Desktop path: use IPC helper
-        await createNodeFromTemplateDesktop(
+        created = (await createNodeFromTemplateDesktop(
           templatePath,
           nodeName,
           targetParentPath,
           metadataForNewNode
-        )
+        )).id
       } else if (!window.electronAPI && currentProject?.id) {
         // Web path: convert template path to name
         const templateName = templatePath
           .replace(/^templates\//, '')
           .replace(/\.md$/, '')
-        await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
+        created = (await templatesApi.createNodeFromTemplate(currentProject.id.toString(), {
           template_name: templateName,
           node_name: nodeName,
           parent_path: targetParentPath,
           initial_metadata: metadataForNewNode,
-        })
+        })).path
       } else {
         toast.error('Project context not available for creating node')
         return
       }
-      // Refresh files to show new node
-      await loadFileTree()
-      toast.success(templatePath === '__EMPTY__' ? 'Empty file created' : 'Node created from template')
+      toast.success(templatePath === '__EMPTY__' ? 'Blank file created' : 'Node created from template')
+      await showNewFile(created)
     } catch (error: any) {
       console.error('Failed to create node from template:', error)
-      toast.error(error?.message || 'Failed to create node')
+      toast.error(errorMessage(error, 'Failed to create node'))
     }
   }
 
@@ -664,6 +663,8 @@ Add any additional notes or references here.
     )
   }
 
+  const createHere = templateKindForFolder(selectedFolder) ? 'template' : isInNodes(selectedFolder) ? 'node' : 'blank file'
+
   if (!currentProject) {
     return (
       <div className="h-full bg-muted/30 border-r border-border p-4">
@@ -767,9 +768,16 @@ Add any additional notes or references here.
             <FolderPlus className="w-4 h-4" />
           </button>
           <button
-            onClick={() => setShowTemplateDialog(true)}
+            onClick={() => setTemplateToCreate(templateKindForFolder(selectedFolder) || { kind: 'node' })}
             className="p-1 rounded hover:bg-accent"
-            title={`Create node in ${selectedFolder}`}
+            title="Create template"
+          >
+            <LayoutTemplate className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => void handleCreateHere()}
+            className="p-1 rounded hover:bg-accent"
+            title={`Create ${createHere} in ${selectedFolder}`}
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -820,7 +828,16 @@ Add any additional notes or references here.
       )}
 
       {/* File Tree */}
-      <div className="flex-1 overflow-y-auto scrollbar-thin py-1">
+      <div
+        className="flex-1 overflow-y-auto scrollbar-thin py-1"
+        data-testid="files-tree"
+        onClick={(e) => {
+          // A click below the files selects nothing, so new files go in nodes/
+          if (readOnly || e.target !== e.currentTarget) return
+          setSelectedNode(null)
+          setSelectedFolder('nodes')
+        }}
+      >
         {isLoading ? (
           <div className="p-4 text-sm text-muted-foreground">Loading...</div>
         ) : fileTree.length === 0 ? (
@@ -834,9 +851,10 @@ Add any additional notes or references here.
         )}
       </div>
 
-      {/* File Create Dialog */}
+      {/* Blank file (folders outside nodes/ and templates/) */}
       <FileCreateDialog
         isOpen={showCreateDialog}
+        folder={selectedFolder}
         onClose={() => setShowCreateDialog(false)}
         onCreate={handleCreateFile}
       />
@@ -854,6 +872,14 @@ Add any additional notes or references here.
         onClose={() => setShowTemplateDialog(false)}
         onSelectTemplate={handleTemplateSelected}
         parentPath={selectedFolder}
+      />
+
+      <CreateTemplateDialog
+        isOpen={templateToCreate !== null}
+        initialKind={templateToCreate?.kind}
+        initialFormat={templateToCreate?.format}
+        onClose={() => setTemplateToCreate(null)}
+        onCreated={(path) => void showNewFile(path)}
       />
 
       {/* Rename Dialog */}

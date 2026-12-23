@@ -20,11 +20,6 @@ export interface Template {
   content: string
 }
 
-export interface CreateTemplateData {
-  source_node_path: string
-  template_name: string
-}
-
 export interface CreateNodeFromTemplateData {
   template_name: string
   node_name: string
@@ -47,22 +42,10 @@ export const templatesApi = {
   listTemplates: async (projectId: string): Promise<Template[]> => {
     try {
       const cleanId = cleanProjectIdentifier(projectId);
-      const response = await apiClient.get(`/projects/${encodeURIComponent(cleanId)}/templates`);
+      const response = await apiClient.get(`/templates/${encodeURIComponent(cleanId)}/templates`);
       return response.data;
     } catch (error: any) {
       console.error('Failed to list templates:', error.response?.data || error.message);
-      throw error;
-    }
-  },
-
-  // Save a node as a template
-  saveAsTemplate: async (projectId: string, data: CreateTemplateData): Promise<Template> => {
-    try {
-      const cleanId = cleanProjectIdentifier(projectId);
-      const response = await apiClient.post(`/projects/${encodeURIComponent(cleanId)}/templates`, data);
-      return response.data;
-    } catch (error: any) {
-      console.error('Failed to save template:', error.response?.data || error.message);
       throw error;
     }
   },
@@ -78,32 +61,19 @@ export const templatesApi = {
       const cleanId = cleanProjectIdentifier(projectId);
       
       console.log('Making API request with:', {
-        url: `/projects/${encodeURIComponent(cleanId)}/nodes/from-template`,
+        url: `/templates/${encodeURIComponent(cleanId)}/nodes/from-template`,
         data,
         originalId: projectId,
         cleanId
       });
       
       const response = await apiClient.post(
-        `/projects/${encodeURIComponent(cleanId)}/nodes/from-template`,
+        `/templates/${encodeURIComponent(cleanId)}/nodes/from-template`,
         data
       );
       return response.data;
     } catch (error: any) {
       console.error('Failed to create node from template:', error.response?.data || error.message);
-      throw error;
-    }
-  },
-
-  // Delete a template
-  deleteTemplate: async (projectId: string, templateName: string): Promise<void> => {
-    try {
-      const cleanId = cleanProjectIdentifier(projectId);
-      await apiClient.delete(
-        `/projects/${encodeURIComponent(cleanId)}/templates/${encodeURIComponent(templateName)}`
-      );
-    } catch (error: any) {
-      console.error('Failed to delete template:', error.response?.data || error.message);
       throw error;
     }
   },

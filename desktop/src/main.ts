@@ -2255,19 +2255,16 @@ function setupIpcHandlers() {
       throw new Error('No project path set. Cannot create node from template.');
     }
 
-    // Ensure newParentRelativePath is relative to nodes directory
-    const cleanParentPath = newParentRelativePath.replace(/^nodes\/?/, '');
-    
-    const nodesDir = path.join(projectPath, 'nodes');
-    const newNodesParentDir = path.join(nodesDir, cleanParentPath);
-    
-    // Create nodes directory and parent directory if they don't exist
-    if (!existsSync(nodesDir)) {
-      await fs.mkdir(nodesDir, { recursive: true });
+    // The parent is relative to the project when it starts with one of the project's own folders
+    // (#236), else to nodes/
+    const parentRel = (newParentRelativePath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const inProject = /^(nodes|templates|docs|uploads)(\/|$)/.test(parentRel);
+    const newNodesParentDir = path.resolve(projectPath, inProject ? parentRel : path.join('nodes', parentRel));
+    const relToProject = path.relative(path.resolve(projectPath), newNodesParentDir);
+    if (relToProject.split(path.sep)[0] === '..' || path.isAbsolute(relToProject)) {
+      throw new Error('That folder is outside the project');
     }
-    if (!existsSync(newNodesParentDir)) {
-      await fs.mkdir(newNodesParentDir, { recursive: true });
-    }
+    await fs.mkdir(newNodesParentDir, { recursive: true });
 
     // 1. Read the template file
     // Accept multiple relative forms: "templates/nodes/X.md", "templates/X.md" (flattened), or just "X.md"
@@ -2276,12 +2273,12 @@ function setupIpcHandlers() {
     if (path.isAbsolute(rel)) {
       candidates.push(rel);
     } else {
-      candidates.push(path.join(projectPath, rel));
-      // If UI sent flattened path under templates/ (without nodes/), try templates/nodes/
+      // The UI sends templates/nodes/X.md flattened to templates/X.md, so look in templates/nodes/ first
       if (rel.startsWith('templates/') && !rel.startsWith('templates/nodes/')) {
         const rest = rel.substring('templates/'.length);
         candidates.push(path.join(projectPath, 'templates', 'nodes', rest));
       }
+      candidates.push(path.join(projectPath, rel));
       // If UI sent just filename, look under templates/nodes/
       if (!rel.includes('/') && rel.toLowerCase().endsWith('.md')) {
         candidates.push(path.join(projectPath, 'templates', 'nodes', rel));
@@ -2396,11 +2393,11 @@ function setupIpcHandlers() {
     try {
       await fs.writeFile(newFilePathAbsolute, newFileContent, 'utf8');
       
-      // Create relative path correctly - should be relative to nodes directory
-      const relativeToNodesDir = path.relative(nodesDir, newFilePathAbsolute).replace(/\\/g, '/');
+      // Project-relative, like graph:createNodeFile
+      const relativePath = path.relative(projectPath, newFilePathAbsolute).replace(/\\/g, '/');
       
       return {
-        id: relativeToNodesDir,
+        id: relativePath,
         label: newNodeFrontmatter.title,
         title: newNodeFrontmatter.title,
         type: newNodeFrontmatter.type || 'document',

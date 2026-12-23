@@ -237,6 +237,8 @@ async def create_file(
             is_directory=created_node["isDirectory"],
             is_markdown=created_node["isMarkdown"]
         )
+    except FileExistsError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

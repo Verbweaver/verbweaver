@@ -350,14 +350,14 @@ test.describe('Tabs', () => {
     await expect(win.getByText('No File Open')).toBeVisible();
     await list.getByRole('button', { name: 'nodes', exact: true }).click();
     const width = (await list.boundingBox()).width;
-    await checkFilesButtonsStay(win, 7);
+    await checkFilesButtonsStay(win, 8);
     expect((await list.boundingBox()).width).toBe(width);
     await closeFolders();
 
     // With a file open
     await list.getByRole('button', { name: 'alpha.md', exact: true }).click();
     await expect(editorText(win)).toContainText('Alpha page text.');
-    await checkFilesButtonsStay(win, 7);
+    await checkFilesButtonsStay(win, 8);
     await closeFolders();
 
     // With the list as narrow as it goes
@@ -367,7 +367,7 @@ test.describe('Tabs', () => {
     await win.mouse.move(before.x + 20, before.y + 300, { steps: 5 });
     await win.mouse.up();
     await expect.poll(async () => (await list.boundingBox()).width).toBeLessThan(before.width - 20);
-    await checkFilesButtonsStay(win, 7);
+    await checkFilesButtonsStay(win, 8);
   });
 
   test('the Editor file list keeps open folders across tabs and a restart (#232)', async ({ tabs }) => {
@@ -405,7 +405,7 @@ test.describe('Tabs', () => {
     await expect(inner(win)).toBeVisible();
 
     // Closing a folder is remembered too, and all of it after a restart
-    await win.getByText('Deep', { exact: true }).first().click();
+    await entry(win, 'Deep').click();
     await expect(inner(win)).toHaveCount(0);
     await win.waitForTimeout(500);
     const win2 = await relaunch();

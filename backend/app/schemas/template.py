@@ -13,6 +13,6 @@ class CreateTemplateData(BaseModel):
 
 class CreateNodeFromTemplateData(BaseModel):
     template_name: str
-    parent_id: Optional[str] = None
+    parent_path: Optional[str] = None
     node_name: str
     initial_metadata: Optional[Dict[str, Any]] = None 
