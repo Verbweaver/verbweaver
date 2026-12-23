@@ -1,6 +1,6 @@
 // Shows a non-Markdown project file in the Viewer (#189): images and PDFs inline, text files as
 // text, anything else as a card with ways to open it. Reads only; never changes the file.
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Download, ExternalLink, File as FileIcon, FolderOpen } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { isElectron } from '@verbweaver/shared'
@@ -9,6 +9,8 @@ import { useProjectStore } from '../../store/projectStore'
 import { mimeForPath } from '../../utils/imageThumbnails'
 import { fileKind } from '../../utils/fileKind'
 import { FileStorage } from '../../utils/fileStorage'
+import { selectionWithin, writeClipboard } from '../../utils/copySelection'
+import CopyMenu, { type CopyMenuItem } from '../common/CopyMenu'
 
 // Don't read huge text files into the page
 const MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -39,6 +41,16 @@ export default function FilePreview({ path }: Props) {
   const [text, setText] = useState<string | null>(null)
   const [size, setSize] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Right-clicking selected text in a text file offers to copy it (#233)
+  const [copyMenu, setCopyMenu] = useState<{ x: number; y: number; items: CopyMenuItem[] } | null>(null)
+  const closeCopyMenu = useCallback(() => setCopyMenu(null), [])
+  const openCopyMenu = (e: React.MouseEvent<HTMLElement>) => {
+    const range = selectionWithin(e.currentTarget)
+    if (!range) return
+    e.preventDefault()
+    const selected = range.toString()
+    setCopyMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Copy', onSelect: () => writeClipboard({ text: selected }) }] })
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -135,8 +147,9 @@ export default function FilePreview({ path }: Props) {
     return (
       <div className="h-full w-full overflow-auto bg-background p-4" data-testid="viewer-text">
         {text !== null
-          ? <pre className="text-sm whitespace-pre-wrap break-words font-mono">{text}</pre>
+          ? <pre className="text-sm whitespace-pre-wrap break-words font-mono" onContextMenu={openCopyMenu}>{text}</pre>
           : size !== null && <div className="text-sm text-muted-foreground">This file is too large to show here.</div>}
+        {copyMenu && <CopyMenu {...copyMenu} onClose={closeCopyMenu} />}
       </div>
     )
   }

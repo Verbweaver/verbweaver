@@ -18,6 +18,19 @@ Uploads, such as pictures and PDFs, open right in the Viewer. Text files show as
 - **Download** saves a copy to your computer.
 <!-- /only -->
 
+## Copying text
+
+Select some text in a page, then right-click it and choose how to copy it:
+
+- **Copy with formatting** keeps headings, bold, lists, links, tables and pictures. Use it for Word, Google Docs or email. The text takes on the fonts and colors of the document you paste it into.
+- **Copy as plain text** copies only the words.
+- **Copy as original Markdown** copies the text as it's written in the page's file, symbols and all. Use it to paste into another page.
+- **Copy as HTML** copies the code for a web page.
+
+In a text file, the menu has a single **Copy**.
+
+To copy a whole block of code, click the copy button in its top right corner.
+
 ## Contents
 
 Click **Contents** above the file list to see the open page's headings instead. Click a heading to go to it. Headings with smaller headings under them have an arrow: click it to show or hide them. The heading you're reading is highlighted. Click **Files** to go back to the file list.

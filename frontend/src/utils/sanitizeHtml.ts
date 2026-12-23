@@ -15,6 +15,14 @@ purify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
+// The TeX Pandoc keeps beside each formula is removed with its <annotation>. Copying needs it
+// (#233), so note it on the formula as plain text.
+purify.addHook('uponSanitizeElement', (node) => {
+  if (node instanceof Element && node.localName === 'annotation' && node.getAttribute('encoding') === 'application/x-tex') {
+    node.closest('math')?.setAttribute('data-tex', node.textContent || '')
+  }
+})
+
 /**
  * Sanitize HTML produced from project content (e.g. the Pandoc Markdown preview) before it is
  * injected into the page. Project files are untrusted: raw HTML in Markdown passes through Pandoc

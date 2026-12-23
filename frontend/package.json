@@ -24,6 +24,7 @@
     "clsx": "^2.0.0",
     "dagre": "^0.8.5",
     "date-fns": "^2.30.0",
+    "diff": "^9.0.0",
     "dompurify": "^3.5.1",
     "highlight.js": "^11.11.1",
     "html-to-image": "^1.11.11",
