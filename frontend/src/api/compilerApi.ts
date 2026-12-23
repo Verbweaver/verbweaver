@@ -22,6 +22,8 @@ interface Template {
 
 interface TemplateContent {
   content: string
+  // The template with its includes filled in, for starting a new template from it (#237)
+  resolved_content?: string
   is_valid: boolean
   custom_variables: string[]
   schema?: any

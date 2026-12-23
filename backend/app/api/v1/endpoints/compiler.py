@@ -1207,6 +1207,8 @@ async def get_template_content(
     
     return {
         "content": content,
+        # The template with its includes filled in, for starting a new template from it (#237)
+        "resolved_content": final_content,
         "is_valid": is_valid,
         "custom_variables": custom_variables,
         "schema": schema,

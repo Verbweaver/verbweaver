@@ -2,7 +2,7 @@
 // details without typing YAML (#177). It only reads and rewrites the Editor's text,
 // so the bar and the text can't get out of step, and saving works as usual.
 // With `readOnly` (the Viewer, #189) it only shows the details.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
 import { STORAGE_KEYS } from '@verbweaver/shared'
 import {
@@ -35,11 +35,15 @@ interface Props {
   readOnly?: boolean
   /** Where the open/closed state is remembered */
   storageKey?: string
+  /** Details set elsewhere: not shown here, and their names can't be used */
+  hiddenDetails?: readonly string[]
+  /** Show the details without the bar that opens and closes them */
+  alwaysOpen?: boolean
 }
 
 const inputCls = 'text-xs px-1.5 py-0.5 rounded border border-border bg-background min-w-0'
 
-function NameInput({ name, onRename }: { name: string; onRename: (to: string) => string | null }) {
+function NameInput({ name, listId, onRename }: { name: string; listId: string; onRename: (to: string) => string | null }) {
   const [draft, setDraft] = useState(name)
   const [problem, setProblem] = useState<string | null>(null)
   useEffect(() => { setDraft(name); setProblem(null) }, [name])
@@ -54,7 +58,7 @@ function NameInput({ name, onRename }: { name: string; onRename: (to: string) =>
       <input
         className={inputCls}
         value={draft}
-        list="vw-detail-names"
+        list={listId}
         aria-label={`Name of detail ${name}`}
         data-testid={`detail-name-${name}`}
         onChange={(e) => setDraft(e.target.value)}
@@ -140,9 +144,13 @@ function ListInput({ name, items, onItems }: {
   )
 }
 
+const NO_NAMES: readonly string[] = []
+
 export default function PageDetailsPanel({
   content, onChange, otherPages = [], readOnly = false, storageKey = STORAGE_KEYS.EDITOR_DETAILS_EXPANDED,
+  hiddenDetails = NO_NAMES, alwaysOpen = false,
 }: Props) {
+  const listId = useId()
   const [expanded, setExpanded] = useState<boolean>(() => {
     try { return localStorage.getItem(storageKey) === 'true' } catch { return false }
   })
@@ -163,10 +171,10 @@ export default function PageDetailsPanel({
   }
 
   const { data, invalid } = useMemo(() => readPageDetails(content), [content])
-  const keys = useMemo(() => Object.keys(data).filter(k => !isManagedDetail(k)), [data])
+  const keys = useMemo(() => Object.keys(data).filter(k => !isManagedDetail(k) && !hiddenDetails.includes(k)), [data, hiddenDetails])
   const hasTaskDetails = useMemo(() => Object.keys(data).some(k => TASK_DETAILS.has(k)), [data])
   const known = useMemo(() => collectDetailNames(otherPages), [otherPages])
-  const suggestions = useMemo(() => known.filter(k => !(k in data)), [known, data])
+  const suggestions = useMemo(() => known.filter(k => !(k in data) && !hiddenDetails.includes(k)), [known, data, hiddenDetails])
 
   const [newName, setNewName] = useState('')
   const [newValue, setNewValue] = useState('')
@@ -175,7 +183,7 @@ export default function PageDetailsPanel({
 
   const add = () => {
     const name = canonicalDetailName(newName, known)
-    const err = detailNameProblem(name, Object.keys(data), undefined, { asList: newIsList })
+    const err = detailNameProblem(name, [...Object.keys(data), ...hiddenDetails], undefined, { asList: newIsList })
     setAddProblem(err)
     if (err) return
     const value = newIsList ? splitListInput(newValue).map(t => toValue(name, t)) : toValue(name, newValue)
@@ -187,19 +195,19 @@ export default function PageDetailsPanel({
 
   const rename = (from: string, typed: string): string | null => {
     const to = canonicalDetailName(typed, known)
-    const err = detailNameProblem(to, Object.keys(data), from)
+    const err = detailNameProblem(to, [...Object.keys(data), ...hiddenDetails], from)
     if (err) return err
     apply(t => renamePageDetail(t, from, to))
     return null
   }
 
   return (
-    <div className="border-b border-border px-3 py-1 bg-muted/40" data-testid="page-details">
-      <button className="flex items-center gap-1 text-xs hover:underline" onClick={toggle} aria-expanded={expanded} data-testid="page-details-toggle">
+    <div className={`px-3 py-1 bg-muted/40 ${alwaysOpen ? '' : 'border-b border-border'}`} data-testid="page-details">
+      {!alwaysOpen && <button className="flex items-center gap-1 text-xs hover:underline" onClick={toggle} aria-expanded={expanded} data-testid="page-details-toggle">
         {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         Details ({keys.length})
-      </button>
-      {expanded && (
+      </button>}
+      {(expanded || alwaysOpen) && (
         <div className="mt-1 mb-1 space-y-1">
           {invalid ? (
             <p className="text-xs text-destructive">
@@ -241,7 +249,7 @@ export default function PageDetailsPanel({
                 const shown = formatDetailValue(raw)
                 return (
                   <div key={key} className="flex items-start gap-2">
-                    <NameInput name={key} onRename={(to) => rename(key, to)} />
+                    <NameInput name={key} listId={listId} onRename={(to) => rename(key, to)} />
                     {isSimpleList(raw) ? (
                       <ListInput name={key} items={raw} onItems={(change) => apply(t => {
                         const cur = readPageDetails(t).data[key]
@@ -272,7 +280,7 @@ export default function PageDetailsPanel({
                     className={inputCls}
                     placeholder="New detail, e.g. chapter"
                     value={newName}
-                    list="vw-detail-names"
+                    list={listId}
                     aria-label="New detail name"
                     data-testid="detail-new-name"
                     onChange={(e) => { setNewName(e.target.value); setAddProblem(null) }}
@@ -306,7 +314,7 @@ export default function PageDetailsPanel({
                   Task details, such as priority and assignee, are set in Tasks.
                 </p>
               )}
-              <datalist id="vw-detail-names">
+              <datalist id={listId}>
                 {suggestions.map(n => <option key={n} value={n} />)}
               </datalist>
             </>

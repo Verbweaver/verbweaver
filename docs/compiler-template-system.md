@@ -4,7 +4,7 @@
 
 Templates control how the [Compiler](compiler.md) lays out an exported document. A template is a Markdown file with placeholders, conditionals and loops written in a Pandoc-style syntax (`$title$`, `$if(...)$`, `$for(...)$`). Verbweaver fills these in itself, then hands the result to Pandoc to produce HTML, PDF, Word (DOCX), EPUB or ODT.
 
-This guide is more technical than the others. You only need it to write your own templates; the templates that come with Verbweaver work without any of this.
+This guide is more technical than the others. You only need it to write your own templates; the templates that come with Verbweaver work without any of this. For a shorter introduction, see [Templates](templates.md#compiler-templates).
 
 ## Requirements
 

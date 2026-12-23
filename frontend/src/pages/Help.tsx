@@ -1,129 +1,14 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTabStore } from '../store/tabStore';
 import { FileText, ChevronRight } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
-import 'highlight.js/styles/github.css';
-import '../styles/hljs-dark.css';
-import '../styles/markdown.css';
-// Local DocFile type to avoid importing Electron preload from the frontend build
-type DocFile = {
-  name: string;
-  path: string;
-  title?: string; // first H1 of the doc, else the file name
-  type: 'file' | 'directory';
-  children?: DocFile[];
-};
-import { getApiUrl, isElectron } from '@verbweaver/shared';
-import axios from 'axios';
 import React from 'react';
-import ImageViewer from '../components/help/ImageViewer';
-
-const API_URL = (() => {
-  try { return getApiUrl(); } catch { return ''; }
-})();
-
-// GitHub-style heading slug ("Mind Map" -> "mind-map") so `?section=` and `#anchor` links can target headings.
-const slugify = (text: string) =>
-  text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s+/g, '-');
-
-const textOf = (children: React.ReactNode): string =>
-  React.Children.toArray(children)
-    .map((c) => (typeof c === 'string' || typeof c === 'number' ? String(c) : React.isValidElement<{ children?: React.ReactNode }>(c) ? textOf(c.props.children) : ''))
-    .join('');
+import HelpDocument, { DocFile, listHelpDocs, readHelpDoc, scrollToSection } from '../components/help/HelpDocument';
 
 type HelpScroll = { doc: string; section: string | null; top: number };
 
-const scrollToSection = (id: string, behavior: ScrollBehavior = 'smooth') => {
-  document.getElementById(id)?.scrollIntoView({ behavior, block: 'start' });
-};
-
-const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4') =>
-  function Heading(allProps: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) {
-    const { children, ...props } = allProps;
-    delete props.node; // react-markdown's AST node; not a DOM attribute
-    return <Tag id={slugify(textOf(children))} {...props}>{children}</Tag>;
-  };
-const headingComponents = { h1: heading('h1'), h2: heading('h2'), h3: heading('h3'), h4: heading('h4') };
-
-// Gives every heading a unique id, like GitHub: a repeated "RACI Matrix" becomes "raci-matrix-1" (#137).
-// Runs on the whole page at once, so ids don't depend on render order.
-type HastNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HastNode[] };
-const hastText = (node: HastNode): string =>
-  node.type === 'text' ? node.value || '' : (node.children || []).map(hastText).join('');
-function rehypeUniqueHeadingIds() {
-  return (tree: HastNode) => {
-    const seen = new Map<string, number>();
-    const walk = (node: HastNode) => {
-      if (node.type === 'element' && /^h[1-6]$/.test(node.tagName || '')) {
-        const base = slugify(hastText(node));
-        const count = seen.get(base) ?? 0;
-        seen.set(base, count + 1);
-        node.properties = { ...node.properties, id: count ? `${base}-${count}` : base };
-      }
-      node.children?.forEach(walk);
-    };
-    walk(tree);
-  };
-}
-
 // A ## section of the open page, with its ### sub-sections (#191)
 type DocSection = { id: string; title: string; children: DocSection[] };
-
-// Docs reference screenshots as `images/<name>`; returns <name>, or null for any other src
-const docImageName = (src?: string): string | null => {
-  const match = /^(?:\.\/)?images\/([^/\\]+)$/.exec(src || '');
-  return match ? match[1] : null;
-};
-
-// Images live in docs/images: loaded over IPC on desktop, from the docs API on web
-function DocImage({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
-  const name = docImageName(src);
-  const [dataUrl, setDataUrl] = useState<{ name: string; url: string } | null>(null);
-  const [failedName, setFailedName] = useState<string | null>(null);
-  const [viewing, setViewing] = useState(false);
-
-  useEffect(() => {
-    if (!name || !isElectron() || !window.electronAPI?.readDocImage) return;
-    let cancelled = false;
-    window.electronAPI.readDocImage(name)
-      .then((url) => { if (!cancelled) setDataUrl({ name, url }); })
-      .catch(() => { if (!cancelled) setFailedName(name); });
-    return () => { cancelled = true; };
-  }, [name]);
-
-  const resolved = !name
-    ? src
-    : isElectron()
-      ? (dataUrl?.name === name ? dataUrl.url : undefined)
-      : `${API_URL}/docs/images/${encodeURIComponent(name)}`;
-
-  if (name && failedName === name) {
-    return <span className="text-muted-foreground italic">[Image unavailable: {alt || name}]</span>;
-  }
-  if (!resolved) return null;
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setViewing(true)}
-        className="block p-0 border-0 bg-transparent cursor-zoom-in"
-        title={title || 'Click to enlarge'}
-        aria-label={`Enlarge image${alt ? `: ${alt}` : ''}`}
-      >
-        <img
-          src={resolved}
-          alt={alt || ''}
-          onError={() => setFailedName(name)}
-          className="rounded-md border border-border shadow-sm max-w-full h-auto hover:opacity-90 transition-opacity"
-        />
-      </button>
-      {viewing && <ImageViewer src={resolved} alt={alt || ''} onClose={() => setViewing(false)} />}
-    </>
-  );
-}
 
 export default function Help() {
   const [docFiles, setDocFiles] = useState<DocFile[]>([]);
@@ -147,13 +32,7 @@ export default function Help() {
     setError(null);
     setDocFiles([]);
     try {
-      let files: DocFile[] = [];
-      if (isElectron() && window.electronAPI?.listDocs) {
-        files = await window.electronAPI.listDocs();
-      } else {
-        const response = await axios.get<DocFile[]>(`${API_URL}/docs`);
-        files = response.data;
-      }
+      const files = await listHelpDocs();
       setDocFiles(files);
       if (files.length === 0) setError('No documentation files found.');
     } catch (e: any) {
@@ -204,13 +83,7 @@ export default function Help() {
     setIsLoading(true);
     setError(null);
     try {
-      let content = '';
-      if (isElectron() && window.electronAPI?.readDocContent) {
-        content = await window.electronAPI.readDocContent(docPath);
-      } else {
-        const response = await axios.get(`${API_URL}/docs/${docPath}`, { responseType: 'text' });
-        content = response.data;
-      }
+      const content = await readHelpDoc(docPath);
       setDocContent(content);
       setLoadedDocPath(docPath);
     } catch (e: any) {
@@ -480,70 +353,6 @@ export default function Help() {
     } catch {}
   };
 
-  // The page itself, kept between renders: rebuilding it (e.g. on every find-bar keystroke) made
-  // React remount its headings, links and images, which moved the find hit mid-scroll.
-  const renderedDoc = useMemo(() => (
-    <ReactMarkdown
-      remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-      rehypePlugins={[rehypeUniqueHeadingIds, rehypeHighlight]}
-      components={{ 
-        ...headingComponents,
-        img: ({ src, alt, title }) => <DocImage src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />,
-        pre: ({ children, ...props }: any) => (
-          <pre {...props} className="bg-muted p-4 rounded-lg overflow-x-auto text-sm">
-            {children}
-          </pre>
-        ),
-        a: ({ node, href, children, ...props }) => {
-          if (href && href.startsWith('#')) {
-            return (
-              <a
-                {...props}
-                href={href}
-                onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                  e.preventDefault();
-                  scrollToSection(decodeURIComponent(href.slice(1)));
-                }}
-                className="text-primary hover:underline cursor-pointer"
-              >
-                {children}
-              </a>
-            );
-          }
-          if (href && !href.startsWith('http') && !href.startsWith('#')) {
-            const [docHref, anchor = ''] = href.split('#');
-            const cleanedHref = docHref.replace(/^\.?\//, '');
-            const targetFile = docFiles.find(f => f.path.toLowerCase() === cleanedHref.toLowerCase());
-            if (targetFile) {
-              return (
-                <a
-                  {...props}
-                  href={targetFile.path}
-                  onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                    e.preventDefault();
-                    openDoc(targetFile.path, decodeURIComponent(anchor));
-                  }}
-                  className="text-primary hover:underline cursor-pointer"
-                >
-                  {children}
-                </a>
-              );
-            }
-            // e.g. a doc that isn't shown on this platform: keep the words, drop the link
-            return <span>{children}</span>;
-          }
-          return (
-            <a {...props} href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-              {children}
-            </a>
-          );
-        },
-      }}
-    >
-      {docContent}
-    </ReactMarkdown>
-  ), [docContent, docFiles, openDoc]);
-
   if (isLoading && docFiles.length === 0 && !error) {
     return <div className="p-6 text-center">Loading documentation...</div>;
   }
@@ -655,7 +464,7 @@ export default function Help() {
         )}
         {!isLoading && !error && docContent && (
           <div className="prose prose-slate dark:prose-invert max-w-none prose-sm md:prose-base">
-            {renderedDoc}
+            <HelpDocument content={docContent} docFiles={docFiles} onOpenDoc={openDoc} />
           </div>
         )}
         {!isLoading && !error && !docContent && (

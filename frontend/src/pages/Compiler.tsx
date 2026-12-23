@@ -5,6 +5,8 @@ import { useTabStore } from '../store/tabStore'
 import { HELP_DOCS, isElectron, type DependencyStatus } from '@verbweaver/shared'
 import HelpButton from '../components/HelpButton'
 import { useOpenHelp } from '../hooks/useOpenHelp'
+import { useNavigate } from 'react-router-dom'
+import CreateTemplateDialog from '../components/templates/CreateTemplateDialog'
 import toast from 'react-hot-toast'
 import { api } from '../services/auth'
 import { compilerApi, type InstalledFonts } from '../api/compilerApi'
@@ -126,6 +128,8 @@ function CompilerView() {
   const [orderedNodes, setOrderedNodes] = useState<string[]>([])
   const [selectedFormat, setSelectedFormat] = useState<string>('markdown')
   const [selectedTemplate, setSelectedTemplate] = useState<string>('')
+  const [createTemplateOpen, setCreateTemplateOpen] = useState(false)
+  const navigate = useNavigate()
   const [availableTemplates, setAvailableTemplates] = useState<Template[]>([])
   const [customVariables, setCustomVariables] = useState<CustomVariable[]>([])
   const [templateSchema, setTemplateSchema] = useState<any | null>(null)
@@ -995,9 +999,17 @@ function CompilerView() {
           </div>
 
           {/* Template Selection */}
-          {availableTemplates.length > 0 && (
             <div className="space-y-4">
-              <h3 className="font-semibold">Template</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold">Template</h3>
+                <button
+                  type="button"
+                  onClick={() => setCreateTemplateOpen(true)}
+                  className="text-xs px-2 py-1 border border-border rounded hover:bg-accent"
+                >
+                  Create template
+                </button>
+              </div>
               
               <div className="space-y-3">
                 <label className="block text-sm font-medium mb-1">Select Template</label>
@@ -1013,6 +1025,9 @@ function CompilerView() {
                     </option>
                   ))}
                 </select>
+                {availableTemplates.length === 0 && (
+                  <p className="text-xs text-muted-foreground">This project has no templates for this format yet.</p>
+                )}
 
                 {/* Surface validation warnings from schema validation */}
                 {templateMessages.length > 0 && (
@@ -1147,7 +1162,6 @@ function CompilerView() {
                 )}
               </div>
             </div>
-          )}
 
           {/* Options */}
           {/* Node Variables Grid (schema-driven minimal) */}
@@ -1549,6 +1563,13 @@ function CompilerView() {
           </div>
         </div>
       </div>
+      <CreateTemplateDialog
+        isOpen={createTemplateOpen}
+        initialKind="compiler"
+        initialFormat={selectedFormat}
+        onClose={() => setCreateTemplateOpen(false)}
+        onCreated={(path) => navigate(useTabStore.getState().openFileInTab(path))}
+      />
     </div>
   )
 }

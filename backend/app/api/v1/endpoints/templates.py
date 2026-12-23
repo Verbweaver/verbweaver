@@ -209,6 +209,8 @@ async def save_as_template(
         return template
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Source node not found")
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -236,14 +238,16 @@ async def create_node_from_template(
     node_service = NodeService(project)
     try:
         node = await node_service.create_node_from_template(
-            data.parent_id or "",
+            data.parent_path or "",
             data.node_name,
-            f"templates/{data.template_name}.md",
+            node_service.find_node_template(data.template_name),
             data.initial_metadata
         )
         return node
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Template not found")
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

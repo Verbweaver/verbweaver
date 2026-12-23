@@ -64,6 +64,7 @@ Templates are the starting layouts given to every **new** project. Existing proj
 
 - Click a file in the **Files** list to open it, make your changes, then click **Save**.
 <!-- only: desktop -->
+- To add a template of your own, use **Create template** in the [Editor](editor.md#files) and tick **Also use in new projects**. See [Templates](templates.md).
 - The **Folder** bar shows where templates are kept. **Open** shows the folder, and **Choose Folder** picks a different one.
 - Your changes are kept. When a new version of Verbweaver improves a template, you get the new version only if you haven't changed that template.
 - **Restore Default** puts back Verbweaver's version of the open template. **Restore All Defaults** lists every template you've changed and puts back Verbweaver's versions of them all. Either way, you're asked first.
