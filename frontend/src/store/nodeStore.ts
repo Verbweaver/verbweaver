@@ -460,7 +460,7 @@ export const useNodeStore = create<NodeState>((set, get) => ({
         node = { ...cached, metadata: { ...cached.metadata, ...parsed.metadata }, content: parsed.content };
       } catch { /* fall back to the cached copy */ }
       if (conflicted) {
-        toast.error('This page has merge conflicts. Resolve them in the Editor first.');
+        toast.error('This page has two versions to combine. Open it in the Editor first.');
         throw new Error(`Unresolved merge conflicts in ${path}`);
       }
     }

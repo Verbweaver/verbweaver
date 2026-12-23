@@ -49,15 +49,17 @@ Verbweaver checks the online copy when you open this page, when you click the re
 
 - **Keep mine** keeps your whole page and leaves out the other person's changes to it.
 - **Use theirs** takes their whole page and leaves out your changes to it.
-- **Edit by hand** puts both versions in the page so you can combine them yourself. Choose this to keep some of each.
+- **Combine in the Editor** lets you go through the differences and keep some of each.
 
-If you choose **Edit by hand**, a **Merge in progress** box lists those pages:
+To combine a page in the Editor:
 
-1. Click **Open in Editor**. Your version comes after a line starting with `<<<<<<<`, and the other version comes after `=======`.
-2. Edit the text to how you want it, delete those marker lines and the one starting with `>>>>>>>`, and save.
-3. Go back to Version Control and click **Finish Merge**.
+1. Click **Continue**. A **Combining changes** box lists the pages that need your choices.
+2. Click **Open in Editor** next to a page. For each place you both changed, you'll see **Your version** and **Their version**.
+3. Click **Keep mine**, **Keep theirs** or **Keep both**. You can also edit the text yourself.
+4. When the page is ready, click **Save and Go to Version Control**.
+5. Once every page says **Ready**, click **Finish**.
 
-**Cancel Merge** puts everything back as it was before you pulled.
+Changed your mind? **Undo Pull** puts everything back as it was before you pulled. You can close Verbweaver and come back to this later.
 <!-- /only -->
 
 <!-- only: desktop -->

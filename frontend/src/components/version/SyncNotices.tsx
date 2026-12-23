@@ -39,23 +39,29 @@ interface MergeNoticeProps {
   onCancel: () => void
 }
 
-/** Shown while a merge is open, including after a restart. */
+/** Shown while pages from a pull are being combined (an open merge in Git), including after a restart. */
 export function MergeNotice({ conflicts, busy, onOpen, onFinish, onCancel }: MergeNoticeProps) {
+  const waiting = conflicts.filter((c) => c.unsettled).length
   return (
-    <section aria-label="Merge in progress" className="m-4 mb-0 rounded-md border border-amber-500/60 bg-amber-500/10 p-3 text-sm">
+    <section aria-label="Combining changes" className="m-4 mb-0 rounded-md border border-amber-500/60 bg-amber-500/10 p-3 text-sm">
       <p className="font-medium flex items-center gap-2">
         <AlertTriangle className="h-4 w-4 text-amber-600" />
-        Merge in progress
+        Combining changes
       </p>
       <p className="mt-1">
         {conflicts.length > 0
-          ? 'These files contain both versions. Edit each one to the text you want and save it, then finish the merge.'
-          : 'There is nothing left to resolve. Finish the merge to save the result.'}
+          ? waiting > 0
+            ? 'Open each page in the Editor and choose which changes to keep. When they are all ready, click Finish.'
+            : 'Every page is ready. Click Finish to save the combined version.'
+          : 'Everything is ready. Click Finish to save the combined version.'}
       </p>
       <ul className="mt-2 space-y-1">
         {conflicts.map((c) => (
           <li key={c.repoPath} className="flex items-center gap-2">
             <span className="break-words min-w-0">{c.projectPath ?? c.repoPath}</span>
+            <span className={`text-xs shrink-0 ${c.unsettled ? 'text-muted-foreground' : 'text-green-600'}`}>
+              {c.unsettled ? 'Needs your choices' : 'Ready'}
+            </span>
             {c.projectPath !== null && c.canEdit && (
               <button onClick={() => onOpen(c.projectPath as string)} className="text-xs px-2 py-1 border rounded hover:bg-accent shrink-0">
                 Open in Editor
@@ -70,9 +76,9 @@ export function MergeNotice({ conflicts, busy, onOpen, onFinish, onCancel }: Mer
           disabled={busy}
           className="px-3 py-1 rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
         >
-          Finish Merge
+          Finish
         </button>
-        <button onClick={onCancel} disabled={busy} className={button}>Cancel Merge</button>
+        <button onClick={onCancel} disabled={busy} className={button}>Undo Pull</button>
       </div>
     </section>
   )

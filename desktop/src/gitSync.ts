@@ -18,7 +18,7 @@ const CHECK_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS = 5 * 60_000;
 
 const MERGE_OPEN =
-  'A merge is in progress. Open Version Control and choose Finish Merge or Cancel Merge first.';
+  'You are still combining changes from a pull. Open Version Control and choose Finish or Undo Pull first.';
 
 // ---------------------------------------------------------------------------
 // Queues
@@ -133,6 +133,12 @@ async function isTextStage(root: string, stage: string, file: string): Promise<b
   return r.code === 0 && !r.stdout.subarray(0, 8000).includes(0);
 }
 
+/** Whether the file still has the lines Git adds around two versions of the same text. */
+async function hasMarkers(root: string, file: string): Promise<boolean> {
+  const content = await readFile(join(root, file), 'utf8').catch(() => '');
+  return /^(<{7}|>{7})( |\r?$)/m.test(content);
+}
+
 async function listConflicts(repo: Repo): Promise<GitConflict[]> {
   const conflicts: GitConflict[] = [];
   for (const [file, stages] of await unmergedStages(repo.root)) {
@@ -146,6 +152,7 @@ async function listConflicts(repo: Repo): Promise<GitConflict[]> {
       deletedBy: !mine ? 'me' : !theirs ? 'them' : null,
       canEdit: inProject && mine && theirs &&
         (await isTextStage(repo.root, '2', file)) && (await isTextStage(repo.root, '3', file)),
+      unsettled: await hasMarkers(repo.root, file),
     });
   }
   return conflicts;
@@ -262,7 +269,7 @@ function merge(root: string, commit: string, from: string): Promise<GitResult> {
 async function undoMerge(repo: Repo): Promise<GitFailure | null> {
   if (!mergeOpen(repo)) return null;
   const r = await runGit(repo.root, ['merge', '--abort']);
-  return r.code === 0 ? null : fail(`The merge could not be undone.\n\n${gitErrorMessage(r, repo.root, 'Git merge --abort')}`);
+  return r.code === 0 ? null : fail(`The pull could not be undone.\n\n${gitErrorMessage(r, repo.root, 'Git merge --abort')}`);
 }
 
 /** Why a pull can't start now, if it can't. */
@@ -379,13 +386,12 @@ export function finishMerge(projectPath: string): Promise<GitMergeResult> {
     const files = [...(await unmergedStages(repo.root)).keys()];
     const unresolved: string[] = [];
     for (const file of files) {
-      const content = await readFile(join(repo.root, file), 'utf8').catch(() => '');
-      if (/^(<{7}|>{7})( |\r?$)/m.test(content)) unresolved.push(file);
+      if (await hasMarkers(repo.root, file)) unresolved.push(file);
     }
     if (unresolved.length > 0) {
       return fail(
-        'These pages still contain conflict markers (lines starting with <<<<<<< or >>>>>>>). ' +
-          `Edit them to the text you want, save, then finish the merge.\n\n${unresolved.join('\n')}`,
+        'These pages still have places where you need to choose a version. ' +
+          `Open each one in the Editor, make your choices and save it.\n\n${unresolved.join('\n')}`,
       );
     }
     if (files.length > 0) {

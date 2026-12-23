@@ -91,7 +91,7 @@ const choose = (win, file, choice) =>
 const continueButton = (win) => conflictDialog(win).getByRole('button', { name: 'Continue' });
 // Monaco adds empty role="alert" elements to every page, so look for ours by its button
 const problem = (win) => win.getByRole('alert').filter({ has: win.getByRole('button', { name: 'Dismiss' }) });
-const mergeNotice = (win) => win.getByRole('region', { name: 'Merge in progress' });
+const mergeNotice = (win) => win.getByRole('region', { name: 'Combining changes' });
 
 /** Both sides change A and B differently, then the app pulls. */
 async function conflict(shared, name, theirs = {}, mineFiles = {}, options) {
@@ -185,7 +185,7 @@ test.describe('Version Control with an online copy', () => {
     const dialog = conflictDialog(win);
     await expect(dialog).toContainText('You deleted this file; they changed it.');
     await expect(dialog).toContainText('They deleted this file; you changed it.');
-    await expect(dialog.getByLabel('Edit by hand')).toHaveCount(0);
+    await expect(dialog.getByLabel('Combine in the Editor')).toHaveCount(0);
     await choose(win, A, 'Keep mine');
     await choose(win, B, 'Keep mine');
     await continueButton(win).click();
@@ -199,7 +199,7 @@ test.describe('Version Control with an online copy', () => {
     const { mine, head } = await conflict(shared, 'By hand');
     let { win } = shared;
     const startEditing = async () => {
-      await choose(win, A, 'Edit by hand');
+      await choose(win, A, 'Combine in the Editor');
       await choose(win, B, 'Use theirs');
       await continueButton(win).click();
       await expect(mergeNotice(win)).toContainText(A);
@@ -211,14 +211,14 @@ test.describe('Version Control with an online copy', () => {
     }
 
     await test.step('Finish is refused while markers remain', async () => {
-      await mergeNotice(win).getByRole('button', { name: 'Finish Merge' }).click();
-      await expect(problem(win)).toContainText('still contain conflict markers');
+      await mergeNotice(win).getByRole('button', { name: 'Finish' }).click();
+      await expect(problem(win)).toContainText('need to choose a version');
       expect(isMerging(mine)).toBe(true);
     });
 
     await test.step('Cancel puts everything back', async () => {
-      await mergeNotice(win).getByRole('button', { name: 'Cancel Merge' }).click();
-      await win.getByRole('button', { name: 'Cancel Merge' }).last().click();
+      await mergeNotice(win).getByRole('button', { name: 'Undo Pull' }).click();
+      await win.getByRole('button', { name: 'Undo Pull' }).last().click();
       await expect(mergeNotice(win)).toHaveCount(0);
       expectUntouched({ mine, head });
     });
@@ -234,15 +234,21 @@ test.describe('Version Control with an online copy', () => {
       await expect(mergeNotice(win)).toContainText(A);
     });
 
-    await test.step('Open in Editor, fix the page, finish', async () => {
+    await test.step('Combine the page in the Editor, then finish', async () => {
+      await expect(mergeNotice(win)).toContainText('Needs your choices');
       await mergeNotice(win).getByRole('button', { name: 'Open in Editor' }).click();
-      await expect(win.locator('.monaco-editor').first()).toContainText('<<<<<<<');
-      await write(mine, A, page('A', 'Both As'));
-      await showVersionControl(win);
-      await mergeNotice(win).getByRole('button', { name: 'Finish Merge' }).click();
+      const panel = win.getByRole('region', { name: 'Combine changes' });
+      await expect(panel).toContainText('Your version');
+      await expect(panel).toContainText('Their A');
+      await panel.getByRole('button', { name: 'Keep both' }).click();
+      await expect(panel).toContainText('This page is ready');
+      await panel.getByRole('button', { name: 'Save and Go to Version Control' }).click();
+      await expect(mergeNotice(win)).toContainText('Ready');
+      expect(await read(mine, A)).toBe(page('A', 'My A\nTheir A'));
+      await mergeNotice(win).getByRole('button', { name: 'Finish' }).click();
       await expect(mergeNotice(win)).toHaveCount(0);
       expect(isMerging(mine)).toBe(false);
-      expect(out(mine, 'show', `HEAD:${A}`)).toContain('Both As');
+      expect(out(mine, 'show', `HEAD:${A}`)).toContain('My A\nTheir A');
       expect(out(mine, 'show', `HEAD:${B}`)).toContain('Their B');
       expect(out(mine, 'status', '--porcelain')).toBe('');
     });
@@ -252,7 +258,7 @@ test.describe('Version Control with an online copy', () => {
     const { win } = shared;
     const details = (status) => `---\nid: A\ntitle: A\ntask:\n  status: ${status}\n---\n\nText\n`;
     const { mine } = await conflict(shared, 'Details', { [A]: details('done') }, { [A]: details('review') });
-    await choose(win, A, 'Edit by hand');
+    await choose(win, A, 'Combine in the Editor');
     await choose(win, B, 'Keep mine');
     await continueButton(win).click();
     await expect(mergeNotice(win)).toBeVisible();
@@ -261,8 +267,37 @@ test.describe('Version Control with an online copy', () => {
     const node = win.locator(`.react-flow__node[data-id="${A}"]`);
     await node.click({ button: 'right' });
     await win.getByRole('button', { name: 'Lock position' }).click();
-    await expect(win.getByText('This page has merge conflicts. Resolve them in the Editor first.')).toBeVisible();
+    await expect(win.getByText('This page has two versions to combine. Open it in the Editor first.')).toBeVisible();
     expect(await read(mine, A)).toBe(before);
+  });
+
+  test('several places in one page, including its details', async ({ shared }) => {
+    const { win } = shared;
+    const body = (title, first, last) => `---\nid: A\ntitle: ${title}\n---\n\n${first}\n\nsame 1\n\nsame 2\n\nsame 3\n\n${last}\n`;
+    const { mine } = await conflict(shared, 'Places',
+      { [A]: body('Theirs', 'their start', 'their end') }, { [A]: body('Mine', 'my start', 'my end') });
+    await choose(win, A, 'Combine in the Editor');
+    await choose(win, B, 'Keep mine');
+    await expect(conflictDialog(win)).toContainText('What happens next');
+    await continueButton(win).click();
+    await mergeNotice(win).getByRole('button', { name: 'Open in Editor' }).click();
+    const panel = win.getByRole('region', { name: 'Combine changes' });
+    await expect(panel).toContainText("the page's details");
+    await expect(panel.getByRole('button', { name: 'Keep both' })).toHaveCount(0);
+    while (await panel.getByRole('button', { name: 'Keep theirs' }).count()) {
+      const heading = await panel.locator('p').first().textContent();
+      const details = (await panel.textContent()).includes("the page's details");
+      await panel.getByRole('button', { name: details ? 'Keep theirs' : 'Keep mine' }).click();
+      await expect(panel.locator('p').first()).not.toHaveText(heading);
+    }
+    await panel.getByRole('button', { name: 'Save and Go to Version Control' }).click();
+    await mergeNotice(win).getByRole('button', { name: 'Finish' }).click();
+    await expect(mergeNotice(win)).toHaveCount(0);
+    const result = await read(mine, A);
+    expect(result).toContain('title: Theirs');
+    expect(result).toContain('my end');
+    expect(result).not.toMatch(/<<<<<<<|=======|>>>>>>>/);
+    expect(out(mine, 'status', '--porcelain')).toBe('');
   });
 
   test('uncommitted edits are kept, and the message names the file', async ({ shared }) => {
@@ -318,7 +353,7 @@ test.describe('Version Control with an online copy', () => {
       shared, 'Subfolder', { 'shared.txt': 'theirs\n' }, { 'shared.txt': 'mine\n' }, { sub: 'novel' });
     const outside = conflictDialog(win).getByRole('group', { name: 'shared.txt' });
     await expect(outside).toContainText('Outside this project');
-    await expect(outside.getByLabel('Edit by hand')).toHaveCount(0);
+    await expect(outside.getByLabel('Combine in the Editor')).toHaveCount(0);
     await conflictDialog(win).getByRole('button', { name: 'Use theirs' }).click();
     await continueButton(win).click();
     await expect(conflictDialog(win)).toHaveCount(0);

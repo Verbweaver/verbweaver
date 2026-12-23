@@ -12,7 +12,7 @@ interface PullConflictsDialogProps {
 const LABELS: Record<GitConflictChoice, string> = {
   mine: 'Keep mine',
   theirs: 'Use theirs',
-  edit: 'Edit by hand',
+  edit: 'Combine in the Editor',
 }
 
 function hint(conflict: GitConflict): string | null {
@@ -52,12 +52,15 @@ export default function PullConflictsDialog({ conflicts, busy, onResolve, onCanc
         <div className="p-4 overflow-y-auto">
           <p className="text-sm">
             You and someone else changed the same parts of {conflicts.length === 1 ? 'this file' : 'these files'}.
-            Nothing has been changed yet. All other files are combined for you.
+            Nothing has been changed yet. Choose what to do, and Verbweaver combines everything else for you.
           </p>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Keep mine and Use theirs take the whole file and leave out the other version&apos;s changes to it. To keep
-            some of each, choose Edit by hand.
-          </p>
+          <ul className="mt-2 text-sm text-muted-foreground list-disc pl-5 space-y-1">
+            <li><strong>Keep mine</strong> keeps your whole file and leaves out their changes to it.</li>
+            <li><strong>Use theirs</strong> takes their whole file and leaves out your changes to it.</li>
+            {conflicts.some((c) => c.canEdit) && (
+              <li><strong>Combine in the Editor</strong> lets you go through the differences and keep some of each.</li>
+            )}
+          </ul>
           {conflicts.length > 1 && (
             <div className="mt-3 flex items-center gap-2 text-sm">
               <span className="text-muted-foreground">For all files:</span>
@@ -96,10 +99,15 @@ export default function PullConflictsDialog({ conflicts, busy, onResolve, onCanc
             })}
           </div>
           {editing && (
-            <p className="mt-3 text-sm text-muted-foreground">
-              Files you edit by hand will show both versions between lines starting with &lt;&lt;&lt;&lt;&lt;&lt;&lt; and
-              &gt;&gt;&gt;&gt;&gt;&gt;&gt;. Edit them in the Editor, then come back here and click Finish Merge.
-            </p>
+            <div className="mt-3 rounded-md border p-3 text-sm">
+              <p className="font-medium">What happens next</p>
+              <ol className="mt-1 list-decimal pl-5 space-y-1">
+                <li>Click <strong>Continue</strong>, then <strong>Open in Editor</strong> next to the page.</li>
+                <li>The Editor shows your version and theirs for each place you both changed. Choose which to keep, or keep both.</li>
+                <li>Click <strong>Save and Go to Version Control</strong>, then <strong>Finish</strong>.</li>
+              </ol>
+              <p className="mt-2 text-muted-foreground">Changed your mind? You can undo the pull at any point before you finish.</p>
+            </div>
           )}
         </div>
 

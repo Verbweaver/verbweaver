@@ -54,8 +54,10 @@ export interface GitConflict {
   /** Path from the project folder; null for a file elsewhere in a larger repository */
   projectPath: string | null;
   deletedBy: 'me' | 'them' | null;
-  /** Whether it can be resolved by hand in the Editor */
+  /** Whether it can be combined in the Editor */
   canEdit: boolean;
+  /** Whether the file still has places where a version must be chosen */
+  unsettled: boolean;
 }
 
 export interface GitSyncStatus {

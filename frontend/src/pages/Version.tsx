@@ -339,8 +339,8 @@ export default function VersionControlView() {
   const handleFinishMerge = async () => {
     const electron = window.electronAPI;
     if (!currentProjectPath || !electron) return;
-    if (await runSync('merge', 'The merge is not finished', () => electron.gitFinishMerge(currentProjectPath))) {
-      toast.success('Merge finished');
+    if (await runSync('merge', 'Not finished yet', () => electron.gitFinishMerge(currentProjectPath))) {
+      toast.success('Changes combined');
     }
   };
 
@@ -348,8 +348,8 @@ export default function VersionControlView() {
     setCancelMergeOpen(false);
     const electron = window.electronAPI;
     if (!currentProjectPath || !electron) return;
-    if (await runSync('merge', 'The merge could not be cancelled', () => electron.gitAbortMerge(currentProjectPath))) {
-      toast.success('Merge cancelled');
+    if (await runSync('merge', 'The pull could not be undone', () => electron.gitAbortMerge(currentProjectPath))) {
+      toast.success('Pull undone');
     }
   };
 
@@ -820,10 +820,10 @@ export default function VersionControlView() {
 
       <ConfirmDialog
         isOpen={cancelMergeOpen}
-        title="Cancel merge"
-        message="This puts your files back as they were before the pull. Any edits you made to the conflicting files since then are lost."
-        confirmLabel="Cancel Merge"
-        cancelLabel="Keep Merging"
+        title="Undo pull"
+        message="This puts your files back as they were before the pull. Any choices or edits you have made since then in the pages you are combining are lost."
+        confirmLabel="Undo Pull"
+        cancelLabel="Keep Going"
         onConfirm={handleCancelMerge}
         onCancel={() => setCancelMergeOpen(false)}
       />
