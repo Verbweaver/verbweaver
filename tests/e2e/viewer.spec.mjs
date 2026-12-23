@@ -1,6 +1,7 @@
 /**
  * Viewer (#189), end to end: read pages as their preview and uploads inline, view-only Details,
- * Links and Attachments, no way to change files, and the hand-over to the Editor and Tasks.
+ * Links and Attachments, no way to change files, the hand-over to the Editor and Tasks, and the
+ * right-click copy choices (#233).
  * Each test gets its own app and project.
  */
 import { test as base, expect } from '@playwright/test';
@@ -24,6 +25,55 @@ const PDF = `%PDF-1.4
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
 trailer << /Root 1 0 R >>
 %%EOF
+`;
+
+// A page to copy from (#233)
+const COPY_PAGE = `---
+id: page-copy
+title: Copy
+type: node
+links: []
+hero: Ann Lee
+---
+
+# The harbour *at night* {#harbour}
+
+The **old town** sits by [the river](alpha.md), and the town sleeps. Hello $hero$, "welcome" -- she said.
+
+- one apple
+- two pears
+    - nested *fig*
+- three limes
+
+| Name | Role |
+|------|------|
+| Ada  | **Hero** |
+| Bram | Rival |
+
++-------+--------+
+| Fruit | Colour |
++=======+========+
+| Mango | Orange |
++-------+--------+
+
+\`\`\`python
+def sail():
+    return 1
+\`\`\`
+
+::: tabs
+## Cast
+
+Zed is here.
+
+## Places
+
+Other tab text.
+:::
+
+A note[^1] with $x^2 + y$ in it, from <https://example.com/a>.
+
+[^1]: The *footnote* words.
 `;
 
 const test = base.extend({
@@ -102,6 +152,7 @@ const test = base.extend({
         'Tasks', '', '- [ ] to do', '- [x] done', '',
       ].join('\n')
     );
+    await fs.writeFile(path.join(projectPath, 'nodes', 'copy.md'), COPY_PAGE);
     await fs.writeFile(path.join(projectPath, 'uploads', 'pic.png'), PNG);
     await fs.writeFile(path.join(projectPath, 'uploads', 'doc.pdf'), PDF);
     await fs.writeFile(path.join(projectPath, 'uploads', 'notes.txt'), 'Plain notes text.\n');
@@ -137,6 +188,55 @@ const LIST_MARKERS = [
   'disc', 'circle', 'square', // bullets, one inside the other
   'none', // checkboxes stand in for bullets
 ];
+
+const copyMenu = (win) => win.getByTestId('copy-menu');
+/**
+ * Select from the start of `from` to the end of `to` (the nth place each is found) and right-click
+ * the start of the selection.
+ */
+async function rightClickText(win, from, to = from, { root = preview(win), nth = 0 } = {}) {
+  const at = await root.evaluate((el, [a, b, n]) => {
+    const find = (text, skip) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement.closest('style, summary')) continue;
+        for (let i = node.data.indexOf(text); i >= 0; i = node.data.indexOf(text, i + 1)) {
+          if (skip-- === 0) return [node, i];
+        }
+      }
+      throw new Error(`Not on the page: ${text}`);
+    };
+    const [start, i] = find(a, n);
+    const [end, j] = find(b, a === b ? n : 0);
+    const range = document.createRange();
+    range.setStart(start, i);
+    range.setEnd(end, j + b.length);
+    start.parentElement.scrollIntoView({ block: 'center' });
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const r = range.getClientRects()[0];
+    return { x: r.left + 3, y: r.top + r.height / 2 };
+  }, [from, to, nth]);
+  await win.waitForTimeout(100); // scrolling closes the menu
+  await win.mouse.click(at.x, at.y, { button: 'right' });
+  await expect(copyMenu(win)).toBeVisible();
+  return at;
+}
+/** Choose from the open copy menu and return what is on the clipboard */
+async function choose({ app, win }, name) {
+  await app.evaluate(({ clipboard }) => clipboard.clear());
+  await copyMenu(win).getByRole('menuitem', { name, exact: true }).click();
+  await expect(copyMenu(win)).toHaveCount(0);
+  await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).not.toBe('');
+  return app.evaluate(async ({ clipboard }) => {
+    let html = '';
+    for (const item of await clipboard.read()) {
+      if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+    }
+    return { text: await clipboard.readText(), html };
+  });
+}
 
 /** Open a file from the Viewer's file list, opening its folder first if needed. */
 async function openFromTree(win, folder, fileName) {
@@ -451,5 +551,179 @@ test.describe('Viewer', () => {
     await expect(win2.getByTestId('viewer-pane-contents')).toHaveAttribute('aria-selected', 'true');
     await expect(river(win2)).toBeVisible();
     await filesShowOpenFolders(win2);
+  });
+
+  test('right-clicking selected text copies it with formatting, as text or as HTML (#233)', async ({ viewer }) => {
+    const { app, win, projectPath } = viewer;
+    const go = { app, win };
+    await openViewer(win, projectPath);
+    await win.evaluate(() => document.documentElement.classList.add('dark'));
+    await openFromTree(win, 'nodes', 'copy.md');
+    await expect(preview(win)).toContainText('The harbour');
+
+    await rightClickText(win, 'The harbour', 'Rival');
+    await expect(copyMenu(win).getByRole('menuitem')).toHaveText([
+      'Copy with formatting', 'Copy as plain text', 'Copy as original Markdown', 'Copy as HTML',
+    ]);
+    const rich = await choose(go, 'Copy with formatting');
+    for (const part of [/<h1[^>]*>The harbour <em[^>]*>at night<\/em><\/h1>/, /<strong[^>]*>old town<\/strong>/, /<ul[^>]*>/, /<table[^>]*>/]) {
+      expect(rich.html).toMatch(part);
+    }
+    // Structure only: no theme, and none of the app's own markup
+    expect(rich.html).not.toMatch(/color|font|class=|vw-|<summary|<style/);
+    expect(rich.text).toContain('Hello Ann Lee, “welcome” – she said.');
+    expect(rich.text).toMatch(/Ada\tHero\nBram\tRival$/);
+    expect(rich.text).not.toContain('rows)');
+
+    await rightClickText(win, 'old town', ' sits');
+    const plain = await choose(go, 'Copy as plain text');
+    expect(plain.text).toBe('old town sits');
+    expect(plain.html).toBe('');
+
+    await rightClickText(win, 'one apple', 'fig');
+    expect((await choose(go, 'Copy as HTML')).text.replace(/\s*\n\s*/g, '')).toBe(
+      '<ul><li>one apple</li><li>two pears<ul><li>nested <em>fig</em></li></ul></li></ul>');
+
+    // Tabs: only the one that's showing
+    await rightClickText(win, 'Zed is here.', 'A note');
+    const tabs = (await choose(go, 'Copy as HTML')).text;
+    expect(tabs).toContain('Zed is here.');
+    expect(tabs).not.toMatch(/Other tab text|<input|<label/);
+
+    // A formula is one piece of text
+    await rightClickText(win, 'A note', 'in it');
+    expect((await choose(go, 'Copy as plain text')).text).toContain('with x^2 + y in it');
+    await rightClickText(win, 'sail', 'return');
+    expect((await choose(go, 'Copy as HTML')).text).toBe('<pre><code>sail():\n    return</code></pre>');
+  });
+
+  test('Copy as original Markdown gives the source of what is selected (#233)', async ({ viewer }) => {
+    const { app, win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'copy.md');
+    await expect(preview(win)).toContainText('The harbour');
+    const body = COPY_PAGE.slice(COPY_PAGE.indexOf('# The'));
+    const block = (from, to) => body.slice(body.indexOf(from), body.indexOf(to) + to.length);
+
+    for (const [from, to, expected, nth] of [
+      // Markup is kept complete, and nothing more than that is added
+      ['town', ' sits by ', '**old town** sits by'],
+      ['old', 'old', 'old'],
+      ['town', 'town', 'town', 1],
+      ['river', ', and', '[the river](alpha.md), and'],
+      ['at night', 'at night', '*at night*'],
+      // The page's title comes from its details
+      ['Copy', 'Copy', 'title: Copy'],
+      ['The harbour', 'at night', '# The harbour *at night* {#harbour}'],
+      // Filled-in details, and characters the preview prints differently
+      ['Ann', 'Ann', '$hero$'],
+      ['“welcome', '”', '"welcome"'],
+      // Lists and tables
+      ['one apple', 'three limes', block('- one', 'three limes')],
+      ['nested', 'fig', '- nested *fig*'],
+      ['apple', 'apple', 'apple'],
+      ['Ada', 'Ada', 'Ada'],
+      ['Ada', 'Rival', block('| Name', 'Rival |')],
+      ['Mango', 'Orange', block('+-------+', '| Mango | Orange |\n+-------+--------+')],
+      // Code, tabs, footnotes, formulas and bare links
+      ['sail', 'return', 'sail():\n    return'],
+      ['():', '():', '():'],
+      ['def', '1', block('```python', 'return 1\n```')],
+      ['Mango', 'sail', `${block('+-------+', '| Mango | Orange |\n+-------+--------+')}\n\n\`\`\`python\ndef sail\n\`\`\``],
+      ['return', 'Zed', `\`\`\`python\nreturn 1\n\`\`\`\n\n${block('::: tabs', 'Other tab text.\n:::')}`],
+      ['Zed is here.', 'Zed is here.', 'Zed is here.'],
+      ['footnote', 'footnote', '*footnote*'],
+      ['with', 'in it', 'with $x^2 + y$ in it'],
+      ['with', '+', 'with $x^2 + y$'],
+      ['from', 'example.com/a', 'from <https://example.com/a>'],
+      ['The harbour', 'example.com/a', block('# The', 'example.com/a>')],
+    ]) {
+      await rightClickText(win, from, to, { nth });
+      const { text } = await choose({ app, win }, 'Copy as original Markdown');
+      expect(text, `${from} … ${to}`).toBe(expected);
+    }
+  });
+
+  test('code blocks have a button that copies the code (#233)', async ({ viewer }) => {
+    const { app, win, projectPath } = viewer;
+    const code = 'def sail():\n    return 1';
+    const copyCode = async () => {
+      const button = preview(win).getByRole('button', { name: 'Copy code' });
+      await expect(button).toHaveCount(1);
+      await app.evaluate(({ clipboard }) => clipboard.clear());
+      await button.click();
+      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(code);
+    };
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'copy.md');
+    await expect(preview(win)).toContainText('The harbour');
+    await copyCode();
+    // The button isn't copied with the text around it
+    await rightClickText(win, 'Mango', 'Zed');
+    expect((await choose({ app, win }, 'Copy as HTML')).text).not.toMatch(/<button|<svg|vw-/);
+
+    await win.getByTestId('viewer-open-editor').click();
+    await expect(tab(win, 'copy.md')).toHaveAttribute('aria-selected', 'true');
+    await win.getByTitle('Toggle preview').click();
+    await expect(preview(win)).toContainText('The harbour');
+    await copyCode();
+  });
+
+  test('the copy menu needs a selection, closes with Escape and stays in the window (#233)', async ({ viewer }) => {
+    const { app, win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    await openFromTree(win, 'nodes', 'copy.md');
+    await expect(preview(win)).toContainText('The harbour');
+
+    await win.evaluate(() => window.getSelection().removeAllRanges());
+    const box = await preview(win).boundingBox();
+    await win.mouse.click(box.x + box.width - 60, box.y + box.height - 20, { button: 'right' });
+    await win.waitForTimeout(300);
+    await expect(copyMenu(win)).toHaveCount(0);
+
+    await rightClickText(win, 'old town');
+    await win.keyboard.press('Escape');
+    await expect(copyMenu(win)).toHaveCount(0);
+    // The text stays selected, and the arrow keys choose
+    expect(await win.evaluate(() => window.getSelection().toString())).toBe('old town');
+    await rightClickText(win, 'old town');
+    await win.keyboard.press('ArrowDown');
+    await expect(copyMenu(win).getByRole('menuitem').first()).toBeFocused();
+    await win.keyboard.press('ArrowDown');
+    await app.evaluate(({ clipboard }) => clipboard.clear());
+    await win.keyboard.press('Enter');
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe('old town');
+    await expect(copyMenu(win)).toHaveCount(0);
+
+    // Near the corner of the window it opens the other way
+    await rightClickText(win, 'old town');
+    await win.keyboard.press('Escape');
+    await preview(win).evaluate((el) => {
+      const x = window.innerWidth - 5;
+      const y = window.innerHeight - 5;
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+    });
+    const menu = await copyMenu(win).boundingBox();
+    const size = await win.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    expect(menu.width).toBeLessThan(300);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(size.width);
+    expect(menu.y + menu.height).toBeLessThanOrEqual(size.height);
+    await win.keyboard.press('Escape');
+
+    // Text files have a single Copy
+    await openFromTree(win, 'uploads', 'notes.txt');
+    await expect(win.getByTestId('viewer-text')).toContainText('Plain notes text.');
+    await rightClickText(win, 'notes text', 'notes text', { root: win.getByTestId('viewer-text') });
+    await expect(copyMenu(win).getByRole('menuitem')).toHaveText(['Copy']);
+    expect((await choose({ app, win }, 'Copy')).text).toBe('notes text');
+
+    // The Editor's preview has the same menu
+    await openFromTree(win, 'nodes', 'copy.md');
+    await win.getByTestId('viewer-open-editor').click();
+    await expect(tab(win, 'copy.md')).toHaveAttribute('aria-selected', 'true');
+    await win.getByTitle('Toggle preview').click();
+    await expect(preview(win)).toContainText('The harbour');
+    await rightClickText(win, 'old town');
+    expect((await choose({ app, win }, 'Copy as original Markdown')).text).toBe('**old town**');
   });
 });
