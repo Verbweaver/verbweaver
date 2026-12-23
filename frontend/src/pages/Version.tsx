@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { GitBranch, GitCommit, Plus, RefreshCw, Upload, Download, Eye, X } from 'lucide-react';
+import { GitBranch, GitCommit, Plus, RefreshCw, Upload, Download, Eye } from 'lucide-react';
 import {
   HELP_DOCS, isElectron,
   type GitConflictChoice, type GitFailure, type GitPullResult, type GitSyncStatus,
@@ -9,9 +9,9 @@ import HelpButton from '../components/HelpButton';
 import { api } from '../services/auth';
 import { useProjectStore } from '../store/projectStore';
 import toast from 'react-hot-toast';
-import Editor from '@monaco-editor/react';
 import { useThemeStore } from '../store/themeStore';
 import ConfirmDialog from '../components/ConfirmDialog';
+import DiffDialog from '../components/version/DiffDialog';
 import PullConflictsDialog from '../components/version/PullConflictsDialog';
 import { MergeNotice, RemoteNotice, SyncFailureNotice, type SyncFailure } from '../components/version/SyncNotices';
 import { useTabStore } from '../store/tabStore';
@@ -410,7 +410,7 @@ export default function VersionControlView() {
       }
     } catch (error) {
       console.error('Failed to get diff:', error);
-      toast.error('Failed to get diff');
+      toast.error(`Could not show what changed: ${ipcErrorMessage(error)}`);
     }
   };
 
@@ -551,7 +551,7 @@ export default function VersionControlView() {
                   <button
                     onClick={() => handleViewDiff(change.path)}
                     className="p-1 hover:bg-muted rounded"
-                    title="View diff"
+                    title="See what changed"
                   >
                     <Eye className="h-3 w-3" />
                   </button>
@@ -777,36 +777,13 @@ export default function VersionControlView() {
         </div>
       )}
 
-      {/* Diff Viewer */}
       {showDiff && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-background rounded-lg shadow-lg w-4/5 h-4/5 flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="text-lg font-semibold">
-                {selectedFile ? `Diff: ${selectedFile}` : 'All Changes'}
-              </h3>
-              <button
-                onClick={() => setShowDiff(false)}
-                className="p-1 hover:bg-accent rounded"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-hidden">
-              <Editor
-                value={diffContent}
-                language="diff"
-                theme={theme === 'dark' ? 'vs-dark' : 'light'}
-                options={{
-                  readOnly: true,
-                  minimap: { enabled: false },
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                }}
-              />
-            </div>
-          </div>
-        </div>
+        <DiffDialog
+          title={selectedFile ? `Changes in ${selectedFile}` : 'All Changes'}
+          diff={diffContent}
+          dark={theme === 'dark'}
+          onClose={() => setShowDiff(false)}
+        />
       )}
 
       {pullConflicts && (

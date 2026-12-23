@@ -15,7 +15,20 @@ If you see **Git Not Initialized**, click **Initialize Git Repository** once. Th
 3. Type a short note describing what changed, such as "Finished chapter 3 draft".
 4. Click **Commit**.
 
-Click the eye icon next to a page to see exactly what changed in it before you save. The refresh icon updates the list.
+The refresh icon updates the list.
+
+<!-- only: desktop -->
+## Seeing what changed
+
+Click the eye icon next to a page to compare it with the last version you saved:
+
+- **Green lines starting with +** are text you added.
+- **Red lines starting with -** are text you removed.
+- **A red line followed by a green one** is text you edited: the old wording, then the new.
+- **Lines with no colour** haven't changed. They help you find your place.
+
+You can ignore the first few lines, which only name the file, and lines starting with `@@`, which say where in the page a change is. Click the book icon to show or hide this guide beside the changes.
+<!-- /only -->
 
 ## Your history
 

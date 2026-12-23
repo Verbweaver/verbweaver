@@ -129,6 +129,37 @@ test.describe('Choosing what to commit', () => {
     expect(out(project, 'status', '--porcelain')).toBe('');
   });
 
+  test('seeing what changed, with a guide to reading it', async ({ shared }) => {
+    const { win } = shared;
+    await setUp(shared, 'Diff', async (nodes) => {
+      await fs.writeFile(path.join(nodes, 'A.md'), text('A').replace('Text of A', 'New words'));
+      await fs.writeFile(path.join(nodes, 'New.md'), 'A new page\n');
+    });
+    const open = async (file) => {
+      await win.getByRole('checkbox', { name: file, exact: true }).locator('..').getByTitle('See what changed').click();
+      const dialog = win.getByRole('dialog', { name: `Changes in ${file}` });
+      await expect(dialog.locator('.view-lines')).toContainText('@@');
+      return dialog;
+    };
+    const guide = (dialog) => dialog.getByRole('complementary', { name: 'How to read this' });
+
+    let dialog = await open('nodes/A.md');
+    await expect(guide(dialog)).toContainText('Text you added');
+    // One line each; the "+++" and "---" headers are not coloured
+    await expect(dialog.locator('.view-overlays .diff-line-added')).toHaveCount(1);
+    await expect(dialog.locator('.view-overlays .diff-line-removed')).toHaveCount(1);
+    await dialog.getByTitle('Close the guide').click();
+    await expect(guide(dialog)).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+
+    dialog = await open('nodes/New.md'); // not in Git yet; the guide stays closed
+    await expect(dialog.locator('.view-lines')).toContainText('A new page');
+    await expect(guide(dialog)).toHaveCount(0);
+    await dialog.getByTitle('Show how to read this').click();
+    await guide(dialog).getByRole('button', { name: 'Open in Help' }).click();
+    await expect(win.getByRole('heading', { name: 'Seeing what changed' })).toBeInViewport();
+  });
+
   test('names with special characters match only that file', async ({ shared }) => {
     const { win } = shared;
     const { project } = await setUp(shared, 'Names', async (nodes) => {

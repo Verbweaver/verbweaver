@@ -2658,39 +2658,17 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
-    
-    const args = ['diff'];
-    if (filePath) args.push('--', filePath);
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', args, { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let output = '';
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        output += data.toString();
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0 || code === 1) { // code 1 means there are differences
-          resolve(output);
-        } else {
-          reject(new Error(errorOutput || `Git diff failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    // Compare with the last commit. Git leaves out files it doesn't have yet, so compare a new
+    // file with nothing, which shows all of it as added.
+    const isNew = Boolean(filePath) && existsSync(join(projectPath, filePath!)) &&
+      (await runGit(projectPath, ['cat-file', '-e', `HEAD:./${filePath}`])).code !== 0;
+    const args = isNew
+      ? ['diff', '--no-index', '--', '/dev/null', filePath!]
+      : ['--literal-pathspecs', 'diff', 'HEAD', ...(filePath ? ['--', filePath] : [])];
+    const r = await runGit(projectPath, ['-c', 'core.quotepath=false', ...args]);
+    // 1 means there are differences
+    if (r.code !== 0 && r.code !== 1) throw new Error(gitErrorMessage(r, projectPath, 'Git diff'));
+    return r.stdout.toString('utf8');
   });
 
   ipc.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
