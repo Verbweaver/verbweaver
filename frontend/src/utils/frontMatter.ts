@@ -49,6 +49,12 @@ export function parseMarkdownWithFrontMatter(content: string): { metadata: any, 
   return { metadata: {}, content }
 }
 
+// Whether an unfinished merge left conflict markers in the page's details. The details can't be read
+// then, so writing the page back from its parsed parts would lose one or both versions (#245).
+export function detailsHaveConflict(text: string): boolean {
+  return /^\uFEFF?<{7} /.test(text) || /^<{7} /m.test(text.match(FRONTMATTER_RE)?.[1] ?? '')
+}
+
 // Convert Date objects to ISO strings so JSON_SCHEMA dumping succeeds
 export function sanitizeForYaml(value: any): any {
   if (value instanceof Date) return value.toISOString()

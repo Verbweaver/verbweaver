@@ -1,6 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { GitBranch, GitCommit, Plus, RefreshCw, Upload, Download, Eye, X } from 'lucide-react';
-import { HELP_DOCS, isElectron } from '@verbweaver/shared';
+import {
+  HELP_DOCS, isElectron,
+  type GitConflictChoice, type GitFailure, type GitPullResult, type GitSyncStatus,
+} from '@verbweaver/shared';
 import HelpButton from '../components/HelpButton';
 import { api } from '../services/auth';
 import { useProjectStore } from '../store/projectStore';
@@ -8,8 +12,13 @@ import toast from 'react-hot-toast';
 import Editor from '@monaco-editor/react';
 import { useThemeStore } from '../store/themeStore';
 import ConfirmDialog from '../components/ConfirmDialog';
+import PullConflictsDialog from '../components/version/PullConflictsDialog';
+import { MergeNotice, RemoteNotice, SyncFailureNotice, type SyncFailure } from '../components/version/SyncNotices';
+import { useTabStore } from '../store/tabStore';
+import { ipcErrorMessage } from '../utils/ipcError';
 
-// Check if we're in Electron
+/** How often to ask the online copy for changes while the page is open. */
+const REMOTE_CHECK_MS = 5 * 60_000;
 
 interface Commit {
   sha: string;
@@ -28,12 +37,6 @@ interface Branch {
 interface FileChange {
   path: string;
   status: 'added' | 'modified' | 'deleted';
-}
-
-/** The message from an IPC error, without Electron's "Error invoking remote method '...': Error:" prefix. */
-function ipcErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
 export default function VersionControlView() {
@@ -56,11 +59,66 @@ export default function VersionControlView() {
   // Why Git failed, shown above the page (e.g. Git missing, or a folder owned by another user)
   const [gitError, setGitError] = useState<string | null>(null);
 
+
+  // The online copy (desktop, #245, #246)
+  const navigate = useNavigate();
+  const [sync, setSync] = useState<GitSyncStatus | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
+  const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const [syncBusy, setSyncBusy] = useState<'pull' | 'push' | 'merge' | null>(null);
+  const [syncFailure, setSyncFailure] = useState<SyncFailure | null>(null);
+  const [pullConflicts, setPullConflicts] = useState<Extract<GitPullResult, { status: 'conflicts' }> | null>(null);
+  const [cancelMergeOpen, setCancelMergeOpen] = useState(false);
+  const isMerging = Boolean(sync?.merge);
+  const projectPathRef = useRef(currentProjectPath);
+  projectPathRef.current = currentProjectPath;
+  const syncRequest = useRef(0);
+
+  /** Compare with the online copy; with `fetch`, ask it for changes first. Runs beside
+   *  loadGitStatus, so a slow connection never holds up the rest of the page. */
+  const loadSyncStatus = useCallback(async (fetch: boolean) => {
+    if (!isElectron() || !currentProjectPath || !window.electronAPI) return;
+    const request = ++syncRequest.current;
+    const isCurrent = () => projectPathRef.current === currentProjectPath && syncRequest.current === request;
+    if (fetch) setIsChecking(true);
+    try {
+      const status = await window.electronAPI.gitSyncStatus(currentProjectPath, { fetch });
+      if (!isCurrent()) return;
+      // Without a fetch there is no news about the connection, so keep the last known error
+      setSync((prev) => (fetch ? status : { ...status, fetchError: prev?.fetchError ?? null }));
+      if (fetch && !status.fetchError) setLastChecked(new Date());
+    } catch (error) {
+      console.error('Failed to compare with the online copy:', error);
+    } finally {
+      if (isCurrent()) setIsChecking(false);
+    }
+  }, [currentProjectPath]);
+
+  const refresh = async () => {
+    await Promise.all([loadGitStatus(), loadSyncStatus(false)]);
+    await loadSyncStatus(true);
+  };
+
   useEffect(() => {
     if (currentProject || currentProjectPath) {
       loadGitStatus();
     }
   }, [currentProject, currentProjectPath]);
+
+  useEffect(() => {
+    setSync(null);
+    setLastChecked(null);
+    setSyncFailure(null);
+    setPullConflicts(null);
+    loadSyncStatus(false).then(() => loadSyncStatus(true));
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') loadSyncStatus(true);
+    }, REMOTE_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [loadSyncStatus]);
+
+  /** Reload the page's local information after an action. */
+  const reloadLocal = () => Promise.all([loadGitStatus(), loadSyncStatus(false)]);
 
   const loadGitStatus = async () => {
     if (isElectron() && currentProjectPath && window.electronAPI) {
@@ -142,7 +200,7 @@ export default function VersionControlView() {
         );
         setCommitMessage('');
         setSelectedFiles(new Set());
-        await loadGitStatus();
+        await reloadLocal();
         toast.success('Changes committed successfully');
       } else if (currentProject) {
         await api.post('/git/commit', {
@@ -151,7 +209,7 @@ export default function VersionControlView() {
         });
         setCommitMessage('');
         setSelectedFiles(new Set());
-        await loadGitStatus();
+        await reloadLocal();
         toast.success('Changes committed successfully');
       }
     } catch (error) {
@@ -165,11 +223,11 @@ export default function VersionControlView() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'r') {
         e.preventDefault();
-        loadGitStatus();
+        refresh();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        if (commitMessage.trim() && selectedFiles.size > 0) {
+        if (commitMessage.trim() && selectedFiles.size > 0 && !isMerging) {
           e.preventDefault();
           handleCommit();
         }
@@ -178,7 +236,7 @@ export default function VersionControlView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commitMessage, selectedFiles]);
+  }, [commitMessage, selectedFiles, isMerging, currentProjectPath, currentProject]);
 
   const handleFileToggle = (path: string) => {
     const newSelected = new Set(selectedFiles);
@@ -190,36 +248,102 @@ export default function VersionControlView() {
     setSelectedFiles(newSelected);
   };
 
-  const handlePush = async () => {
+  /** Run a pull, push or merge step, keeping its buttons busy and the page up to date. */
+  const runSync = async <T extends { status: string }>(
+    kind: 'pull' | 'push' | 'merge',
+    title: string,
+    step: () => Promise<T | GitFailure>,
+  ): Promise<T | null> => {
+    setSyncBusy(kind);
+    setSyncFailure(null);
     try {
-      if (isElectron() && currentProjectPath && window.electronAPI) {
-        await window.electronAPI.gitPush(currentProjectPath);
-        toast.success('Successfully pushed to remote');
-      } else if (currentProject) {
-        await api.post('/git/push');
-        toast.success('Successfully pushed to remote');
+      const result = await step();
+      await reloadLocal();
+      if (result.status === 'failed') {
+        setSyncFailure({ ...(result as GitFailure), title });
+        return null;
       }
+      return result as T;
+    } catch (error) {
+      console.error(`${title}:`, error);
+      setSyncFailure({ status: 'failed', title, message: ipcErrorMessage(error) });
+      return null;
+    } finally {
+      setSyncBusy(null);
+    }
+  };
+
+  const handlePush = async () => {
+    const electron = window.electronAPI;
+    if (isElectron() && currentProjectPath && electron) {
+      const result = await runSync('push', 'Push failed', () => electron.gitPush(currentProjectPath));
+      if (result) toast.success(result.status === 'upToDate' ? 'Nothing new to push' : 'Successfully pushed to remote');
+      return;
+    }
+    if (!currentProject) return;
+    try {
+      await api.post('/git/push');
+      toast.success('Successfully pushed to remote');
     } catch (error) {
       console.error('Failed to push:', error);
       toast.error('Failed to push changes. Make sure you have a remote configured.');
     }
   };
 
+  const handlePullResult = (result: GitPullResult | null) => {
+    if (!result) return;
+    setPullConflicts(result.status === 'conflicts' ? result : null);
+    if (result.status === 'updated') toast.success('Successfully pulled from remote');
+    else if (result.status === 'upToDate') toast.success('Already up to date');
+  };
+
   const handlePull = async () => {
+    const electron = window.electronAPI;
+    if (isElectron() && currentProjectPath && electron) {
+      handlePullResult(await runSync<GitPullResult>('pull', 'Pull failed', () => electron.gitPull(currentProjectPath)));
+      return;
+    }
+    if (!currentProject) return;
     try {
-      if (isElectron() && currentProjectPath && window.electronAPI) {
-        await window.electronAPI.gitPull(currentProjectPath);
-        await loadGitStatus();
-        toast.success('Successfully pulled from remote');
-      } else if (currentProject) {
-        await api.post('/git/pull');
-        await loadGitStatus();
-        toast.success('Successfully pulled from remote');
-      }
+      await api.post('/git/pull');
+      await reloadLocal();
+      toast.success('Successfully pulled from remote');
     } catch (error) {
       console.error('Failed to pull:', error);
       toast.error('Failed to pull changes. Make sure you have a remote configured.');
     }
+  };
+
+  const handleResolve = async (choices: Record<string, GitConflictChoice>) => {
+    const electron = window.electronAPI;
+    if (!pullConflicts || !currentProjectPath || !electron) return;
+    const { head, upstream } = pullConflicts;
+    const result = await runSync<GitPullResult>('pull', 'Pull failed', () =>
+      electron.gitResolvePull(currentProjectPath, { head, upstream, choices }));
+    setPullConflicts(null);
+    handlePullResult(result);
+  };
+
+  const handleFinishMerge = async () => {
+    const electron = window.electronAPI;
+    if (!currentProjectPath || !electron) return;
+    if (await runSync('merge', 'The merge is not finished', () => electron.gitFinishMerge(currentProjectPath))) {
+      toast.success('Merge finished');
+    }
+  };
+
+  const handleCancelMerge = async () => {
+    setCancelMergeOpen(false);
+    const electron = window.electronAPI;
+    if (!currentProjectPath || !electron) return;
+    if (await runSync('merge', 'The merge could not be cancelled', () => electron.gitAbortMerge(currentProjectPath))) {
+      toast.success('Merge cancelled');
+    }
+  };
+
+  const openInEditor = (projectRelative: string) => {
+    const path = `${currentProjectPath}/${projectRelative}`.replace(/\\/g, '/');
+    navigate(useTabStore.getState().openFileInTab(path));
   };
 
   const handleCreateBranch = async () => {
@@ -230,13 +354,13 @@ export default function VersionControlView() {
         await window.electronAPI.gitCreateBranch(currentProjectPath, newBranchName);
         setNewBranchName('');
         setShowNewBranchDialog(false);
-        await loadGitStatus();
+        await reloadLocal();
         toast.success(`Created and switched to branch "${newBranchName}"`);
       } else if (currentProject) {
         await api.post('/git/branch', { name: newBranchName });
         setNewBranchName('');
         setShowNewBranchDialog(false);
-        await loadGitStatus();
+        await reloadLocal();
         toast.success(`Created and switched to branch "${newBranchName}"`);
       }
     } catch (error) {
@@ -251,11 +375,11 @@ export default function VersionControlView() {
     try {
       if (isElectron() && currentProjectPath && window.electronAPI) {
         await window.electronAPI.gitSwitchBranch(currentProjectPath, branchName);
-        await loadGitStatus();
+        await reloadLocal();
         toast.success(`Switched to branch "${branchName}"`);
       } else if (currentProject) {
         await api.post('/git/checkout', { branch: branchName });
-        await loadGitStatus();
+        await reloadLocal();
         toast.success(`Switched to branch "${branchName}"`);
       }
     } catch (error) {
@@ -298,7 +422,7 @@ export default function VersionControlView() {
       );
       
       setIsGitInitialized(true);
-      await loadGitStatus();
+      await reloadLocal();
       toast.success('Git repository initialized');
     } catch (error) {
       console.error('Failed to initialize git:', error);
@@ -351,17 +475,29 @@ export default function VersionControlView() {
           <p className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-foreground">{gitError}</p>
         </div>
       )}
+      {syncFailure && <SyncFailureNotice failure={syncFailure} onDismiss={() => setSyncFailure(null)} />}
+      {sync?.merge && (
+        <MergeNotice
+          conflicts={sync.merge.conflicts}
+          busy={syncBusy !== null}
+          onOpen={openInEditor}
+          onFinish={handleFinishMerge}
+          onCancel={() => setCancelMergeOpen(true)}
+        />
+      )}
     <div className="flex-1 min-h-0 flex">
       {/* Left Panel - Changes */}
       <div className="w-80 border-r bg-background p-4 overflow-y-auto">
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold">Changes</h3>
           <button
-            onClick={loadGitStatus}
-            disabled={isLoading}
+            onClick={refresh}
+            disabled={isLoading || isChecking}
+            title="Refresh and check for new versions"
+            aria-label="Refresh"
             className="p-2 hover:bg-accent rounded-md transition-colors"
           >
-            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${isLoading || isChecking ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
@@ -411,7 +547,7 @@ export default function VersionControlView() {
           />
           <button
             onClick={handleCommit}
-            disabled={!commitMessage.trim() || selectedFiles.size === 0}
+            disabled={!commitMessage.trim() || selectedFiles.size === 0 || isMerging}
             className="w-full py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Commit {selectedFiles.size > 0 && `(${selectedFiles.size})`}
@@ -421,35 +557,28 @@ export default function VersionControlView() {
         <div className="mt-4 flex gap-2">
           <button
             onClick={handlePush}
-            className="flex-1 py-2 flex items-center justify-center gap-2 bg-secondary text-secondary-foreground rounded-md hover:bg-secondary/80"
+            disabled={syncBusy !== null || isMerging}
+            className="flex-1 py-2 flex items-center justify-center gap-2 bg-secondary text-secondary-foreground rounded-md hover:bg-secondary/80 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Upload className="h-4 w-4" />
-            Push
+            <Upload className={`h-4 w-4 ${syncBusy === 'push' ? 'animate-pulse' : ''}`} />
+            Push{sync && sync.ahead > 0 ? ` (${sync.ahead})` : ''}
           </button>
           <button
             onClick={handlePull}
-            className="flex-1 py-2 flex items-center justify-center gap-2 bg-secondary text-secondary-foreground rounded-md hover:bg-secondary/80"
+            disabled={syncBusy !== null || isMerging}
+            className="flex-1 py-2 flex items-center justify-center gap-2 bg-secondary text-secondary-foreground rounded-md hover:bg-secondary/80 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Download className="h-4 w-4" />
-            Pull
+            <Download className={`h-4 w-4 ${syncBusy === 'pull' ? 'animate-pulse' : ''}`} />
+            Pull{sync && sync.behind > 0 ? ` (${sync.behind})` : ''}
           </button>
-          {isElectron() ? (
-            <button
-              onClick={() => setResetConfirmOpen(true)}
-              className="flex-1 py-2 flex items-center justify-center gap-2 bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90"
-              title="Discard all uncommitted changes"
-            >
-              Reset
-            </button>
-          ) : (
-            <button
-              onClick={() => setResetConfirmOpen(true)}
-              className="flex-1 py-2 flex items-center justify-center gap-2 bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90"
-              title="Discard all uncommitted changes"
-            >
-              Reset
-            </button>
-          )}
+          <button
+            onClick={() => setResetConfirmOpen(true)}
+            disabled={isMerging}
+            className="flex-1 py-2 flex items-center justify-center gap-2 bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90 disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Discard all uncommitted changes"
+          >
+            Reset
+          </button>
         </div>
       </div>
 
@@ -471,6 +600,16 @@ export default function VersionControlView() {
           )}
         </div>
 
+        {sync && (
+          <RemoteNotice
+            sync={sync}
+            checking={isChecking}
+            lastChecked={lastChecked}
+            busy={syncBusy !== null}
+            onPull={handlePull}
+          />
+        )}
+
         <div className="mb-6">
           <h3 className="text-lg font-semibold mb-3">Branches</h3>
           <div className="flex flex-wrap gap-2">
@@ -478,6 +617,7 @@ export default function VersionControlView() {
               <button
                 key={branch.name}
                 onClick={() => handleSwitchBranch(branch.name)}
+                disabled={isMerging}
                 className={`px-3 py-1 rounded-md text-sm transition-colors ${
                   branch.is_current
                     ? 'bg-primary text-primary-foreground'
@@ -489,6 +629,7 @@ export default function VersionControlView() {
             ))}
             <button 
               onClick={() => setShowNewBranchDialog(true)}
+              disabled={isMerging}
               className="px-3 py-1 rounded-md text-sm border border-dashed hover:bg-accent flex items-center gap-1"
             >
               <Plus className="h-3 w-3" />
@@ -534,14 +675,15 @@ export default function VersionControlView() {
                             if (!currentProjectPath || !window.electronAPI) return;
                             try {
                               await window.electronAPI.gitRevert(currentProjectPath, commit.sha);
-                              await loadGitStatus();
+                              await reloadLocal();
                               toast.success(`Reverted commit ${commit.sha.slice(0,7)}`);
                             } catch (error) {
                               console.error('Failed to revert commit:', error);
-                              toast.error('Failed to revert commit');
+                              toast.error(`Failed to revert commit: ${ipcErrorMessage(error)}`);
                             }
                           }}
-                          className="text-xs px-2 py-1 border rounded hover:bg-accent"
+                          disabled={isMerging}
+                          className="text-xs px-2 py-1 border rounded hover:bg-accent disabled:opacity-50"
                           title="Revert this commit"
                         >
                           Revert
@@ -552,7 +694,7 @@ export default function VersionControlView() {
                             if (!currentProject) return;
                             try {
                               await api.post(`/git/projects/${currentProject.id}/revert`, { sha: commit.sha });
-                              await loadGitStatus();
+                              await reloadLocal();
                               toast.success(`Reverted commit ${commit.sha.slice(0,7)}`);
                             } catch (error) {
                               console.error('Failed to revert commit:', error);
@@ -644,6 +786,25 @@ export default function VersionControlView() {
         </div>
       )}
 
+      {pullConflicts && (
+        <PullConflictsDialog
+          conflicts={pullConflicts.conflicts}
+          busy={syncBusy !== null}
+          onResolve={handleResolve}
+          onCancel={() => setPullConflicts(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        isOpen={cancelMergeOpen}
+        title="Cancel merge"
+        message="This puts your files back as they were before the pull. Any edits you made to the conflicting files since then are lost."
+        confirmLabel="Cancel Merge"
+        cancelLabel="Keep Merging"
+        onConfirm={handleCancelMerge}
+        onCancel={() => setCancelMergeOpen(false)}
+      />
+
       {/* Reset confirmation dialog */}
       {true && (
         <ConfirmDialog
@@ -660,7 +821,7 @@ export default function VersionControlView() {
               } else if (currentProject) {
                 await api.post(`/git/projects/${currentProject.id}/reset/hard`);
               }
-              await loadGitStatus();
+              await reloadLocal();
               toast.success('Uncommitted changes discarded');
             } catch (error) {
               console.error('Failed to reset changes:', error);

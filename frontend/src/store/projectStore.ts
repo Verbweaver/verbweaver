@@ -5,6 +5,7 @@ import { projectsApi, GitConfig, ProjectCreate, Project } from '../api/projects'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../services/auth'
 import { usersApi } from '../api/users'
+import { ipcErrorMessage } from '../utils/ipcError'
 
 // Check if we're in Electron
 
@@ -108,6 +109,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
             currentProject: toProjectConfig(projectWithPath, storedPath),
             currentProjectPath: storedPath
           })
+          get().startCollaborationSchedulers()
         }
         return
       }
@@ -212,8 +214,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
           }))
           
           existingProject = projectConfig
-          get().stopCollaborationSchedulers()
-          get().startCollaborationSchedulers()
         } else {
           const projectConfig = toProjectConfig(existingProject, path)
 
@@ -237,6 +237,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
           existingProject = projectConfig
         }
         
+        // For every opened project, not only new ones, and never leave the previous project's timers
+        get().stopCollaborationSchedulers()
+        get().startCollaborationSchedulers()
         localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
         localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
         toast.success(`Opened project: ${projectName}`)
@@ -400,22 +403,40 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const cfg = kind==='pull'?collab?.autoPull:collab?.autoPush
         if (!cfg?.enabled) return
         const ms = unitToMs(Math.max(1, Number(cfg.interval||1)), cfg.unit||'minutes')
+        let running = false
+        let lastProblem: string | null = null
+        // Tell the user about a problem once, not at every interval, until it goes away or changes
+        const report = (problem: string | null) => {
+          if (problem && problem !== lastProblem) toast.error(problem)
+          lastProblem = problem
+        }
         const timer = setInterval(async () => {
+          if (running) return
+          running = true
           try {
             if (isElectron() && window.electronAPI && currentProjectPath) {
-              if (kind==='pull') await window.electronAPI!.gitPull(currentProjectPath)
-              else await window.electronAPI!.gitPush(currentProjectPath)
+              if (kind==='pull') {
+                // A merge the user is resolving by hand: wait until it is finished or cancelled
+                if ((await window.electronAPI.gitSyncStatus(currentProjectPath)).merge) return
+                const result = await window.electronAPI.gitPull(currentProjectPath, { background: true })
+                if (result.status === 'conflicts') {
+                  report('Automatic pull found changes that overlap yours. Open Version Control and click Pull to choose which to keep.')
+                } else {
+                  report(result.status === 'failed' ? `Automatic pull failed: ${result.message}` : null)
+                }
+              } else {
+                const result = await window.electronAPI.gitPush(currentProjectPath, { background: true })
+                report(result.status === 'failed' ? `Automatic push failed: ${result.message}` : null)
+              }
             } else if (currentProject) {
               const api = (await import('../api/gitApi')).gitApi
               if (kind==='pull') await api.pull(currentProject.id)
               else await api.push(currentProject.id)
             }
           } catch (e: any) {
-            try {
-              const { default: toast } = await import('react-hot-toast')
-              const msg = (e?.response?.data?.detail) || e?.message || String(e)
-              toast.error(`Git ${kind} failed: ${msg}`)
-            } catch {}
+            report(`Automatic ${kind} failed: ${(e?.response?.data?.detail) || ipcErrorMessage(e)}`)
+          } finally {
+            running = false
           }
         }, ms) as any
         if (kind==='pull') set({ _pullTimer: timer })

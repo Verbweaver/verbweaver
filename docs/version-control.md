@@ -41,6 +41,26 @@ If your project is connected to an online copy, such as one on GitHub:
 You can turn on automatic pushing and pulling in **Settings → Collaboration**.
 
 <!-- only: desktop -->
+Verbweaver checks the online copy when you open this page, when you click the refresh icon, and every few minutes while the page is open. If there is something new, you'll see a message such as **3 new versions to pull**. Checking never changes your pages. The numbers on **Pull** and **Push** show how many versions are waiting in each direction.
+
+### When you both changed the same page
+
+**Pull** combines your changes with the new ones. If you both changed the same part of a page, Verbweaver asks which to keep, and nothing changes until you choose:
+
+- **Keep mine** keeps your whole page and leaves out the other person's changes to it.
+- **Use theirs** takes their whole page and leaves out your changes to it.
+- **Edit by hand** puts both versions in the page so you can combine them yourself. Choose this to keep some of each.
+
+If you choose **Edit by hand**, a **Merge in progress** box lists those pages:
+
+1. Click **Open in Editor**. Your version comes after a line starting with `<<<<<<<`, and the other version comes after `=======`.
+2. Edit the text to how you want it, delete those marker lines and the one starting with `>>>>>>>`, and save.
+3. Go back to Version Control and click **Finish Merge**.
+
+**Cancel Merge** puts everything back as it was before you pulled.
+<!-- /only -->
+
+<!-- only: desktop -->
 ### Projects in a folder from GitHub
 
 If you create a project in a folder you cloned from GitHub, or in a folder inside one, Verbweaver uses that folder's existing history instead of starting a new one. Version Control lists only the pages in your project folder, and **Push** and **Pull** use the GitHub copy.
@@ -53,6 +73,14 @@ If you create a project in a folder you cloned from GitHub, or in a folder insid
 ## If Version Control shows an error
 
 If Verbweaver can't read your project's history, a red message at the top of the page explains why, for example that Git isn't installed or that the folder belongs to another user account. Follow the advice in the message, then click the refresh icon.
+<!-- only: desktop -->
+
+If **Pull** or **Push** fails, the message says why and what to do. The most common ones:
+
+- **Pull first, then push again:** the online copy has versions you don't have yet.
+- **You have changes that are not committed yet:** save them with **Commit**, then pull again.
+- **Git could not sign in:** check that Git is signed in on this computer.
+<!-- /only -->
 
 ## Tips
 
