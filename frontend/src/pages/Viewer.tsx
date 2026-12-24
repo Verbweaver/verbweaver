@@ -1,6 +1,8 @@
 // Viewer (#189): read through a project without the editor. Pages show as their preview, uploads
 // show inline where possible, and the Details, Links and Attachments panes are view-only. Nothing
 // here changes a file; "Open in Editor" and "Open in Tasks" hand over to those views.
+import FileSyncBanner from '../components/version/FileSyncBanner'
+import { useRemoteCheck } from '../hooks/useRemoteCheck'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { BookOpen, FileText, HelpCircle, ListTodo, PanelLeftClose, PanelLeftOpen, Pencil } from 'lucide-react'
@@ -67,6 +69,7 @@ export default function Viewer() {
     if ((nodes?.size || 0) === 0) loadNodes().catch(() => { /* shown as no links */ })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadNodes])
+  useRemoteCheck()
   const currentNode = useNodeStore(s => (filePath ? s.nodes.get(filePath) : undefined))
   const isNode = !!currentNode && !currentNode.isDirectory
   const linkedNodes = useMemo(() => getLinkedNodes(currentNode, nodes)
@@ -346,6 +349,7 @@ export default function Viewer() {
             </div>
           ) : (
             <div className="h-full flex flex-col">
+              <FileSyncBanner path={filePath} onOpenInEditor={isEditableText(filePath) ? openInEditor : undefined} />
               <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
                 <FileText className="w-4 h-4 shrink-0 text-muted-foreground" />
                 <h2 className="text-sm font-semibold truncate flex-1" title={filePath} data-testid="viewer-title">{title}</h2>

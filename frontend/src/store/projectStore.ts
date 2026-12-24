@@ -5,6 +5,8 @@ import { projectsApi, GitConfig, ProjectCreate, Project } from '../api/projects'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../services/auth'
 import { usersApi } from '../api/users'
+import { ipcErrorMessage } from '../utils/ipcError'
+import { useSyncStore } from './syncStore'
 
 // Check if we're in Electron
 
@@ -44,13 +46,16 @@ interface ProjectState {
   
   loadProjects: () => Promise<void>
   selectProject: (projectId: string) => void
-  setCurrentProjectPath: (path: string, name?: string) => void  // For Electron
+  setCurrentProjectPath: (path: string, name?: string) => Promise<void>  // For Electron
   createProject: (project: Omit<ProjectConfig, 'id' | 'created' | 'modified'>) => Promise<void>
   updateProject: (projectId: string, updates: Partial<ProjectConfig>) => Promise<void>
   deleteProject: (projectId: string) => Promise<void>
   startCollaborationSchedulers: () => Promise<void>
   stopCollaborationSchedulers: () => void
 }
+
+// The project folder being opened right now, if any (see setCurrentProjectPath)
+let opening: { path: string; promise: Promise<void> } | null = null
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
@@ -105,6 +110,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
             currentProject: toProjectConfig(projectWithPath, storedPath),
             currentProjectPath: storedPath
           })
+          get().startCollaborationSchedulers()
         }
         return
       }
@@ -136,125 +142,138 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
   },
 
-  setCurrentProjectPath: async (path: string, name?: string) => {
-    // For Electron projects, register with backend to get proper UUID
-    const projectName = name || path.split(/[/\\]/).pop() || 'Unknown Project'
-    
-    try {
-      // First, check if this project already exists in the backend by querying all projects
-      let existingProject = null
+  setCurrentProjectPath: (path: string, name?: string) => {
+    // Opening a project calls this twice: from the page that opened it and from the main process's
+    // project:opened event. Share one run, or the project would be registered twice (#235).
+    if (opening?.path === path) return opening.promise
+
+    const open = async () => {
+      // For Electron projects, register with backend to get proper UUID
+      const projectName = name || path.split(/[/\\]/).pop() || 'Unknown Project'
       
       try {
-        // Get all projects from backend to check for existing one
-        const backendProjects = await projectsApi.getProjects()
-        existingProject = backendProjects.find(p => 
-          p.git_config?.type === 'local' && 
-          p.git_config?.path === path
-        )
-      } catch (error) {
-        console.warn('Failed to check existing projects from backend:', error)
-        // Fallback to local check
-        const { projects } = get()
-        existingProject = projects.find(p => 
-          p.gitRepository?.type === 'local' && 
-          p.gitRepository?.path === path
-        )
-      }
-      
-      if (!existingProject) {
-        // Create the project in the backend
-        const gitConfig: GitConfig = {
-          type: 'local',
-          path: path,
-          branch: 'main',
-          autoPush: false
+        // First, check if this project already exists in the backend by querying all projects
+        let existingProject = null
+        
+        try {
+          // Get all projects from backend to check for existing one
+          const backendProjects = await projectsApi.getProjects()
+          existingProject = backendProjects.find(p => 
+            p.git_config?.type === 'local' && 
+            p.git_config?.path === path
+          )
+        } catch (error) {
+          console.warn('Failed to check existing projects from backend:', error)
+          // Fallback to local check
+          const { projects } = get()
+          existingProject = projects.find(p => 
+            p.gitRepository?.type === 'local' && 
+            p.gitRepository?.path === path
+          )
         }
         
-        const projectData: ProjectCreate = {
-          name: projectName,
-          description: `Local project at ${path}`,
-          git_config: gitConfig
-        }
-        
-        // Create project via API to get proper UUID
-        const createdProject = await projectsApi.createProject(projectData)
-        
-        // Convert API Project to ProjectConfig format
-        const projectConfig: ProjectConfig = {
-          id: createdProject.id,
-          name: createdProject.name,
-          description: createdProject.description || `Local project at ${path}`,
-          created: createdProject.created_at,
-          modified: createdProject.updated_at || createdProject.created_at,
-          settings: createdProject.settings || {},
-          gitRepository: {
-            url: createdProject.git_config.url || '',
-            branch: createdProject.git_config.branch || 'main',
-            type: createdProject.git_config.type || 'local'
+        if (!existingProject) {
+          // Create the project in the backend
+          const gitConfig: GitConfig = {
+            type: 'local',
+            path: path,
+            branch: 'main',
+            autoPush: false
           }
+          
+          const projectData: ProjectCreate = {
+            name: projectName,
+            description: `Local project at ${path}`,
+            git_config: gitConfig,
+            // The main process sets up new projects; opening one must not change it (#235)
+            initialize: false
+          }
+          
+          // Create project via API to get proper UUID
+          const createdProject = await projectsApi.createProject(projectData)
+          
+          // Convert API Project to ProjectConfig format
+          const projectConfig: ProjectConfig = {
+            id: createdProject.id,
+            name: createdProject.name,
+            description: createdProject.description || `Local project at ${path}`,
+            created: createdProject.created_at,
+            modified: createdProject.updated_at || createdProject.created_at,
+            settings: createdProject.settings || {},
+            gitRepository: {
+              url: createdProject.git_config.url || '',
+              branch: createdProject.git_config.branch || 'main',
+              type: createdProject.git_config.type || 'local'
+            }
+          }
+          
+          // Add to local projects list
+          set(state => ({
+            projects: [...state.projects, projectConfig],
+            currentProject: projectConfig,
+            currentProjectPath: path
+          }))
+          
+          existingProject = projectConfig
+        } else {
+          const projectConfig = toProjectConfig(existingProject, path)
+
+          // Update local projects list to include this project if not already present
+          set(state => {
+            const existingInLocal = state.projects.find(p => p.id === projectConfig.id)
+            if (!existingInLocal) {
+              return {
+                projects: [...state.projects, projectConfig],
+                currentProject: projectConfig,
+                currentProjectPath: path
+              }
+            } else {
+              return {
+                currentProject: projectConfig,
+                currentProjectPath: path
+              }
+            }
+          })
+          
+          existingProject = projectConfig
         }
         
-        // Add to local projects list
-        set(state => ({
-          projects: [...state.projects, projectConfig],
-          currentProject: projectConfig,
-          currentProjectPath: path
-        }))
-        
-        existingProject = projectConfig
+        // For every opened project, not only new ones, and never leave the previous project's timers
         get().stopCollaborationSchedulers()
         get().startCollaborationSchedulers()
-      } else {
-        const projectConfig = toProjectConfig(existingProject, path)
-
-        // Update local projects list to include this project if not already present
-        set(state => {
-          const existingInLocal = state.projects.find(p => p.id === projectConfig.id)
-          if (!existingInLocal) {
-            return {
-              projects: [...state.projects, projectConfig],
-              currentProject: projectConfig,
-              currentProjectPath: path
-            }
-          } else {
-            return {
-              currentProject: projectConfig,
-              currentProjectPath: path
-            }
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
+        toast.success(`Opened project: ${projectName}`)
+      } catch (error) {
+        console.error('Failed to register project with backend:', error)
+        // Fallback to the old behavior if backend registration fails
+        const mockProject: ProjectConfig = {
+          id: path, // Use path as ID for Electron projects
+          name: projectName,
+          description: `Local project at ${path}`,
+          created: new Date().toISOString(),
+          modified: new Date().toISOString(),
+          settings: {},
+          gitRepository: {
+            url: '',
+            branch: 'main',
+            type: 'local'
           }
+        }
+        
+        set({ 
+          currentProject: mockProject,
+          currentProjectPath: path 
         })
         
-        existingProject = projectConfig
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
+        toast.error(`Opened project locally: ${projectName} (offline mode)`)
       }
-      
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT, existingProject.id)
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
-      toast.success(`Opened project: ${projectName}`)
-    } catch (error) {
-      console.error('Failed to register project with backend:', error)
-      // Fallback to the old behavior if backend registration fails
-      const mockProject: ProjectConfig = {
-        id: path, // Use path as ID for Electron projects
-        name: projectName,
-        description: `Local project at ${path}`,
-        created: new Date().toISOString(),
-        modified: new Date().toISOString(),
-        settings: {},
-        gitRepository: {
-          url: '',
-          branch: 'main',
-          type: 'local'
-        }
-      }
-      
-      set({ 
-        currentProject: mockProject,
-        currentProjectPath: path 
-      })
-      
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_PROJECT_PATH, path)
-      toast.error(`Opened project locally: ${projectName} (offline mode)`)
     }
+
+    const current = { path, promise: open().finally(() => { if (opening === current) opening = null }) }
+    opening = current
+    return current.promise
   },
 
   createProject: async (projectData: Omit<ProjectConfig, 'id' | 'created' | 'modified'>) => {
@@ -385,22 +404,60 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         const cfg = kind==='pull'?collab?.autoPull:collab?.autoPush
         if (!cfg?.enabled) return
         const ms = unitToMs(Math.max(1, Number(cfg.interval||1)), cfg.unit||'minutes')
+        let running = false
+        let firstRun = true
+        const { reportProblem, check } = useSyncStore.getState()
+        const failed = (message: string | null) => reportProblem(kind, message
+          ? { kind: 'failure', message: `Automatic ${kind} didn't work. ${message}`, files: [] }
+          : null)
         const timer = setInterval(async () => {
+          if (running) return
+          running = true
           try {
             if (isElectron() && window.electronAPI && currentProjectPath) {
-              if (kind==='pull') await window.electronAPI!.gitPull(currentProjectPath)
-              else await window.electronAPI!.gitPush(currentProjectPath)
+              const { merge, behind } = await window.electronAPI.gitSyncStatus(currentProjectPath)
+              // Pages are being combined: wait. Only mention it if that was left over from earlier.
+              if (merge) {
+                if (firstRun && (kind === 'pull' || !collab?.autoPull?.enabled)) {
+                  reportProblem('pull', {
+                    kind: 'merge',
+                    message: 'You haven\'t finished combining changes from an earlier pull. Automatic pull and push are paused until you do.',
+                    files: [],
+                  })
+                }
+                return
+              }
+              if (kind==='pull') {
+                const result = await window.electronAPI.gitPull(currentProjectPath, { background: true })
+                if (result.status === 'conflicts') {
+                  const files = result.conflicts.map(c => c.projectPath ?? c.repoPath).sort()
+                  const names = files.slice(0, 3).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '')
+                  reportProblem('pull', {
+                    kind: 'conflict',
+                    message: `You and someone else changed the same parts of ${names}. Choose which changes to keep. ` +
+                      'Until then, automatic pull and push are paused.',
+                    files,
+                  })
+                } else {
+                  failed(result.status === 'failed' ? result.message : null)
+                }
+              } else {
+                // Pushing can't work until these are pulled; automatic pull does that and reports problems
+                if (behind > 0 && collab?.autoPull?.enabled) return
+                const result = await window.electronAPI.gitPush(currentProjectPath, { background: true })
+                failed(result.status === 'failed' ? result.message : null)
+              }
+              await check(currentProjectPath, false)
             } else if (currentProject) {
               const api = (await import('../api/gitApi')).gitApi
               if (kind==='pull') await api.pull(currentProject.id)
               else await api.push(currentProject.id)
             }
           } catch (e: any) {
-            try {
-              const { default: toast } = await import('react-hot-toast')
-              const msg = (e?.response?.data?.detail) || e?.message || String(e)
-              toast.error(`Git ${kind} failed: ${msg}`)
-            } catch {}
+            failed((e?.response?.data?.detail) || ipcErrorMessage(e))
+          } finally {
+            running = false
+            firstRun = false
           }
         }, ms) as any
         if (kind==='pull') set({ _pullTimer: timer })
@@ -412,6 +469,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
   stopCollaborationSchedulers: () => {
     const s = get()
+    useSyncStore.getState().reportProblem('pull', null)
+    useSyncStore.getState().reportProblem('push', null)
     if (s._pullTimer) { clearInterval(s._pullTimer as any); set({ _pullTimer: null }) }
     if (s._pushTimer) { clearInterval(s._pushTimer as any); set({ _pushTimer: null }) }
   }

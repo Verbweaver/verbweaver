@@ -19,6 +19,7 @@ export const HELP_DOCS = {
   COMPILER: 'compiler.md',
   SETTINGS: 'settings.md',
   FONTS: 'fonts.md',
+  TEMPLATES: 'templates.md',
 } as const;
 export type HelpDoc = typeof HELP_DOCS[keyof typeof HELP_DOCS];
 
@@ -28,6 +29,17 @@ export const HELP_GRAPH_SECTIONS = {
   OUTLINE: 'outline',
   GROUP: 'group',
   PROGRESSION: 'progression',
+} as const;
+
+/** Headings in the Version Control guide that the app opens directly */
+export const HELP_VERSION_CONTROL_SECTIONS = {
+  READING_CHANGES: 'seeing-what-changed',
+} as const;
+
+// Section ids within HELP_DOCS.TEMPLATES
+export const HELP_TEMPLATES_SECTIONS = {
+  /** How to write a Compiler template */
+  WRITING: 'how-a-template-works',
 } as const;
 
 // UI configuration
@@ -90,6 +102,11 @@ export const STORAGE_KEYS = {
   EDITOR_LINKS_EXPANDED: 'verbweaver_editor_links_expanded',
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
   EDITOR_DETAILS_EXPANDED: 'verbweaver_editor_details_expanded',
+  // 'false' once the guide beside Compiler templates is closed (#237)
+  DIFF_GUIDE_OPEN: 'verbweaver_diff_guide_open',
+  EDITOR_TEMPLATE_GUIDE_OPEN: 'verbweaver_editor_template_guide_open',
+  // Followed by _<project>: folders open in the Editor's Files list
+  EDITOR_OPEN_FOLDERS: 'verbweaver_editor_open_folders',
   VIEWER_LINKS_EXPANDED: 'verbweaver_viewer_links_expanded',
   VIEWER_ATTACHMENTS_EXPANDED: 'verbweaver_viewer_attachments_expanded',
   VIEWER_DETAILS_EXPANDED: 'verbweaver_viewer_details_expanded',

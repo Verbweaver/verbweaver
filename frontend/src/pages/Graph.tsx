@@ -46,6 +46,7 @@ import yaml from 'js-yaml'
 import ConfirmDialog from '../components/ConfirmDialog'
 import toast from 'react-hot-toast'
 import { createNodeFromTemplateDesktop } from '../api/desktop-templates';
+import { createProjectFile, errorMessage } from '../api/projectFiles';
 import ProgressionPanel from '../components/progression/ProgressionPanel'
 import GroupView from '../views/GroupView'
 import GroupManagerPanel from '../components/GroupManagerPanel'
@@ -1211,18 +1212,9 @@ function GraphView() {
         let nodeResponseData; // To store the response from either API
   
         if (templatePath === '__EMPTY__') {
-          // Create raw empty file
-          const rel = `${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`.replace(/\\/g,'/').replace(/\/\//g,'/')
-          if (window.electronAPI && currentProjectPath) {
-            const abs = `${currentProjectPath}/${rel}`.replace(/\\/g,'/').replace(/\/\//g,'/')
-            await window.electronAPI.writeFile(abs, '')
-            nodeResponseData = { path: rel }
-          } else if (!window.electronAPI && currentProject?.id) {
-            await editorApi.createFile(currentProject.id, rel, '', { raw: true, metadata: undefined })
-            nodeResponseData = { path: rel }
-          } else {
-            throw new Error('Project context not available')
-          }
+          // Create a blank file
+          const rel = `${targetParentPath}/${nodeName.endsWith('.md') ? nodeName : nodeName + '.md'}`
+          nodeResponseData = { path: await createProjectFile(rel, '') }
         } else if (window.electronAPI && currentProjectPath) {
           // --- DESKTOP Path ---
           console.log('Using desktop API to create node from template', { 
@@ -1234,8 +1226,7 @@ function GraphView() {
           nodeResponseData = await createNodeFromTemplateDesktop(
             templatePath,          // This is relative to project root for the IPC call
             nodeName,
-            targetParentPath,      // This path is relative to the 'nodes' directory.
-                                   // The IPC handler joins it with 'nodesDir'.
+            targetParentPath,      // Relative to the project, e.g. "nodes/chapters"
             metadataForNewNode
           );
         } else if (!window.electronAPI && currentProject?.id) {
@@ -1282,7 +1273,7 @@ function GraphView() {
           // Ensure nodeResponseData is used if needed to update the graph, 
           // or that loadNodes() correctly picks up the new node.
           await loadNodes(); // Reload graph nodes
-          toast.success(templatePath === '__EMPTY__' ? 'Empty file created' : 'Node created from template');
+          toast.success(templatePath === '__EMPTY__' ? 'Blank file created' : 'Node created from template');
         } else {
           console.error('Node creation call succeeded but returned no data.');
           toast.error('Failed to create node: No data received.');
@@ -1290,7 +1281,7 @@ function GraphView() {
   
       } catch (error: any) {
         console.error('Error creating node from template:', error);
-        toast.error(`Error creating node: ${error.message || 'Unknown error'}`);
+        toast.error(errorMessage(error, 'Failed to create node'));
       } finally {
         setPendingNodePosition(undefined);
         setParentPathForNewNode('');

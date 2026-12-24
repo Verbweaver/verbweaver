@@ -10,9 +10,13 @@ To read through your project without the editing tools, use the [Viewer](viewer.
 
 Each page you open gets its own tab along the top. Clicking **Editor** in the sidebar opens your project's `README.md`, or an empty Editor tab if there isn't one; the next page you open replaces the empty tab.
 
-The **Files** list shows your project's folders and pages. Click a page to open it. Select a folder, then use the buttons at the top of the list to:
+The **Files** list shows your project's folders and pages. Click a page to open it. Click the arrow next to a folder, or double-click its name, to open or close the folder. Click its name once to select it. The list remembers which folders you opened, even after you switch views or restart. Select a folder, or a file in it, then use the buttons at the top of the list to:
 
-- **Create node in** the folder: add a new page, starting from a template.
+- **Create** (the **+** button) in the folder:
+  - In `nodes`, or with nothing selected, add a new page. Start it from a template, or choose **Blank file**.
+  - In `templates`, make a new template.
+  - Anywhere else, add a blank file.
+- **Create template**: make your own starting point for pages, or your own layout for exported documents. See [Templates](templates.md).
 - **Create folder in** the folder.
 - **Rename** the selected page or folder.
 - **Upload file(s)**, such as images or PDFs. They're stored in the project's `uploads` folder.
@@ -25,7 +29,7 @@ Above the page:
 
 - **Create link** (**Ctrl+Shift+L**): connect this page to another one. Links show up in the [Graph](graph-view.md) and in the list below the page. **Remove link(s)** takes them away.
 - **See Task**: open this page's task details. **Task On / Task Off** chooses whether the page appears in [Tasks](tasks.md).
-- **Toggle preview** (the eye icon, or **Ctrl+P**): see the page formatted, as it will look when exported. **Hide Metadata** hides the details block at the top. To fold a large table away, click the line above it (for example **Table (12 rows)**); click again to open it. Verbweaver remembers which tables you folded on each page. Exported documents always show every table in full. Tables written as HTML can't be folded.
+- **Toggle preview** (the eye icon, or **Ctrl+P**): see the page formatted, as it will look when exported. **Hide Metadata** hides the details block at the top. To fold a large table away, click the line above it (for example **Table (12 rows)**); click again to open it. Verbweaver remembers which tables you folded on each page. Exported documents always show every table in full. Tables written as HTML can't be folded. To copy from the preview, select some text and right-click it; the choices are the same as in the [Viewer](viewer.md#copying-text). Blocks of code have a copy button too.
 - **Attach files**: add files, such as images, to this page.
 - **Insert image**: pick one or more pictures to put in the page where your cursor is. See [Images](#images).
 - **Save** (**Ctrl+S**).
@@ -69,10 +73,15 @@ Verbweaver uses [Pandoc Markdown](https://pandoc.org/MANUAL.html#pandocs-markdow
 - Another item
   - An item inside it
 
+1. First step
+2. Second step
+
 | Column A | Column B |
 |----------|----------|
 | A1       | B1       |
 ```
+
+Leave a blank line before a list. Without one, it runs into the paragraph above.
 
 **Ctrl+B** makes the selected text bold, **Ctrl+I** makes it italic, and **Ctrl+K** inserts a link.
 

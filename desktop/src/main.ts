@@ -15,7 +15,9 @@ import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { spawn, ChildProcess, execFile, execSync } from 'child_process';
 import { autoUpdater } from 'electron-updater';
-import { RELEASES_URL, type UpdateCheckOutcome, type DependencyStatus } from '@verbweaver/shared';
+import {
+  RELEASES_URL, type DependencyStatus, type GitResolveRequest, type GitSyncOptions, type UpdateCheckOutcome,
+} from '@verbweaver/shared';
 import Store from 'electron-store';
 import * as net from 'net';
 import * as path from 'path';
@@ -25,6 +27,10 @@ import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
 import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
 import { BackendLog } from './backendLog';
+import { runGit, runGitOnFiles, gitErrorMessage, isNotARepo, gitRepoInfo } from './git';
+import {
+  abortMerge, assertNoMerge, finishMerge, pull, push, resolvePull, revertCommit, syncStatus, withRepo,
+} from './gitSync';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -336,6 +342,102 @@ async function writeProjectReadme(
   const raw = await fs.readFile(src, 'utf-8');
   await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
   return true;
+}
+
+// Same text as the backend writes for web projects (backend/app/services/git_service.py)
+const PROJECT_GITIGNORE = `# Verbweaver gitignore
+.verbweaver/cache/
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+# nodes/ and templates/ should NOT be ignored
+# nodes/
+# templates/
+`;
+
+/** Whether a folder is a Verbweaver project. Other repos can have nodes/ or templates/ too. */
+function isVerbweaverProject(dir: string): boolean {
+  return existsSync(join(dir, '.verbweaver'));
+}
+
+/** `git init` with main as the branch. Never rejects: a project can be used without Git. */
+async function initProjectRepo(projectPath: string): Promise<void> {
+  const init = await runGit(projectPath, ['init', '-b', 'main']);
+  if (init.code === 0) return;
+  if (init.spawnError) {
+    console.warn('Git not available or init failed:', init.spawnError);
+    return;
+  }
+  // Git before 2.28 has no "-b"
+  console.warn('git init -b main failed; falling back to legacy init');
+  await runGit(projectPath, ['init']);
+  await runGit(projectPath, ['checkout', '-b', 'main']);
+}
+
+/**
+ * Turn a folder into a Verbweaver project: settings, templates, README and .gitignore, saved as one
+ * Git commit. Only adds what is missing, and commits only the files it added, so anything already in
+ * the folder (such as a clone from GitHub) stays as it was.
+ */
+async function setUpProject(projectPath: string, name: string, description?: string): Promise<void> {
+  const added: string[] = []; // relative to the project, for the commit
+  const addFile = async (rel: string, write: (dst: string) => Promise<void>) => {
+    const dst = join(projectPath, rel);
+    if (existsSync(dst)) return;
+    await mkdir(path.dirname(dst), { recursive: true });
+    await write(dst);
+    added.push(rel);
+  };
+
+  for (const dir of ['.verbweaver', 'templates', 'nodes']) {
+    await mkdir(join(projectPath, dir), { recursive: true });
+  }
+
+  const projectConfig = {
+    name,
+    version: app.getVersion(),
+    created: new Date().toISOString(),
+    verbweaver: { version: app.getVersion(), type: 'project' },
+  };
+  await addFile('.verbweaver/project.json', (dst) => writeFile(dst, JSON.stringify(projectConfig, null, 2), 'utf-8'));
+  await addFile('.gitignore', (dst) => writeFile(dst, PROJECT_GITIGNORE, 'utf-8'));
+
+  // Copy the global templates (Settings → Templates) into the project, after bringing them up
+  // to date with the shipped defaults; fall back to the shipped defaults if there are none
+  const { base, sources } = await prepareGlobalTemplates();
+  try {
+    if (await writeProjectReadme(projectPath, name, description, base, false)) added.push('README.md');
+  } catch (e) {
+    console.warn('Failed to write README from templates:', e);
+  }
+  const addTemplates = async (srcRoot: string, relRoot: string) => {
+    for (const entry of await fs.readdir(srcRoot, { withFileTypes: true })) {
+      const src = join(srcRoot, entry.name);
+      const rel = `${relRoot}/${entry.name}`;
+      if (entry.isDirectory()) await addTemplates(src, rel);
+      else await addFile(rel, (dst) => fs.copyFile(src, dst));
+    }
+  };
+  if (sources.nodes) await addTemplates(sources.nodes, 'templates/nodes');
+  if (sources.compiler) await addTemplates(sources.compiler, 'templates/compiler');
+
+  // Initialize Git, unless the folder is already in a repository (such as a clone from GitHub,
+  // or a subfolder of one): a nested repository there would hide the project from that repo
+  const existingRepo = (await gitRepoInfo(projectPath)).inRepo;
+  if (!existingRepo) await initProjectRepo(projectPath);
+
+  // Failures here don't stop the project from being created. "git add" reports files the user's
+  // .gitignore excludes but still stages the rest.
+  if (added.length === 0) return;
+  const add = await runGit(projectPath, ['add', '--', ...added]);
+  if (add.code !== 0) console.warn('git add failed:', gitErrorMessage(add, projectPath, 'git add'));
+  const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '-z', '--relative', '--', ...added]);
+  const files = staged.code === 0 ? staged.stdout.toString('utf8').split('\0').filter(Boolean) : [];
+  if (files.length === 0) return;
+  const message = existingRepo ? 'Add Verbweaver project' : 'Initial commit';
+  const commit = await runGit(projectPath, ['commit', '-m', message, '--', ...files]);
+  if (commit.code !== 0) console.warn('git commit failed:', gitErrorMessage(commit, projectPath, 'git commit'));
 }
 
 const BACKEND_STARTUP_TIMEOUT = 60000; // 60 seconds
@@ -1430,133 +1532,23 @@ function setupIpcHandlers() {
   });
 
   // Project operations
-  ipc.handle('project:create', async (_, projectName: string, projectPath: string, projectDescription?: string) => {
+  ipc.handle('project:create', async (_, projectName: string, rawProjectPath: string, projectDescription?: string) => {
     try {
-      // Create project directory if it doesn't exist
-      if (!existsSync(projectPath)) {
-        await mkdir(projectPath, { recursive: true });
+      // The location can be typed by hand: expand "~" and refuse relative paths, which would
+      // otherwise resolve against the app's own working directory
+      let projectPath = typeof rawProjectPath === 'string' ? rawProjectPath.trim() : '';
+      if (projectPath === '~' || /^~[\\/]/.test(projectPath)) {
+        projectPath = path.join(app.getPath('home'), projectPath.slice(1));
       }
-      
-      // Create Verbweaver project structure
-      const verbweaverDir = join(projectPath, '.verbweaver');
-      const templatesDir = join(projectPath, 'templates');
-      const nodesDir = join(projectPath, 'nodes');
-      // const tasksDir = join(projectPath, 'tasks'); // REMOVED
-      
-      await mkdir(verbweaverDir, { recursive: true });
-      await mkdir(templatesDir, { recursive: true }); // Ensure templatesDir is created
-      await mkdir(nodesDir, { recursive: true }); // Ensure nodesDir is created
-      // await mkdir(tasksDir, { recursive: true }); // REMOVED
-      
-      // Create project configuration file
-      const projectConfig = {
-        name: projectName,
-        version: app.getVersion(),
-        created: new Date().toISOString(),
-        verbweaver: {
-          version: app.getVersion(),
-          type: "project"
-        }
-      };
-      
-      await writeFile(
-        join(verbweaverDir, 'project.json'),
-        JSON.stringify(projectConfig, null, 2),
-        'utf-8'
-      );
-      
-      // README.md: do not generate; copy from templates if present
-
-      // Copy the global templates (Settings → Templates) into the project, after bringing them up
-      // to date with the shipped defaults; fall back to the shipped defaults if there are none
-      const { base: userGlobalTemplatesBase, sources } = await prepareGlobalTemplates();
-
-      // README from the global template, else the shipped default
-      try {
-        await writeProjectReadme(projectPath, projectName, projectDescription, userGlobalTemplatesBase, true);
-      } catch (e) {
-        console.warn('Failed to write README from templates:', e);
+      if (!projectPath || !path.isAbsolute(projectPath)) {
+        throw new Error(`Project location must be a full folder path (for example ${
+          process.platform === 'win32' ? 'C:\\Users\\you\\Documents\\My Novel' : '/home/you/Documents/My Novel'
+        }), not "${rawProjectPath}".`);
       }
+      projectPath = path.resolve(projectPath);
 
-      async function copyTemplatesRecursive(srcRoot: string, dstRoot: string) {
-        const entries = await fs.readdir(srcRoot, { withFileTypes: true });
-        for (const entry of entries) {
-          const srcPath = path.join(srcRoot, entry.name);
-          if (entry.isDirectory()) {
-            await copyTemplatesRecursive(srcPath, path.join(dstRoot, entry.name));
-          } else {
-            await fs.mkdir(dstRoot, { recursive: true });
-            await fs.copyFile(srcPath, path.join(dstRoot, entry.name));
-          }
-        }
-      }
+      await setUpProject(projectPath, projectName, projectDescription);
 
-      if (sources.nodes) await copyTemplatesRecursive(sources.nodes, join(templatesDir, 'nodes'));
-      if (sources.compiler) await copyTemplatesRecursive(sources.compiler, join(templatesDir, 'compiler'));
-
-      // Do not auto-generate Empty.md; only copy templates that exist in defaults
-      
-      // Initialize Git repository
-      
-      // Try to initialize with main as default branch (Git >= 2.28). Fallback to legacy init.
-      await new Promise((resolve) => {
-        const gitInitMain = spawn('git', ['init', '-b', 'main'], { 
-          cwd: projectPath,
-          shell: false 
-        });
-        
-        gitInitMain.on('close', (code: number) => {
-          if (code === 0) {
-            resolve(code);
-            return;
-          }
-          console.warn('git init -b main failed; falling back to legacy init');
-          const gitInit = spawn('git', ['init'], { 
-            cwd: projectPath,
-            shell: false 
-          });
-          gitInit.on('close', () => {
-            const gitCheckout = spawn('git', ['checkout', '-b', 'main'], { 
-              cwd: projectPath,
-              shell: false 
-            });
-            gitCheckout.on('close', () => resolve(code));
-            gitCheckout.on('error', () => resolve(code));
-          });
-          gitInit.on('error', () => resolve(code));
-        });
-        gitInitMain.on('error', (error: Error) => {
-          console.warn('Git not available or init failed:', error);
-          resolve(null); // Resolve even if git is not available
-        });
-      });
-      
-      // Create initial commit
-      try {
-        const gitAdd = spawn('git', ['add', '.'], { 
-          cwd: projectPath,
-          shell: false 
-        });
-        
-        await new Promise((resolve) => {
-          gitAdd.on('close', resolve);
-          gitAdd.on('error', resolve); // Resolve even on error
-        });
-        
-        const commitMessage = 'Initial commit'; // Add default commit message
-        const gitCommit = spawn('git', ['commit', '-m', commitMessage, '--'], { 
-          cwd: projectPath,
-          shell: false 
-        });
-        
-        await new Promise((resolve) => {
-          gitCommit.on('close', resolve);
-          gitCommit.on('error', resolve); // Resolve even on error
-        });
-      } catch (error) {
-        console.warn('Git commit failed:', error);
-      }
-      
       // Set current project path in electron-store for the main process
       setCurrentProject(projectPath);
       // Cache userData path for renderer convenience
@@ -1877,6 +1869,22 @@ function setupIpcHandlers() {
       if (!existsSync(projectPath)) {
         throw new Error('Project path does not exist');
       }
+
+      // Opening a project never changes it. Any other folder is only set up if the user agrees (#235)
+      if (!isVerbweaverProject(projectPath)) {
+        const { response } = await showAppMessageBox({
+          type: 'question',
+          title: 'Set Up Project',
+          message: `"${path.basename(projectPath)}" isn't set up as a Verbweaver project yet. Set it up now?`,
+          detail: 'Verbweaver will add its folders, templates and settings, and save them as a new version ' +
+            'in Git. Files already in the folder are kept as they are.',
+          buttons: ['Set Up Project', 'Cancel'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (response !== 0) return false;
+        await setUpProject(projectPath, path.basename(projectPath));
+      }
       
       // Set current project path in electron-store for the main process
       setCurrentProject(projectPath);
@@ -1890,7 +1898,7 @@ function setupIpcHandlers() {
       
       // Notify renderer that project is opened so it can update its state
       mainWindow?.webContents.send('project:opened', projectPath);
-      // No explicit return value needed here as renderer handles UI update based on event
+      return true;
     } catch (error) {
       console.error('Failed to open project:', error);
       throw error; // Re-throw to be caught by the renderer
@@ -2198,19 +2206,16 @@ function setupIpcHandlers() {
       throw new Error('No project path set. Cannot create node from template.');
     }
 
-    // Ensure newParentRelativePath is relative to nodes directory
-    const cleanParentPath = newParentRelativePath.replace(/^nodes\/?/, '');
-    
-    const nodesDir = path.join(projectPath, 'nodes');
-    const newNodesParentDir = path.join(nodesDir, cleanParentPath);
-    
-    // Create nodes directory and parent directory if they don't exist
-    if (!existsSync(nodesDir)) {
-      await fs.mkdir(nodesDir, { recursive: true });
+    // The parent is relative to the project when it starts with one of the project's own folders
+    // (#236), else to nodes/
+    const parentRel = (newParentRelativePath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const inProject = /^(nodes|templates|docs|uploads)(\/|$)/.test(parentRel);
+    const newNodesParentDir = path.resolve(projectPath, inProject ? parentRel : path.join('nodes', parentRel));
+    const relToProject = path.relative(path.resolve(projectPath), newNodesParentDir);
+    if (relToProject.split(path.sep)[0] === '..' || path.isAbsolute(relToProject)) {
+      throw new Error('That folder is outside the project');
     }
-    if (!existsSync(newNodesParentDir)) {
-      await fs.mkdir(newNodesParentDir, { recursive: true });
-    }
+    await fs.mkdir(newNodesParentDir, { recursive: true });
 
     // 1. Read the template file
     // Accept multiple relative forms: "templates/nodes/X.md", "templates/X.md" (flattened), or just "X.md"
@@ -2219,12 +2224,12 @@ function setupIpcHandlers() {
     if (path.isAbsolute(rel)) {
       candidates.push(rel);
     } else {
-      candidates.push(path.join(projectPath, rel));
-      // If UI sent flattened path under templates/ (without nodes/), try templates/nodes/
+      // The UI sends templates/nodes/X.md flattened to templates/X.md, so look in templates/nodes/ first
       if (rel.startsWith('templates/') && !rel.startsWith('templates/nodes/')) {
         const rest = rel.substring('templates/'.length);
         candidates.push(path.join(projectPath, 'templates', 'nodes', rest));
       }
+      candidates.push(path.join(projectPath, rel));
       // If UI sent just filename, look under templates/nodes/
       if (!rel.includes('/') && rel.toLowerCase().endsWith('.md')) {
         candidates.push(path.join(projectPath, 'templates', 'nodes', rel));
@@ -2339,11 +2344,11 @@ function setupIpcHandlers() {
     try {
       await fs.writeFile(newFilePathAbsolute, newFileContent, 'utf8');
       
-      // Create relative path correctly - should be relative to nodes directory
-      const relativeToNodesDir = path.relative(nodesDir, newFilePathAbsolute).replace(/\\/g, '/');
+      // Project-relative, like graph:createNodeFile
+      const relativePath = path.relative(projectPath, newFilePathAbsolute).replace(/\\/g, '/');
       
       return {
-        id: relativeToNodesDir,
+        id: relativePath,
         label: newNodeFrontmatter.title,
         title: newNodeFrontmatter.title,
         type: newNodeFrontmatter.type || 'document',
@@ -2524,281 +2529,107 @@ function setupIpcHandlers() {
   });
 
   ipc.handle('git:status', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      // Use NUL-delimited porcelain output to robustly parse paths (including nested, spaces, renames)
-      const git = spawn('git', ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-z'], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      const chunks: Buffer[] = [];
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        chunks.push(Buffer.from(data));
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0 || (code === 128 && errorOutput.includes('No commits yet'))) {
-          const output = Buffer.concat(chunks).toString('utf8');
-          const parts = output.split('\0').filter(Boolean);
-          const changes: Array<{ path: string; status: 'added' | 'modified' | 'deleted' }> = [];
-          for (let i = 0; i < parts.length; i++) {
-            const entry = parts[i];
-            // entry format: "XY path"; for renames: "XY oldpath" followed by next token "newpath"
-            const statusHeader = entry.slice(0, 2);
-            const firstPath = entry.slice(3).trim();
-            let filePath = firstPath;
-            // Handle rename/copy (R/C) entries where next token is the new path
-            if ((statusHeader[0] === 'R' || statusHeader[0] === 'C') && i + 1 < parts.length) {
-              filePath = parts[i + 1];
-              i++; // consume next token
-            }
-            let changeType: 'added' | 'modified' | 'deleted' = 'modified';
-            if (statusHeader.includes('A') || statusHeader.includes('?')) changeType = 'added';
-            else if (statusHeader.includes('D')) changeType = 'deleted';
-            changes.push({ path: filePath, status: changeType });
-          }
-          resolve({ changes, staged: [], untracked: [] });
-        } else if (code === 128 && errorOutput.includes('not a git repository')) {
-          resolve({ changes: [], staged: [], untracked: [] });
-        } else {
-          reject(new Error(errorOutput || `Git status failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
-
-  ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => {
-    
-    // First, add files if specified
-    if (files && files.length > 0) {
-      await new Promise((resolve) => {
-        // Only add specified files
-        const gitAdd = spawn('git', ['add', '--'].concat(files), { 
-          cwd: projectPath,
-          shell: false 
-        });
-        
-        let errorOutput = '';
-        
-        gitAdd.stderr.on('data', (data: Buffer) => {
-          errorOutput += data.toString();
-        });
-        
-        gitAdd.on('close', (code: number) => {
-          if (code === 0) resolve(true);
-          else resolve(false);
-        });
-        
-        gitAdd.on('error', () => resolve(false));
-      });
+    const repo = await gitRepoInfo(projectPath);
+    if (!repo.inRepo) {
+      if (isNotARepo(repo.result)) return { changes: [], staged: [], untracked: [] };
+      throw new Error(gitErrorMessage(repo.result, projectPath, 'Git status'));
     }
-    
-    // Then commit only the staged changes
-    return new Promise((resolve, reject) => {
-      const commitArgs = ['commit', '-m', message];
-
-      const gitCommit = spawn('git', commitArgs, { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let errorOutput = '';
-      
-      gitCommit.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      gitCommit.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git commit failed with code ${code}`));
-        }
-      });
-      
-      gitCommit.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    // NUL-delimited porcelain output parses paths robustly (nested, spaces, renames). "-- ." limits
+    // it to the project folder when the project is a subfolder of a larger repository. "-uall"
+    // lists each new file instead of collapsing a new folder to "folder/" (which would collapse
+    // to the project folder itself when the whole project is still untracked).
+    const r = await runGit(projectPath, ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-z', '-uall', '--', '.']);
+    if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, 'Git status'));
+    // Porcelain paths are relative to the repository root; the rest of the app (commit, diff, the
+    // editor) works with paths relative to the project folder
+    const toProjectPath = (p: string) => (repo.prefix && p.startsWith(repo.prefix) ? p.slice(repo.prefix.length) : p);
+    const parts = r.stdout.toString('utf8').split('\0').filter(Boolean);
+    const changes: Array<{ path: string; status: 'added' | 'modified' | 'deleted' }> = [];
+    for (let i = 0; i < parts.length; i++) {
+      const entry = parts[i];
+      // entry format: "XY path"; for renames/copies the original path follows as the next token
+      const statusHeader = entry.slice(0, 2);
+      const filePath = entry.slice(3);
+      if (statusHeader[0] === 'R' || statusHeader[0] === 'C') i++; // skip the original path
+      let changeType: 'added' | 'modified' | 'deleted' = 'modified';
+      if (statusHeader.includes('A') || statusHeader.includes('?')) changeType = 'added';
+      else if (statusHeader.includes('D')) changeType = 'deleted';
+      const rel = toProjectPath(filePath);
+      if (rel) changes.push({ path: rel, status: changeType });
+    }
+    return { changes, staged: [], untracked: [] };
   });
 
-  ipc.handle('git:push', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['push'], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(`Git push failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
+  ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => withRepo(projectPath, async () => {
+    await assertNoMerge(projectPath);
+    if (files && files.length > 0) {
+      // Stage the ticked files ("-A" so deletions are staged too), then commit exactly those
+      // files, leaving anything else that was staged (possibly outside the project) alone
+      const add = await runGitOnFiles(projectPath, ['add', '-A'], files);
+      if (add.code !== 0) throw new Error(gitErrorMessage(add, projectPath, 'git add'));
+      // "--no-renames" lists both names of a moved file; otherwise only the new one would be
+      // committed and the old one would stay behind (#247)
+      const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--relative']);
+      if (staged.code !== 0) throw new Error(gitErrorMessage(staged, projectPath, 'git diff'));
+      const selected = new Set(files);
+      const paths = staged.stdout.toString('utf8').split('\0').filter(Boolean)
+        .filter((p) => selected.has('.') || selected.has(p));
+      if (paths.length === 0) throw new Error('There are no changes to commit in the selected files.');
+      const commit = await runGitOnFiles(projectPath, ['commit', '-m', message], paths);
+      if (commit.code !== 0) throw new Error(gitErrorMessage(commit, projectPath, 'Git commit'));
+      return true;
+    }
+    // No files given: commit whatever is staged
+    const commit = await runGit(projectPath, ['commit', '-m', message]);
+    if (commit.code !== 0) throw new Error(gitErrorMessage(commit, projectPath, 'Git commit'));
+    return true;
+  }));
 
-  ipc.handle('git:pull', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['pull'], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(`Git pull failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
+  // Syncing with the online copy (gitSync.ts). These resolve to a result object, also on failure.
+  ipc.handle('git:syncStatus', (_, projectPath: string, options?: { fetch?: boolean }) => syncStatus(projectPath, options));
+  ipc.handle('git:push', (_, projectPath: string, options?: GitSyncOptions) => push(projectPath, options));
+  ipc.handle('git:pull', (_, projectPath: string, options?: GitSyncOptions) => pull(projectPath, options));
+  ipc.handle('git:resolvePull', (_, projectPath: string, request: GitResolveRequest) => resolvePull(projectPath, request));
+  ipc.handle('git:finishMerge', (_, projectPath: string) => finishMerge(projectPath));
+  ipc.handle('git:abortMerge', (_, projectPath: string) => abortMerge(projectPath));
 
   ipc.handle('git:getBranches', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      // First try to get the current branch
-      const getCurrentBranch = () => {
-        return new Promise<string>((resolve) => {
-          const gitRef = spawn('git', ['symbolic-ref', '--short', 'HEAD'], {
-            cwd: projectPath,
-            shell: false
-          });
-          
-          let currentBranch = '';
-          
-          gitRef.stdout.on('data', (data: Buffer) => {
-            currentBranch = data.toString().trim();
-          });
-          
-          gitRef.on('close', () => {
-            resolve(currentBranch || 'main');
-          });
-          
-          gitRef.on('error', () => {
-            resolve('main');
-          });
-        });
-      };
-      
-      const git = spawn('git', ['branch', '-a'], { 
-        cwd: projectPath,
-        shell: false 
+    const r = await runGit(projectPath, ['branch', '-a']);
+    if (r.code !== 0) {
+      if (isNotARepo(r)) return [];
+      throw new Error(gitErrorMessage(r, projectPath, 'Listing branches'));
+    }
+    const branches = r.stdout.toString('utf8').split('\n')
+      .filter((line) => line.trim() && !line.includes(' -> ')) // skip "remotes/origin/HEAD -> origin/main"
+      .map((line) => {
+        const isCurrent = line.startsWith('*');
+        const name = line.replace(/^\*?\s+/, '').trim();
+        const isRemote = name.startsWith('remotes/');
+        return { name: isRemote ? name.replace('remotes/origin/', '') : name, is_current: isCurrent, is_remote: isRemote };
       });
-      
-      let output = '';
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        output += data.toString();
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', async (code: number) => {
-        if (code === 0) {
-          // Parse branch output
-          const lines = output.trim().split('\n').filter(line => line);
-          const branches = lines.map(line => {
-            const isCurrent = line.startsWith('*');
-            const name = line.replace(/^\*?\s+/, '').trim();
-            const isRemote = name.startsWith('remotes/');
-            return { 
-              name: isRemote ? name.replace('remotes/origin/', '') : name, 
-              is_current: isCurrent,
-              is_remote: isRemote
-            };
-          });
-          resolve(branches);
-        } else if (code === 128 && errorOutput.includes('not a git repository')) {
-          // Git repository not initialized - return empty array
-          resolve([]);
-        } else if (code === 129 || (errorOutput.includes('No commits yet') || errorOutput.includes('does not have any commits yet'))) {
-          // No commits yet, but git is initialized
-          const currentBranch = await getCurrentBranch();
-          resolve([{ name: currentBranch, is_current: true, is_remote: false }]);
-        } else {
-          reject(new Error(errorOutput || `Git branch failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    if (branches.length === 0) {
+      // A repository with no commits yet lists no branches; show the one HEAD points at
+      const head = await runGit(projectPath, ['symbolic-ref', '--short', 'HEAD']);
+      const current = head.code === 0 ? head.stdout.toString('utf8').trim() : '';
+      return [{ name: current || 'main', is_current: true, is_remote: false }];
+    }
+    return branches;
   });
 
   ipc.handle('git:getCommits', async (_, projectPath: string, limit: number = 50) => {
-    
-    return new Promise((resolve, reject) => {
-      const formatString = '%H|%an|%ae|%ad|%s';
-
-      const git = spawn('git', [
-        'log',
-        `--max-count=${limit}`,
-        `--pretty=format:${formatString}`,
-        '--date=iso'
-      ], {
-        cwd: projectPath,
-        shell: false
-      });
-      
-      let output = '';
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        output += data.toString();
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          // Parse commit log
-          const lines = output.trim().split('\n').filter(line => line);
-          const commits = lines.map(line => {
-            const [sha, author, email, date, message] = line.split('|');
-            return { sha, author, email, date, message };
-          });
-          resolve(commits);
-        } else if (code === 128 && errorOutput.includes('does not have any commits yet')) {
-          // No commits yet - return empty array
-          resolve([]);
-        } else {
-          reject(new Error(errorOutput || `Git log failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
+    const max = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 50)));
+    // "-- ." shows only commits that touched the project folder, which matters when the project
+    // is a subfolder of a larger repository
+    const r = await runGit(projectPath, [
+      'log', `--max-count=${max}`, '--pretty=format:%H|%an|%ae|%ad|%s', '--date=iso', '--', '.',
+    ]);
+    if (r.code !== 0) {
+      if (/does not have any commits yet/.test(r.stderr)) return [];
+      throw new Error(gitErrorMessage(r, projectPath, 'Reading history'));
+    }
+    return r.stdout.toString('utf8').split('\n').filter(Boolean).map((line) => {
+      const [sha, author, email, date, ...subject] = line.split('|');
+      return { sha, author, email, date, message: subject.join('|') };
     });
   });
 
@@ -2806,30 +2637,11 @@ function setupIpcHandlers() {
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['checkout', '-b', branchName], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let errorOutput = '';
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git create branch failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
+    return withRepo(projectPath, async () => {
+      await assertNoMerge(projectPath);
+      const r = await runGit(projectPath, ['checkout', '-b', branchName]);
+      if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, 'Git create branch'));
+      return true;
     });
   });
 
@@ -2837,135 +2649,51 @@ function setupIpcHandlers() {
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['checkout', branchName], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let errorOutput = '';
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git checkout failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
+    return withRepo(projectPath, async () => {
+      await assertNoMerge(projectPath);
+      const r = await runGit(projectPath, ['checkout', branchName]);
+      if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, 'Git checkout'));
+      return true;
     });
   });
 
   ipc.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
-    
-    const args = ['diff'];
-    if (filePath) args.push('--', filePath);
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', args, { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let output = '';
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        output += data.toString();
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0 || code === 1) { // code 1 means there are differences
-          resolve(output);
-        } else {
-          reject(new Error(errorOutput || `Git diff failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    // Compare with the last commit. Git leaves out files it doesn't have yet, so compare a new
+    // file with nothing, which shows all of it as added.
+    const isNew = Boolean(filePath) && existsSync(join(projectPath, filePath!)) &&
+      (await runGit(projectPath, ['cat-file', '-e', `HEAD:./${filePath}`])).code !== 0;
+    const args = isNew
+      ? ['diff', '--no-index', '--', '/dev/null', filePath!]
+      : ['--literal-pathspecs', 'diff', 'HEAD', ...(filePath ? ['--', filePath] : [])];
+    const r = await runGit(projectPath, ['-c', 'core.quotepath=false', ...args]);
+    // 1 means there are differences
+    if (r.code !== 0 && r.code !== 1) throw new Error(gitErrorMessage(r, projectPath, 'Git diff'));
+    return r.stdout.toString('utf8');
   });
 
   ipc.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
     if (typeof commitSha !== 'string' || !/^[0-9a-f]{4,64}$/i.test(commitSha)) {
       throw new Error(`Invalid commit SHA: ${commitSha}`);
     }
-    return new Promise((resolve, reject) => {
-      // Use 'git revert --no-edit <sha>' for a non-interactive revert
-      const git = spawn('git', ['revert', '--no-edit', commitSha], {
-        cwd: projectPath,
-        shell: false
-      });
-
-      let errorOutput = '';
-
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git revert failed with code ${code}`));
-        }
-      });
-
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    await revertCommit(projectPath, commitSha);
+    return true;
   });
 
-  ipc.handle('git:resetHard', async (_, projectPath: string) => {
-    return new Promise((resolve, reject) => {
-      // Discard all uncommitted changes and untracked files
-      const git = spawn('git', ['reset', '--hard'], {
-        cwd: projectPath,
-        shell: false
-      });
-
-      let errorOutput = '';
-
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          // Also clean untracked files for a full reset
-          const clean = spawn('git', ['clean', '-fd'], { cwd: projectPath, shell: false });
-          let cleanErr = '';
-          clean.stderr.on('data', (d: Buffer) => { cleanErr += d.toString(); });
-          clean.on('close', (c: number) => {
-            if (c === 0) resolve(true);
-            else reject(new Error(cleanErr || `Git clean failed with code ${c}`));
-          });
-          clean.on('error', (e: Error) => reject(e));
-        } else {
-          reject(new Error(errorOutput || `Git reset --hard failed with code ${code}`));
-        }
-      });
-
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
+  ipc.handle('git:resetHard', async (_, projectPath: string) => withRepo(projectPath, async () => {
+    await assertNoMerge(projectPath);
+    const repo = await gitRepoInfo(projectPath);
+    if (!repo.inRepo) throw new Error(gitErrorMessage(repo.result, projectPath, 'Reset'));
+    // Discard uncommitted changes and untracked files. When the project is a subfolder of a larger
+    // repository, only touch the project folder.
+    const steps: string[][] = repo.prefix
+      ? [['restore', '--source=HEAD', '--staged', '--worktree', '--', '.'], ['clean', '-fd', '--', '.']]
+      : [['reset', '--hard'], ['clean', '-fd']];
+    for (const args of steps) {
+      const r = await runGit(projectPath, args);
+      if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, `git ${args[0]}`));
+    }
+    return true;
+  }));
 
   // System operations
   ipc.handle('shell:openExternal', async (_, url: string) => {

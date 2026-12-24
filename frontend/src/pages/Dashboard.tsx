@@ -51,7 +51,7 @@ export default function Dashboard() {
           await loadRecentProjects();
           throw new Error('Selected recent project no longer exists on disk.');
         }
-        await window.electronAPI.openProject?.(projectPath);
+        if (!(await window.electronAPI.openProject(projectPath))) return;
         setCurrentProjectPath(projectPath);
         navigate('/dashboard');
       } else {
@@ -61,7 +61,7 @@ export default function Dashboard() {
           const selectedPath = result.filePaths[0];
           const exists = await window.electronAPI.pathExists?.(selectedPath);
           if (!exists) throw new Error('Selected folder does not exist.');
-          await window.electronAPI.openProject?.(selectedPath);
+          if (!(await window.electronAPI.openProject(selectedPath))) return;
           setCurrentProjectPath(selectedPath);
           navigate('/dashboard');
         }

@@ -1,3 +1,4 @@
+import SyncNotifier from './version/SyncNotifier'
 import { Outlet } from 'react-router-dom'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -153,7 +154,7 @@ function Layout() {
         console.log('Selected project:', projectPath)
         
         // Open the project using the Electron API
-        await window.electronAPI.openProject?.(projectPath)
+        if (!(await window.electronAPI.openProject(projectPath))) return
         
         // Update the project store with the current project path. Layout then restores this
         // project's tabs and shows its active tab.
@@ -183,6 +184,7 @@ function Layout() {
 
   return (
     <div className="h-screen flex flex-col bg-background">
+      <SyncNotifier />
       <PanelGroup ref={groupRef} direction="horizontal" className="flex-1">
         {/* Sidebar */}
         <Panel

@@ -3,7 +3,7 @@ import {
   readPageDetails, setPageDetail, removePageDetail, renamePageDetail,
   parseDetailValue, formatDetailValue, detailNameProblem, collectDetailNames, canonicalDetailName,
   isSimpleList, splitListInput, isManagedDetail,
-  parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter,
+  detailsHaveConflict, parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter,
 } from './frontMatter'
 
 function assert(condition: boolean, message: string) {
@@ -94,6 +94,10 @@ export function runFrontMatterTests(): string {
   assert(canonicalDetailName('scene', names) === 'scene', 'New names are kept')
 
   // Node store helpers still round-trip
+  // Merge conflicts (#245)
+  assert(detailsHaveConflict('---\nid: n1\n<<<<<<< HEAD\ntitle: A\n=======\ntitle: B\n>>>>>>> x\n---\nBody\n'), 'Conflict in details')
+  assert(!detailsHaveConflict('---\nid: n1\n---\n<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> x\n'), 'Conflict only in the body')
+
   const parsed = parseMarkdownWithFrontMatter(PAGE)
   assert(parsed.metadata.chapter === 3 && parsed.content === BODY, 'Node store parse')
   assert(stringifyMarkdownWithFrontMatter(parsed.metadata, parsed.content) === PAGE, 'Node store stringify')

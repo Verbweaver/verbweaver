@@ -11,13 +11,15 @@ import path from 'node:path';
 import {
   buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend, sleep,
 } from '../../scripts/lib/electron-app.mjs';
+import { checkFilesButtonsStay, checkFolderClicks, DEEP_FOLDERS, folderArrow, folderName } from './files-list.mjs';
 
 const test = base.extend({
   tabs: async ({}, use) => {
     if (!process.env.E2E_SKIP_BUILD) buildDesktop();
     const frontend = await ensureFrontend({ preview: Boolean(process.env.E2E_PREVIEW) });
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vw-e2e-tabs-'));
-    const { app, win } = await launchApp({ profileDir: path.join(tmp, 'profile') });
+    const profileDir = path.join(tmp, 'profile');
+    let { app, win } = await launchApp({ profileDir });
     const projectPath = path.join(tmp, 'Tabs Project');
     await createProject(win, { name: 'Tabs Project', description: 'Tab tests' }, projectPath);
     await fs.mkdir(path.join(projectPath, 'nodes'), { recursive: true });
@@ -27,8 +29,13 @@ const test = base.extend({
         `---\nid: ${id}\ntitle: ${title}\ntype: node\nlinks: []\n---\n\n# ${title}\n\n${title} page text.\n`
       );
     }
+    const relaunch = async () => {
+      await closeApp(app);
+      ({ app, win } = await launchApp({ profileDir }));
+      return win;
+    };
     try {
-      await use({ app, win, tmp, projectPath });
+      await use({ app, win, tmp, projectPath, relaunch });
     } finally {
       await closeApp(app);
       await stopFrontend(frontend);
@@ -48,7 +55,7 @@ const editorText = (win) => win.locator('.monaco-editor .view-lines').first();
 async function openFromTree(win, fileName) {
   const file = win.getByText(fileName, { exact: true }).first();
   if (!(await file.isVisible().catch(() => false))) {
-    await win.getByText('nodes', { exact: true }).first().click();
+    await folderArrow(win, 'nodes').click();
   }
   await file.click();
 }
@@ -304,7 +311,7 @@ test.describe('Tabs', () => {
     await openProject(win, projectPath);
     await openNav(win, 'Editor');
     await openFromTree(win, 'alpha.md');
-    await win.getByText('Deep', { exact: true }).first().click();
+    await folderArrow(win, 'Deep').click();
     const inner = win.getByText('inner.md', { exact: true });
     await expect(inner).toBeVisible();
 
@@ -324,6 +331,97 @@ test.describe('Tabs', () => {
     });
     expect(missing).toBe(0);
     await expect(inner).toBeVisible();
+  });
+
+  test('the Editor file list buttons stay in place as folders are opened (#231)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await fs.mkdir(path.join(projectPath, 'nodes', ...DEEP_FOLDERS), { recursive: true });
+    await openProject(win, projectPath);
+    await fs.rm(path.join(projectPath, 'README.md'), { force: true });
+    const list = win.getByTestId('files-list');
+    const closeFolders = async () => {
+      for (const name of [...DEEP_FOLDERS].reverse()) await folderArrow(win, name).click();
+      await folderName(win, 'nodes').click();
+    };
+
+    // With no file open
+    await openNav(win, 'Editor');
+    await expect(win.getByText('No File Open')).toBeVisible();
+    await folderArrow(win, 'nodes').click();
+    const width = (await list.boundingBox()).width;
+    await checkFilesButtonsStay(win, 8);
+    expect((await list.boundingBox()).width).toBe(width);
+    await closeFolders();
+
+    // With a file open
+    await list.getByRole('button', { name: 'alpha.md', exact: true }).click();
+    await expect(editorText(win)).toContainText('Alpha page text.');
+    await checkFilesButtonsStay(win, 8);
+    await closeFolders();
+
+    // With the list as narrow as it goes
+    const before = await list.boundingBox();
+    await win.mouse.move(before.x + before.width + 2, before.y + 300);
+    await win.mouse.down();
+    await win.mouse.move(before.x + 20, before.y + 300, { steps: 5 });
+    await win.mouse.up();
+    await expect.poll(async () => (await list.boundingBox()).width).toBeLessThan(before.width - 20);
+    await checkFilesButtonsStay(win, 8);
+  });
+
+  test('in the Editor file list, a folder\'s name selects it and its arrow opens it (#248)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await openProject(win, projectPath);
+    await fs.rm(path.join(projectPath, 'README.md'), { force: true });
+    await openNav(win, 'Editor');
+    await expect(win.getByText('No File Open')).toBeVisible();
+    await checkFolderClicks(win, 'alpha.md');
+  });
+
+  test('the Editor file list keeps open folders across tabs and a restart (#232)', async ({ tabs }) => {
+    const { win, projectPath, relaunch } = tabs;
+    await fs.mkdir(path.join(projectPath, 'nodes', 'Deep'), { recursive: true });
+    await fs.writeFile(path.join(projectPath, 'nodes', 'Deep', 'inner.md'), '---\nid: page-inner\ntitle: Inner\n---\n\nInner text.\n');
+    await openProject(win, projectPath);
+    await fs.rm(path.join(projectPath, 'README.md'), { force: true });
+    // Entries in the file list are buttons named after the file or folder
+    const entry = (w, name) => w.getByRole('button', { name, exact: true });
+    const inner = (w) => entry(w, 'inner.md');
+
+    // In an empty Editor tab, open nodes/Deep, then open a page from it: the folders stay open
+    await openNav(win, 'Editor');
+    await expect(win.getByText('No File Open')).toBeVisible();
+    await folderArrow(win, 'nodes').click();
+    await folderArrow(win, 'Deep').click();
+    await expect(inner(win)).toBeVisible();
+    await win.getByText('alpha.md', { exact: true }).first().click();
+    await expect(editorText(win)).toContainText('Alpha page text.');
+    await expect(inner(win)).toBeVisible();
+
+    // Leaving the Editor and coming back keeps them open
+    await openNav(win, 'Dashboard');
+    await clickTab(win, 'alpha.md');
+    await expect(editorText(win)).toContainText('Alpha page text.');
+    await expect(inner(win)).toBeVisible();
+
+    // A page opened in a new Editor tab shows the same open folders
+    await openNav(win, 'Dashboard');
+    await openNav(win, 'Editor');
+    await inner(win).click();
+    await expect(tab(win, 'inner.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(entry(win, 'beta.md')).toBeVisible();
+    await expect(inner(win)).toBeVisible();
+
+    // Closing a folder is remembered too, and all of it after a restart
+    await folderArrow(win, 'Deep').click();
+    await expect(inner(win)).toHaveCount(0);
+    await win.waitForTimeout(500);
+    const win2 = await relaunch();
+    await openProject(win2, projectPath);
+    await expect(tab(win2, 'inner.md')).toHaveAttribute('aria-selected', 'true');
+    await expect(entry(win2, 'beta.md')).toBeVisible();
+    await expect(entry(win2, 'Deep')).toBeVisible();
+    await expect(inner(win2)).toHaveCount(0);
   });
 
   test('the Settings tab keeps its sub-page', async ({ tabs }) => {

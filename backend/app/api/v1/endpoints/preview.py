@@ -284,6 +284,13 @@ async def preview_markdown(
         .markdown-preview h3 {{ font-size: 1.25em; }}
         .markdown-preview p {{ margin-bottom: 1em; }}
         .markdown-preview ul, .markdown-preview ol {{ margin-bottom: 1em; padding-left: 2em; }}
+        /* The app's CSS reset removes list markers. revert-layer brings back the ones from
+           Pandoc's type attribute (1, a, A, i, I); [type="a"] selectors can't tell a from A. */
+        .markdown-preview ol {{ list-style-type: revert-layer; }}
+        .markdown-preview ul {{ list-style-type: disc; }}
+        .markdown-preview :is(ul, ol) ul {{ list-style-type: circle; }}
+        .markdown-preview :is(ul, ol) :is(ul, ol) ul {{ list-style-type: square; }}
+        .markdown-preview ul.task-list {{ list-style-type: none; }}
         .markdown-preview li {{ margin-bottom: 0.5em; }}
         .markdown-preview code {{
             background-color: transparent;

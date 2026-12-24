@@ -19,6 +19,10 @@ from app.services.project_paths import resolve_in_project
 logger = logging.getLogger(__name__)
 
 
+# Shown to the user when a new file would replace an existing one (#236)
+FILE_EXISTS_MESSAGE = 'A file with that name already exists'
+
+
 class NodeService:
     """Service for managing nodes as Markdown files with YAML front matter."""
     
@@ -228,6 +232,9 @@ class NodeService:
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
         
+        if os.path.exists(full_path):
+            raise FileExistsError(FILE_EXISTS_MESSAGE)
+
         if raw:
             # Write raw content without front matter
             raw_content = initial_content or ''
@@ -541,20 +548,32 @@ class NodeService:
         return nodes
     
     async def list_templates(self) -> List[Dict[str, Any]]:
-        """List all templates in the project."""
-        templates_dir = self._abs('templates')
-        if not os.path.exists(templates_dir):
-            return []
-        
+        """List the project's node templates: templates/nodes/, then older ones directly in templates/."""
         templates = []
-        for filename in os.listdir(templates_dir):
-            if filename.endswith('.md'):
-                template_path = os.path.join('templates', filename)
-                template = await self.read_node(template_path)
+        seen = set()
+        for folder in ('templates/nodes', 'templates'):
+            templates_dir = self._abs(folder)
+            if not os.path.isdir(templates_dir):
+                continue
+            for filename in sorted(os.listdir(templates_dir)):
+                if not filename.endswith('.md') or filename in seen:
+                    continue
+                template = await self.read_node(f"{folder}/{filename}")
                 if template:
+                    seen.add(filename)
+                    # A template without front matter is named after its file
+                    template['metadata'].setdefault('title', filename[:-len('.md')])
                     templates.append(template)
         
         return templates
+    
+    def find_node_template(self, template_name: str) -> str:
+        """Project-relative path of a node template, preferring templates/nodes/ over templates/."""
+        candidates = [f"templates/nodes/{template_name}.md", f"templates/{template_name}.md"]
+        for candidate in candidates:
+            if os.path.isfile(self._abs(candidate)):
+                return candidate
+        raise FileNotFoundError(f"Template not found: {template_name}")
     
     async def save_as_template(self, node_path: str, template_name: str) -> Dict[str, Any]:
         """Save a node as a template."""
@@ -589,13 +608,15 @@ class NodeService:
             }
         
         # Create template
-        templates_dir = self._abs('templates')
+        templates_dir = self._abs('templates', 'nodes')
         os.makedirs(templates_dir, exist_ok=True)
         
         sanitized_name = self.sanitize_filename(template_name)
         template_filename = sanitized_name if sanitized_name.endswith('.md') else f"{sanitized_name}.md"
-        template_path = os.path.join('templates', template_filename)
+        template_path = f"templates/nodes/{template_filename}"
         full_template_path = os.path.join(templates_dir, template_filename)
+        if os.path.exists(full_template_path):
+            raise FileExistsError(FILE_EXISTS_MESSAGE)
         
         # Write template file
         content = node.get('content', '')
@@ -631,7 +652,7 @@ class NodeService:
         # Get content from template and replace placeholders
         content = template.get('content', '')
         content = content.replace('{title}', name)
-        content = content.replace('{description}', metadata.get('description', ''))
+        content = content.replace('{description}', str(metadata.get('description') or ''))
         
         # Create the node
         sanitized_name = self.sanitize_filename(name)
@@ -643,6 +664,9 @@ class NodeService:
         else:
             path = os.path.join('nodes', filename).replace('\\', '/')
             full_path = self._abs('nodes', filename)
+        
+        if os.path.exists(full_path):
+            raise FileExistsError(FILE_EXISTS_MESSAGE)
         
         # Ensure parent directory exists
         parent_dir = os.path.dirname(full_path)
@@ -662,8 +686,7 @@ class NodeService:
     
     async def delete_template(self, template_name: str) -> None:
         """Delete a template."""
-        template_path = os.path.join('templates', f"{template_name}.md")
-        await self.delete_node(template_path)
+        await self.delete_node(self.find_node_template(template_name))
     
     async def create_folder(self, parent_path: str, folder_name: str) -> Dict[str, Any]:
         """Create a new folder."""

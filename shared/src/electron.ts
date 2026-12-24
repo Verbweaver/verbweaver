@@ -47,6 +47,70 @@ export interface FileChangeEvent {
   paths: string[];
 }
 
+/** A file changed both here and in the online copy. */
+export interface GitConflict {
+  /** Path from the repository root, which identifies the file in GitResolveRequest */
+  repoPath: string;
+  /** Path from the project folder; null for a file elsewhere in a larger repository */
+  projectPath: string | null;
+  deletedBy: 'me' | 'them' | null;
+  /** Whether it can be combined in the Editor */
+  canEdit: boolean;
+  /** Whether the file still has places where a version must be chosen */
+  unsettled: boolean;
+}
+
+export interface GitSyncStatus {
+  /** The online branch this one follows, such as "origin/main"; null if there is none */
+  upstream: string | null;
+  /** Commits not pushed yet, and commits that can be pulled, as of the last fetch */
+  ahead: number;
+  behind: number;
+  /** Project files that pulling would change */
+  incoming: string[];
+  /** Those that would need a choice between two versions. Empty if Git is older than 2.38. */
+  willConflict: string[];
+  /** Set while a merge is unfinished, with the files still to resolve */
+  merge: { conflicts: GitConflict[] } | null;
+  /** Why asking the remote failed; the counts are then from the last time it worked */
+  fetchError: string | null;
+}
+
+export interface GitSyncOptions {
+  /** Started by a timer rather than the user, so never ask for a password */
+  background?: boolean;
+}
+
+export interface GitFailure {
+  status: 'failed';
+  /** What went wrong and what to do about it */
+  message: string;
+  /** Git's own output, when `message` replaces it */
+  details?: string;
+}
+
+export type GitPushResult = { status: 'pushed' } | { status: 'upToDate' } | GitFailure;
+
+export type GitPullResult =
+  | { status: 'upToDate' }
+  | { status: 'updated' }
+  /** The pull was undone. `head` and `upstream` are the two commits, for GitResolveRequest. */
+  | { status: 'conflicts'; head: string; upstream: string; conflicts: GitConflict[] }
+  /** Some files were left to edit by hand; the merge stays open until finished or cancelled. */
+  | { status: 'merging'; conflicts: GitConflict[] }
+  | GitFailure;
+
+export type GitMergeResult = { status: 'done' } | GitFailure;
+
+export type GitConflictChoice = 'mine' | 'theirs' | 'edit';
+
+export interface GitResolveRequest {
+  head: string;
+  upstream: string;
+  /** By GitConflict.repoPath */
+  choices: Record<string, GitConflictChoice>;
+}
+
 export interface ElectronAPI {
   // File operations
   openDirectory: () => Promise<{ canceled: boolean; filePaths: string[] }>;
@@ -68,7 +132,8 @@ export interface ElectronAPI {
   
   // Project operations
   createProject: (name: string, path: string, description?: string) => Promise<string>;
-  openProject: (path: string) => Promise<void>;
+  /** Resolves to false if the folder isn't a project and the user chose not to set it up. */
+  openProject: (path: string) => Promise<boolean>;
   getRecentProjects: () => Promise<string[]>;
   pruneRecentProjects: () => Promise<string[]>;
   reseedTemplates: (projectPath: string) => Promise<{ success: boolean }>;
@@ -83,8 +148,15 @@ export interface ElectronAPI {
   gitInit: (projectPath: string) => Promise<void>;
   gitStatus: (projectPath: string) => Promise<any>;
   gitCommit: (projectPath: string, message: string, files?: string[]) => Promise<void>;
-  gitPush: (projectPath: string) => Promise<void>;
-  gitPull: (projectPath: string) => Promise<void>;
+  /** How the project compares with its online copy. `fetch` asks the remote first. */
+  gitSyncStatus: (projectPath: string, options?: { fetch?: boolean }) => Promise<GitSyncStatus>;
+  gitPush: (projectPath: string, options?: GitSyncOptions) => Promise<GitPushResult>;
+  /** Never leaves a merge open: a pull with conflicts is undone and reported. */
+  gitPull: (projectPath: string, options?: GitSyncOptions) => Promise<GitPullResult>;
+  /** Redo a pull that had conflicts, with a choice for each file. */
+  gitResolvePull: (projectPath: string, request: GitResolveRequest) => Promise<GitPullResult>;
+  gitFinishMerge: (projectPath: string) => Promise<GitMergeResult>;
+  gitAbortMerge: (projectPath: string) => Promise<GitMergeResult>;
   gitGetBranches: (projectPath: string) => Promise<Array<{ name: string; is_current: boolean; is_remote: boolean }>>;
   gitGetCommits: (projectPath: string, limit?: number) => Promise<Array<{ sha: string; author: string; email: string; date: string; message: string }>>;
   gitCreateBranch: (projectPath: string, branchName: string) => Promise<void>;

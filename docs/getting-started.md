@@ -42,10 +42,10 @@ A project is a folder on your computer that holds all your pages. When Verbweave
 
 1. Click **Create New Project**.
 2. Enter a **Project Name** and, if you like, a **Description**.
-3. Under **Project Location**, click **Browse** and choose an empty folder, or type the path of a new folder. Verbweaver creates the folder if it doesn't exist.
+3. Under **Project Location**, click **Browse** and choose an empty folder, or type the full path of a new folder. Verbweaver creates the folder if it doesn't exist. You can also choose a folder you downloaded (cloned) from GitHub. Verbweaver keeps the files already in it, including its README.
 4. Click **Create Project**.
 
-To open a project you already have, click **Open Existing Project** and choose its folder, or pick it from **Recent Projects**. To see a project's files on your computer, click **Open Project Folder**.
+To open a project you already have, click **Open Existing Project** and choose its folder, or pick it from **Recent Projects**. Opening a project doesn't change its files or its history. If the folder isn't a Verbweaver project yet, Verbweaver asks before setting it up, and keeps the files already in it. To see a project's files on your computer, click **Open Project Folder**.
 
 Your pages are ordinary text files, so you can back them up, sync them, or edit them in other programs. [Project Files and Folders](repository-paths.md) explains what's inside a project.
 

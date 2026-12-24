@@ -56,14 +56,14 @@ export function TemplateSelectionDialog({
         throw new Error('No project selected')
       }
       
-      // Inject special "Empty" option at the top
+      // Offer a blank file at the top
       const emptyTemplate: Template = {
         path: '__EMPTY__',
-        name: 'Empty',
+        name: 'Blank file',
         metadata: {
-          title: 'Empty',
+          title: 'Blank file',
           type: 'file',
-          description: 'Start with a blank file (no metadata).',
+          description: 'Start with nothing: no text and no details.',
           tags: []
         },
         content: ''
@@ -104,7 +104,7 @@ export function TemplateSelectionDialog({
         setSelectedTemplate(basic)
         return
       }
-      // 3) Else fall back to special Empty
+      // 3) Else fall back to a blank file
       setSelectedTemplate(emptyTemplate)
     } catch (error) {
       console.error('Failed to load templates:', error)

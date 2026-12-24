@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Editor from '@monaco-editor/react'
-import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle } from 'lucide-react'
+import { Save, FileText, Plus, Minus, X, Eye, HelpCircle, Trash2, Paperclip, ImagePlus, ChevronDown, ChevronRight, Link as LinkIcon, Type, Copy, Unlink, ListTodo, AlertTriangle, BookOpen } from 'lucide-react'
 import { editorApi } from '../api/editorApi'
 import { useProjectStore } from '../store/projectStore'
 import { useEditorStore } from '../store/editorStore'
@@ -9,6 +9,11 @@ import { useThemeStore } from '../store/themeStore'
 import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabStore'
 import EditorSidebar from '../components/editor/EditorSidebar'
 import PageDetailsPanel from '../components/editor/PageDetailsPanel'
+import ClashPanel from '../components/editor/ClashPanel'
+import FileSyncBanner from '../components/version/FileSyncBanner'
+import { useOpenVersionControl } from '../hooks/useOpenVersionControl'
+import { useRemoteCheck } from '../hooks/useRemoteCheck'
+import { useSyncStore } from '../store/syncStore'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
 import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
@@ -29,6 +34,9 @@ import LinksPane, { NOT_A_NODE_TITLE } from '../components/editor/LinksPane'
 import AttachmentsPane from '../components/editor/AttachmentsPane'
 import { resolveRelativePath } from '../utils/relativeLinks'
 import { usePersistedExpanded } from '../hooks/usePersistedExpanded'
+import { useEditorOpenFolders } from '../hooks/useEditorOpenFolders'
+import TemplateGuidePanel from '../components/templates/TemplateGuidePanel'
+import { COMPILER_TEMPLATES_DIR } from '../utils/createTemplate'
 
 // Tooltip for actions that rewrite the node's front-matter while the editor has unsaved edits:
 // they reload the file from disk, which would discard the edits (#87)
@@ -133,6 +141,16 @@ function EditorView() {
   })
   const isNodeRef = useRef(false)
 
+  // Guide beside Compiler templates (#237): open until closed, and the choice is remembered
+  const isCompilerTemplate = !!resolvedNodePath && resolvedNodePath.startsWith(`${COMPILER_TEMPLATES_DIR}/`) && resolvedNodePath.endsWith('.md')
+  const [guideOpen, setGuideOpenState] = useState<boolean>(() => {
+    try { return localStorage.getItem(STORAGE_KEYS.EDITOR_TEMPLATE_GUIDE_OPEN) !== 'false' } catch { return true }
+  })
+  const setGuideOpen = (open: boolean) => {
+    setGuideOpenState(open)
+    try { localStorage.setItem(STORAGE_KEYS.EDITOR_TEMPLATE_GUIDE_OPEN, String(open)) } catch { /* localStorage unavailable */ }
+  }
+
   // Resolve linked nodes (soft links) for the current node
   const linkedNodes = useNodeStore((s) => {
     if (!resolvedNodePath) return [] as Array<{ path: string; name: string; title: string; id: string }>
@@ -145,6 +163,20 @@ function EditorView() {
   const attachedFiles = useMemo(() => getNodeFiles(currentNode), [currentNode])
   const [linksExpanded, setLinksExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_LINKS_EXPANDED, linkedNodes.length)
   const [attachmentsExpanded, setAttachmentsExpanded] = usePersistedExpanded(STORAGE_KEYS.EDITOR_ATTACHMENTS_EXPANDED, attachedFiles.length)
+  // Folders open in the Files list, kept when the sidebar is shown again (#232)
+  const projectKey = isElectron() ? currentProjectPath : (currentProject?.id || null)
+  const [openFolders, saveOpenFolders] = useEditorOpenFolders(projectKey)
+  // From the address, not the loaded file, so it's right as soon as a file is clicked
+  const openPath = useMemo(() => {
+    if (!filePath) return null
+    let path = filePath
+    try { path = decodeURIComponent(filePath) } catch { /* already decoded */ }
+    path = path.replace(/\\/g, '/')
+    const root = isElectron() && currentProjectPath ? `${currentProjectPath.replace(/\\/g, '/').replace(/\/$/, '')}/` : ''
+    if (root && path.startsWith(root)) return path.slice(root.length)
+    return /^(\/|[A-Za-z]:)/.test(path) ? null : path
+  }, [filePath, currentProjectPath])
+  const sidebar = <EditorSidebar key={projectKey ?? ''} openPath={openPath} initialExpandedDirs={openFolders} onExpandedDirsChange={saveOpenFolders} />
 
   // Ensure nodes are loaded (fix Links panel empty on Linux when Editor opens first)
   const { loadNodes, nodes: allNodes } = useNodeStore()
@@ -633,7 +665,8 @@ function EditorView() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   // Save file
-  const handleSave = useCallback(async () => {
+  /** Save the open file. Resolves to false if that failed. */
+  const handleSave = useCallback(async (): Promise<boolean> => {
     if (isModified) {
       try {
         if (isElectron() && localFilePath && window.electronAPI) {
@@ -671,8 +704,10 @@ function EditorView() {
         }
       } catch (error) {
         toast.error('Failed to save file')
+        return false
       }
     }
+    return true
   }, [currentFile, currentProject, content, isModified, saveFile, localFilePath, findEditorTab, updateTab])
 
   const handleDuplicate = useCallback(async () => {
@@ -841,6 +876,17 @@ function EditorView() {
     return undefined
   }, [localFilePath, currentProjectPath, currentFile])
 
+  // Whether this page is waiting to be combined after a pull (#245), so its clashes get a panel
+  useRemoteCheck()
+  const isCombining = useSyncStore(s => Boolean(previewProjectRel && s.status?.merge?.conflicts.some(c => c.projectPath === previewProjectRel)))
+  const openVersionControl = useOpenVersionControl()
+
+  const showNextClash = useCallback(() => {
+    const ed = editorRef.current
+    const next = ed?.getModel?.()?.findMatches('^<{7} ', false, true, false, null, false, 1)?.[0]
+    if (next) ed.revealLineInCenter(next.range.startLineNumber)
+  }, [])
+
   // Handle keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -898,7 +944,8 @@ function EditorView() {
   if (!filePath && !(isElectron() ? localFilePath : currentFile)) {
     return (
       <div className="h-full flex">
-        <EditorSidebar />
+        {/* A set width, about what the list gets beside an open file, so its content can't resize it (#231) */}
+        <div className="w-1/5 min-w-56 shrink-0">{sidebar}</div>
         <div className="flex-1 flex items-center justify-center bg-background">
           <div className="text-center">
             <FileText className="w-16 h-16 text-muted-foreground mx-auto mb-4" />
@@ -1017,6 +1064,16 @@ function EditorView() {
             >
               <HelpCircle className="w-4 h-4" />
             </button>
+            {isCompilerTemplate && (
+              <button
+                onClick={() => setGuideOpen(!guideOpen)}
+                className={`p-1.5 rounded hover:bg-accent ${guideOpen ? 'bg-accent' : ''}`}
+                title={guideOpen ? 'Hide template guide' : 'Show template guide'}
+                aria-pressed={guideOpen}
+              >
+                <BookOpen className="w-4 h-4" />
+              </button>
+            )}
             {/* Divider after documentation buttons */}
             <div className="mx-2 h-4 w-px bg-border" />
 
@@ -1256,16 +1313,29 @@ function EditorView() {
         </div>
       )}
 
+      {previewProjectRel && <FileSyncBanner path={previewProjectRel} />}
+
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
-          <EditorSidebar />
+          {sidebar}
         </Panel>
         
         <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
         
         <Panel defaultSize={80}>
+          <PanelGroup direction="horizontal">
+          <Panel id="editor-text" order={1} minSize={30}>
           <div className="h-full flex flex-col">
+          {isCombining && loadedKey && (
+            <ClashPanel
+              key={loadedKey}
+              text={content}
+              onChange={handleEditorChange}
+              onShowNext={showNextClash}
+              onDone={async () => { if (await handleSave()) openVersionControl() }}
+            />
+          )}
           {isMarkdownPage && (
             <PageDetailsPanel content={content} onChange={handleEditorChange} otherPages={otherPageDetails} />
           )}
@@ -1582,6 +1652,22 @@ function EditorView() {
           )}
           </div>
           </div>
+          </Panel>
+          {isCompilerTemplate && guideOpen && (
+            <>
+              <PanelResizeHandle className="w-1 bg-border hover:bg-primary/20 transition-colors" />
+              <Panel id="template-guide" order={2} defaultSize={35} minSize={20}>
+                <TemplateGuidePanel
+                  projectId={String(currentProject.id)}
+                  path={resolvedNodePath!}
+                  savedText={isModified ? null : content}
+                  onOpenFile={openEditorForPath}
+                  onClose={() => setGuideOpen(false)}
+                />
+              </Panel>
+            </>
+          )}
+          </PanelGroup>
         </Panel>
       </PanelGroup>
       {/* Linked nodes list */}

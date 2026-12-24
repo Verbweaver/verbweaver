@@ -26,7 +26,7 @@ const electronAPI: ElectronAPI = {
   
   // Project operations
   createProject: (name: string, path: string, description?: string): Promise<string> => ipcRenderer.invoke('project:create', name, path, description),
-  openProject: (path: string): Promise<void> => ipcRenderer.invoke('project:open', path),
+  openProject: (path: string): Promise<boolean> => ipcRenderer.invoke('project:open', path),
   getRecentProjects: () => ipcRenderer.invoke('project:getRecent'),
   pruneRecentProjects: () => ipcRenderer.invoke('project:pruneRecent'),
   reseedTemplates: (projectPath: string) => ipcRenderer.invoke('project:reseedTemplates', projectPath),
@@ -38,8 +38,12 @@ const electronAPI: ElectronAPI = {
   gitInit: (projectPath: string) => ipcRenderer.invoke('git:init', projectPath),
   gitStatus: (projectPath: string) => ipcRenderer.invoke('git:status', projectPath),
   gitCommit: (projectPath: string, message: string, files?: string[]) => ipcRenderer.invoke('git:commit', projectPath, message, files),
-  gitPush: (projectPath: string) => ipcRenderer.invoke('git:push', projectPath),
-  gitPull: (projectPath: string) => ipcRenderer.invoke('git:pull', projectPath),
+  gitSyncStatus: (projectPath, options) => ipcRenderer.invoke('git:syncStatus', projectPath, options),
+  gitPush: (projectPath, options) => ipcRenderer.invoke('git:push', projectPath, options),
+  gitPull: (projectPath, options) => ipcRenderer.invoke('git:pull', projectPath, options),
+  gitResolvePull: (projectPath, request) => ipcRenderer.invoke('git:resolvePull', projectPath, request),
+  gitFinishMerge: (projectPath) => ipcRenderer.invoke('git:finishMerge', projectPath),
+  gitAbortMerge: (projectPath) => ipcRenderer.invoke('git:abortMerge', projectPath),
   gitGetBranches: (projectPath: string) => ipcRenderer.invoke('git:getBranches', projectPath),
   gitGetCommits: (projectPath: string, limit?: number) => ipcRenderer.invoke('git:getCommits', projectPath, limit),
   gitCreateBranch: (projectPath: string, branchName: string) => ipcRenderer.invoke('git:createBranch', projectPath, branchName),

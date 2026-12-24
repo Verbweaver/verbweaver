@@ -62,4 +62,6 @@ If the Compiler shows a **Missing Dependencies** warning, see [Export Tools](dep
 
 ## Learn more
 
-Advanced: [Compiler Template System](compiler-template-system.md) explains how to build your own templates.
+To make your own layout, click **Create template** next to the template list. See [Compiler templates](templates.md#compiler-templates).
+
+Advanced: [Compiler Template System](compiler-template-system.md) covers everything templates can do.
