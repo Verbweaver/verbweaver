@@ -42,6 +42,11 @@ function withRemote<T>(projectPath: string, task: () => Promise<T>): Promise<T> 
   return enqueue(`${projectPath}\0remote`, task);
 }
 
+/** Keep a merge that may be undone again out of sight of syncStatus. Take it inside withRepo. */
+function outOfSight<T>(projectPath: string, task: () => Promise<T>): Promise<T> {
+  return enqueue(`${projectPath}\0merge`, task);
+}
+
 // ---------------------------------------------------------------------------
 // Repository state
 
@@ -111,6 +116,20 @@ async function aheadBehind(root: string, ref: string): Promise<{ ahead: number; 
   return {
     ahead: await countCommits(root, `${ref}..HEAD`),
     behind: await countCommits(root, `HEAD..${ref}`),
+  };
+}
+
+/** The project files that pulling `ref` would change, and those that would conflict. Changes no files. */
+async function previewPull(repo: Repo, ref: string): Promise<{ incoming: string[]; willConflict: string[] }> {
+  const inProject = (r: GitResult) => r.stdout.toString('utf8').split('\0')
+    .filter((p) => p && p.startsWith(repo.prefix)).map((p) => p.slice(repo.prefix.length));
+  if (!(await hasRef(repo.root, 'HEAD'))) return { incoming: [], willConflict: [] };
+  const changed = await runGit(repo.root, ['diff', '--name-only', '--no-renames', '-z', `HEAD...${ref}`]);
+  const merged = await runGit(repo.root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', ref]);
+  return {
+    incoming: changed.code === 0 ? inProject(changed) : [],
+    // 1 means conflicts; the first entry is the merged tree, not a file
+    willConflict: merged.code === 1 ? inProject(merged).filter((p) => !/^[0-9a-f]{40,64}$/.test(p)) : [],
   };
 }
 
@@ -233,7 +252,7 @@ async function fetchRemote(root: string, remote: string | null, background: bool
 }
 
 export async function syncStatus(projectPath: string, options: { fetch?: boolean } = {}): Promise<GitSyncStatus> {
-  const status: GitSyncStatus = { upstream: null, ahead: 0, behind: 0, merge: null, fetchError: null };
+  const status: GitSyncStatus = { upstream: null, ahead: 0, behind: 0, incoming: [], willConflict: [], merge: null, fetchError: null };
   if (!(await gitRepoInfo(projectPath)).inRepo) return status; // git:status reports why
   const repo = await openRepo(projectPath);
   const branch = await currentBranch(repo.root);
@@ -245,12 +264,16 @@ export async function syncStatus(projectPath: string, options: { fetch?: boolean
       if (r.code !== 0) status.fetchError = remoteFailure(r, repo.root, 'Git fetch').message;
       track = await tracking(repo.root, branch);
     }
-    if (track.ref) {
-      status.upstream = track.ref.replace(/^refs\/(remotes|heads)\//, '');
-      Object.assign(status, await aheadBehind(repo.root, track.ref));
+    const { ref } = track;
+    if (ref) {
+      status.upstream = ref.replace(/^refs\/(remotes|heads)\//, '');
+      Object.assign(status, await aheadBehind(repo.root, ref));
+      if (status.behind > 0) Object.assign(status, await previewPull(repo, ref));
     }
   }
-  if (mergeOpen(repo)) status.merge = { conflicts: await listConflicts(repo) };
+  await outOfSight(projectPath, async () => {
+    if (mergeOpen(repo)) status.merge = { conflicts: await listConflicts(repo) };
+  });
   return status;
 }
 
@@ -313,12 +336,14 @@ export function pull(projectPath: string, options: GitSyncOptions = {}): Promise
 
     const head = text(await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD']));
     const upstream = text(await runGit(root, ['rev-parse', track.ref]));
-    const merged = await merge(root, upstream, from);
-    if (merged.code === 0) return { status: 'updated' };
-    const conflicts = mergeOpen(repo) ? await listConflicts(repo) : [];
-    const stuck = await undoMerge(repo);
-    if (stuck) return stuck;
-    return conflicts.length > 0 ? { status: 'conflicts', head, upstream, conflicts } : mergeFailure(merged, root);
+    return outOfSight<GitPullResult>(projectPath, async () => {
+      const merged = await merge(root, upstream, from);
+      if (merged.code === 0) return { status: 'updated' };
+      const conflicts = mergeOpen(repo) ? await listConflicts(repo) : [];
+      const stuck = await undoMerge(repo);
+      if (stuck) return stuck;
+      return conflicts.length > 0 ? { status: 'conflicts', head, upstream, conflicts } : mergeFailure(merged, root);
+    });
   }));
 }
 

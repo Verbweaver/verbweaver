@@ -66,6 +66,10 @@ export interface GitSyncStatus {
   /** Commits not pushed yet, and commits that can be pulled, as of the last fetch */
   ahead: number;
   behind: number;
+  /** Project files that pulling would change */
+  incoming: string[];
+  /** Those that would need a choice between two versions. Empty if Git is older than 2.38. */
+  willConflict: string[];
   /** Set while a merge is unfinished, with the files still to resolve */
   merge: { conflicts: GitConflict[] } | null;
   /** Why asking the remote failed; the counts are then from the last time it worked */

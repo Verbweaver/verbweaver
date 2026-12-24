@@ -93,6 +93,12 @@ const continueButton = (win) => conflictDialog(win).getByRole('button', { name: 
 const problem = (win) => win.getByRole('alert').filter({ has: win.getByRole('button', { name: 'Dismiss' }) });
 const mergeNotice = (win) => win.getByRole('region', { name: 'Combining changes' });
 
+const banner = (win) => win.getByTestId('file-sync-banner');
+const openInViewer = (win, file) =>
+  win.evaluate((f) => { window.location.hash = `#/viewer?file=${encodeURIComponent(f)}`; }, file);
+const openInEditor = (win, project, file) =>
+  win.evaluate((f) => { window.location.hash = `#/editor/${encodeURIComponent(f)}`; }, `${project}/${file}`);
+
 /** Both sides change A and B differently, then the app pulls. */
 async function conflict(shared, name, theirs = {}, mineFiles = {}, options) {
   const repos = await setUp(shared.tmp, name, options);
@@ -375,38 +381,127 @@ test.describe('Version Control with an online copy', () => {
     expectUntouched({ mine, head });
   });
 
-  test('automatic pull reports a conflict once and leaves the project alone', async ({ shared }) => {
-    const { win } = shared;
-    const { mine, other } = await setUp(shared.tmp, 'Automatic');
+  test('automatic pull and push together: a conflict is announced on any page, once', async ({ shared }) => {
+    const { mine, other, remote } = await setUp(shared.tmp, 'Automatic');
+    let { win } = shared;
+    const notification = () => win.getByRole('alert').filter({ hasText: 'You and someone else changed the same parts' });
     await openProject(win, mine, 1500); // registered already when it is opened again below
-    await win.evaluate(async () => window.electronAPI.setPreferences({
-      ...(await window.electronAPI.getPreferences()),
-      collaboration: { autoPull: { enabled: true, interval: 1, unit: 'seconds' } },
-    }));
+    const automatic = (collaboration) => win.evaluate(async (c) => window.electronAPI.setPreferences({
+      ...(await window.electronAPI.getPreferences()), collaboration: c,
+    }), collaboration);
+    const every = { enabled: true, interval: 1, unit: 'seconds' };
+    await automatic({ autoPull: every, autoPush: every });
     try {
       await openProject(win, mine, 1500);
       await commit(other, { [A]: page('A', 'Second A') }, 'Second', { push: true });
       await expect.poll(() => read(mine, A)).toContain('Second A');
 
+      git(mine, 'config', 'remote.origin.pushurl', path.join(shared.tmp, 'nowhere')); // so "mine" isn't pushed first
       await commit(mine, { [A]: page('A', 'My A') }, 'Mine');
       const head = out(mine, 'rev-parse', 'HEAD');
-      await win.evaluate(() => {
-        window.__toasts = 0;
-        new MutationObserver((changes) => {
-          for (const c of changes) for (const n of c.addedNodes) {
-            if (n.textContent?.includes('Automatic pull found changes')) window.__toasts++;
-          }
-        }).observe(document.body, { childList: true, subtree: true });
-      });
       await commit(other, { [A]: page('A', 'Their A') }, 'Theirs', { push: true });
-      await expect(win.getByText(/Automatic pull found changes that overlap yours/)).toBeVisible();
-      await win.waitForTimeout(4000); // several more intervals
-      expect(await win.evaluate(() => window.__toasts)).toBe(1);
+      git(mine, 'config', '--unset', 'remote.origin.pushurl');
+
+      await win.getByRole('link', { name: 'Tasks', exact: true }).first().click();
+      await expect(notification()).toContainText(A);
+      await win.waitForTimeout(3000); // several more intervals
+      await expect(notification()).toHaveCount(1);
+      await expect(win.getByRole('alert').filter({ hasText: 'Automatic push' })).toHaveCount(0);
       expectUntouched({ mine, head });
+
+      await test.step('Closing it does not bring it back at the next interval', async () => {
+        await notification().getByRole('button', { name: 'Close' }).click();
+        await expect(notification()).toHaveCount(0);
+        await win.waitForTimeout(3000);
+        await expect(notification()).toHaveCount(0);
+      });
+
+      await test.step('The Editor offers to resolve it; then both timers carry on', async () => {
+        await openInEditor(win, mine, A);
+        await banner(win).getByRole('button', { name: 'Resolve Now' }).click();
+        await choose(win, A, 'Combine in the Editor');
+        await continueButton(win).click();
+        await expect(mergeNotice(win)).toBeVisible();
+        await win.waitForTimeout(3000);
+        expect(isMerging(mine)).toBe(true); // the timers leave it alone
+      });
+
+      await test.step('An unfinished merge is mentioned after a restart', async () => {
+        await closeApp(shared.app);
+        Object.assign(shared, await launchApp(shared));
+        win = shared.win;
+        await openProject(win, mine, 1500);
+        const reminder = win.getByRole('alert').filter({ hasText: "haven't finished combining" });
+        await reminder.getByRole('button', { name: 'Open Version Control' }).click();
+        await mergeNotice(win).getByRole('button', { name: 'Open in Editor' }).click();
+        const panel = win.getByRole('region', { name: 'Combine changes' });
+        await panel.getByRole('button', { name: 'Keep both' }).click();
+        await panel.getByRole('button', { name: 'Save and Go to Version Control' }).click();
+        await mergeNotice(win).getByRole('button', { name: 'Finish' }).click();
+        await expect.poll(() => out(remote, 'show', `main:${A}`)).toContain('My A\nTheir A');
+      });
     } finally {
-      await win.evaluate(async () => window.electronAPI.setPreferences({
-        ...(await window.electronAPI.getPreferences()), collaboration: {},
-      }));
+      await automatic({});
+      await openProject(win, mine, 1500); // stops the timers
     }
+  });
+
+  test('the notification button goes straight to the choices', async ({ shared }) => {
+    const { win } = shared;
+    const { mine, other } = await setUp(shared.tmp, 'Button');
+    await commit(other, { [A]: page('A', 'Their A') }, 'Theirs', { push: true });
+    await commit(mine, { [A]: page('A', 'My A') }, 'Mine');
+    const automatic = (collaboration) => win.evaluate(async (c) => window.electronAPI.setPreferences({
+      ...(await window.electronAPI.getPreferences()), collaboration: c,
+    }), collaboration);
+    await automatic({ autoPull: { enabled: true, interval: 1, unit: 'seconds' } });
+    try {
+      await openProject(win, mine, 1500);
+      await win.getByRole('button', { name: 'Resolve Now' }).click();
+      await choose(win, A, 'Use theirs');
+      await continueButton(win).click();
+      await expect(conflictDialog(win)).toHaveCount(0);
+      expect(await read(mine, A)).toContain('Their A');
+      await expect(win.getByRole('button', { name: 'Resolve Now' })).toHaveCount(0);
+    } finally {
+      await automatic({});
+      await openProject(win, mine, 1500);
+    }
+  });
+
+  test('the Editor and Viewer say when the open file has newer changes or a conflict', async ({ shared }) => {
+    const { win } = shared;
+    const { mine, other } = await setUp(shared.tmp, 'Banners');
+    await commit(other, { [A]: page('A', 'Their A'), [B]: page('B', 'Their B') }, 'Theirs', { push: true });
+    await commit(mine, { [A]: page('A', 'My A'), 'nodes/C.md': page('C', 'My C') }, 'Mine');
+    const head = out(mine, 'rev-parse', 'HEAD');
+    await openProject(win, mine, 1500);
+
+    // The Editor asks the online copy itself; Version Control was never opened
+    await openInEditor(win, mine, B);
+    await expect(banner(win)).toContainText('Someone else changed this file');
+    await openInEditor(win, mine, A);
+    await expect(banner(win)).toContainText('changed the same parts of this file');
+    await openInEditor(win, mine, 'nodes/C.md');
+    await expect(banner(win)).toHaveCount(0);
+
+    await openInViewer(win, B);
+    await expect(banner(win)).toContainText('Someone else changed this file');
+    await openInViewer(win, A);
+    await expect(banner(win)).toContainText('changed the same parts of this file');
+    expectUntouched({ mine, head });
+
+    await banner(win).getByRole('button', { name: 'Resolve Now' }).click();
+    await choose(win, A, 'Combine in the Editor');
+    await continueButton(win).click();
+    await expect(mergeNotice(win)).toBeVisible();
+    await openInViewer(win, A);
+    await expect(banner(win)).toContainText('two versions to combine');
+    await openInViewer(win, B);
+    await expect(win.getByTestId('viewer-title')).toHaveText('B');
+    await expect(banner(win)).toHaveCount(0); // already pulled
+    await openInViewer(win, A);
+    await banner(win).getByRole('button', { name: 'Open in Editor' }).click();
+    await expect(win.getByRole('region', { name: 'Combine changes' })).toBeVisible();
   });
 });

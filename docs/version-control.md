@@ -73,6 +73,12 @@ To combine a page in the Editor:
 5. Once every page says **Ready**, click **Finish**.
 
 Changed your mind? **Undo Pull** puts everything back as it was before you pulled. You can close Verbweaver and come back to this later.
+
+### Notices while you work
+
+A message appears above a page in the Editor and Viewer when someone else has changed it, or when you both changed the same parts. Its button takes you to Version Control. Verbweaver checks for this every few minutes while a page is open.
+
+If automatic pull finds changes that clash with yours, a notification appears wherever you are in the app. Click **Resolve Now** to choose what to keep. Automatic pull and push wait until you do.
 <!-- /only -->
 
 <!-- only: desktop -->

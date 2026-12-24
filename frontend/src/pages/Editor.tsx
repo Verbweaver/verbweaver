@@ -10,6 +10,10 @@ import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabS
 import EditorSidebar from '../components/editor/EditorSidebar'
 import PageDetailsPanel from '../components/editor/PageDetailsPanel'
 import ClashPanel from '../components/editor/ClashPanel'
+import FileSyncBanner from '../components/version/FileSyncBanner'
+import { useOpenVersionControl } from '../hooks/useOpenVersionControl'
+import { useRemoteCheck } from '../hooks/useRemoteCheck'
+import { useSyncStore } from '../store/syncStore'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
 import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
@@ -872,21 +876,10 @@ function EditorView() {
     return undefined
   }, [localFilePath, currentProjectPath, currentFile])
 
-  // Whether this page is waiting to be combined after a pull (#245), so its clashes get a panel.
-  // Asked again when the file changes on disk, as Version Control may have finished or undone it.
-  const [isCombining, setIsCombining] = useState(false)
-  useEffect(() => {
-    let cancelled = false
-    setIsCombining(false)
-    if (isElectron() && window.electronAPI && currentProjectPath && previewProjectRel) {
-      window.electronAPI.gitSyncStatus(currentProjectPath)
-        .then(({ merge }) => {
-          if (!cancelled) setIsCombining(Boolean(merge?.conflicts.some(c => c.projectPath === previewProjectRel)))
-        })
-        .catch(() => { /* no Git: nothing to combine */ })
-    }
-    return () => { cancelled = true }
-  }, [currentProjectPath, previewProjectRel, lastExternalChange])
+  // Whether this page is waiting to be combined after a pull (#245), so its clashes get a panel
+  useRemoteCheck()
+  const isCombining = useSyncStore(s => Boolean(previewProjectRel && s.status?.merge?.conflicts.some(c => c.projectPath === previewProjectRel)))
+  const openVersionControl = useOpenVersionControl()
 
   const showNextClash = useCallback(() => {
     const ed = editorRef.current
@@ -1320,6 +1313,8 @@ function EditorView() {
         </div>
       )}
 
+      {previewProjectRel && <FileSyncBanner path={previewProjectRel} />}
+
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
@@ -1338,7 +1333,7 @@ function EditorView() {
               text={content}
               onChange={handleEditorChange}
               onShowNext={showNextClash}
-              onDone={async () => { if (await handleSave()) navigate('/version') }}
+              onDone={async () => { if (await handleSave()) openVersionControl() }}
             />
           )}
           {isMarkdownPage && (

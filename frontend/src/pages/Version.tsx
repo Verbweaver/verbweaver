@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GitBranch, GitCommit, Plus, RefreshCw, Upload, Download, Eye } from 'lucide-react';
 import {
   HELP_DOCS, isElectron,
-  type GitConflictChoice, type GitFailure, type GitPullResult, type GitSyncStatus,
+  type GitConflictChoice, type GitFailure, type GitPullResult,
 } from '@verbweaver/shared';
 import HelpButton from '../components/HelpButton';
 import { api } from '../services/auth';
@@ -14,11 +14,11 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import DiffDialog from '../components/version/DiffDialog';
 import PullConflictsDialog from '../components/version/PullConflictsDialog';
 import { MergeNotice, RemoteNotice, SyncFailureNotice, type SyncFailure } from '../components/version/SyncNotices';
+import { useRemoteCheck } from '../hooks/useRemoteCheck';
+import { useSyncStore } from '../store/syncStore';
 import { useTabStore } from '../store/tabStore';
 import { ipcErrorMessage } from '../utils/ipcError';
 
-/** How often to ask the online copy for changes while the page is open. */
-const REMOTE_CHECK_MS = 5 * 60_000;
 
 interface Commit {
   sha: string;
@@ -62,37 +62,16 @@ export default function VersionControlView() {
 
   // The online copy (desktop, #245, #246)
   const navigate = useNavigate();
-  const [sync, setSync] = useState<GitSyncStatus | null>(null);
-  const [isChecking, setIsChecking] = useState(false);
-  const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const { status: sync, checking: isChecking, lastChecked, check, resolveRequested, requestResolve } = useSyncStore();
+  useRemoteCheck({ now: true });
   const [syncBusy, setSyncBusy] = useState<'pull' | 'push' | 'merge' | null>(null);
   const [syncFailure, setSyncFailure] = useState<SyncFailure | null>(null);
   const [pullConflicts, setPullConflicts] = useState<Extract<GitPullResult, { status: 'conflicts' }> | null>(null);
   const [cancelMergeOpen, setCancelMergeOpen] = useState(false);
   const isMerging = Boolean(sync?.merge);
-  const projectPathRef = useRef(currentProjectPath);
-  projectPathRef.current = currentProjectPath;
-  const syncRequest = useRef(0);
-
   /** Compare with the online copy; with `fetch`, ask it for changes first. Runs beside
    *  loadGitStatus, so a slow connection never holds up the rest of the page. */
-  const loadSyncStatus = useCallback(async (fetch: boolean) => {
-    if (!isElectron() || !currentProjectPath || !window.electronAPI) return;
-    const request = ++syncRequest.current;
-    const isCurrent = () => projectPathRef.current === currentProjectPath && syncRequest.current === request;
-    if (fetch) setIsChecking(true);
-    try {
-      const status = await window.electronAPI.gitSyncStatus(currentProjectPath, { fetch });
-      if (!isCurrent()) return;
-      // Without a fetch there is no news about the connection, so keep the last known error
-      setSync((prev) => (fetch ? status : { ...status, fetchError: prev?.fetchError ?? null }));
-      if (fetch && !status.fetchError) setLastChecked(new Date());
-    } catch (error) {
-      console.error('Failed to compare with the online copy:', error);
-    } finally {
-      if (isCurrent()) setIsChecking(false);
-    }
-  }, [currentProjectPath]);
+  const loadSyncStatus = (fetch: boolean) => check(currentProjectPath, fetch);
 
   const refresh = async () => {
     await Promise.all([loadGitStatus(), loadSyncStatus(false)]);
@@ -106,17 +85,18 @@ export default function VersionControlView() {
   }, [currentProject, currentProjectPath]);
 
   useEffect(() => {
-    setSync(null);
-    setLastChecked(null);
     setSyncFailure(null);
     setPullConflicts(null);
     setSelectedFiles(new Set());
-    loadSyncStatus(false).then(() => loadSyncStatus(true));
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') loadSyncStatus(true);
-    }, REMOTE_CHECK_MS);
-    return () => clearInterval(timer);
-  }, [loadSyncStatus]);
+  }, [currentProjectPath]);
+
+  // "Resolve Now" in a notification or banner elsewhere: pull again, which asks what to keep
+  useEffect(() => {
+    if (!resolveRequested || !currentProjectPath) return;
+    requestResolve(false);
+    handlePull();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolveRequested, currentProjectPath]);
 
   /** Show the changed files, and untick any that are no longer among them (#247). */
   const showChanges = (list: FileChange[]) => {
