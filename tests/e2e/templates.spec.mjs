@@ -74,11 +74,11 @@ async function selectFolder(win, folder) {
   for (let depth = 0; depth < names.length; depth += 1) {
     await button(depth).click();
     await expect(at(depth)).toBeVisible();
-    // The click closed an open folder: open it again to reach the next one
-    if (depth < names.length - 1 && !(await win.evaluate((p) => {
-      const key = Object.keys(localStorage).find((k) => k.startsWith('verbweaver_editor_open_folders'));
-      return JSON.parse(localStorage.getItem(key) || '[]').includes(p);
-    }, names.slice(0, depth + 1).join('/')))) await button(depth).click();
+    if (depth < names.length - 1) {
+      const arrow = button(depth).locator('xpath=preceding-sibling::button');
+      if ((await arrow.getAttribute('aria-expanded')) === 'false') await arrow.click();
+      await expect(arrow).toHaveAttribute('aria-expanded', 'true');
+    }
   }
 }
 

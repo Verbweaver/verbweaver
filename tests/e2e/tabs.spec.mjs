@@ -11,7 +11,7 @@ import path from 'node:path';
 import {
   buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend, sleep,
 } from '../../scripts/lib/electron-app.mjs';
-import { checkFilesButtonsStay, DEEP_FOLDERS } from './files-list.mjs';
+import { checkFilesButtonsStay, checkFolderClicks, DEEP_FOLDERS, folderArrow, folderName } from './files-list.mjs';
 
 const test = base.extend({
   tabs: async ({}, use) => {
@@ -55,7 +55,7 @@ const editorText = (win) => win.locator('.monaco-editor .view-lines').first();
 async function openFromTree(win, fileName) {
   const file = win.getByText(fileName, { exact: true }).first();
   if (!(await file.isVisible().catch(() => false))) {
-    await win.getByText('nodes', { exact: true }).first().click();
+    await folderArrow(win, 'nodes').click();
   }
   await file.click();
 }
@@ -311,7 +311,7 @@ test.describe('Tabs', () => {
     await openProject(win, projectPath);
     await openNav(win, 'Editor');
     await openFromTree(win, 'alpha.md');
-    await win.getByText('Deep', { exact: true }).first().click();
+    await folderArrow(win, 'Deep').click();
     const inner = win.getByText('inner.md', { exact: true });
     await expect(inner).toBeVisible();
 
@@ -340,15 +340,14 @@ test.describe('Tabs', () => {
     await fs.rm(path.join(projectPath, 'README.md'), { force: true });
     const list = win.getByTestId('files-list');
     const closeFolders = async () => {
-      for (const name of [...DEEP_FOLDERS].reverse()) await list.getByRole('button', { name, exact: true }).click();
-      await list.getByRole('button', { name: 'nodes', exact: true }).click(); // nodes: no folder line
-      await list.getByRole('button', { name: 'nodes', exact: true }).click();
+      for (const name of [...DEEP_FOLDERS].reverse()) await folderArrow(win, name).click();
+      await folderName(win, 'nodes').click();
     };
 
     // With no file open
     await openNav(win, 'Editor');
     await expect(win.getByText('No File Open')).toBeVisible();
-    await list.getByRole('button', { name: 'nodes', exact: true }).click();
+    await folderArrow(win, 'nodes').click();
     const width = (await list.boundingBox()).width;
     await checkFilesButtonsStay(win, 8);
     expect((await list.boundingBox()).width).toBe(width);
@@ -370,6 +369,15 @@ test.describe('Tabs', () => {
     await checkFilesButtonsStay(win, 8);
   });
 
+  test('in the Editor file list, a folder\'s name selects it and its arrow opens it (#248)', async ({ tabs }) => {
+    const { win, projectPath } = tabs;
+    await openProject(win, projectPath);
+    await fs.rm(path.join(projectPath, 'README.md'), { force: true });
+    await openNav(win, 'Editor');
+    await expect(win.getByText('No File Open')).toBeVisible();
+    await checkFolderClicks(win, 'alpha.md');
+  });
+
   test('the Editor file list keeps open folders across tabs and a restart (#232)', async ({ tabs }) => {
     const { win, projectPath, relaunch } = tabs;
     await fs.mkdir(path.join(projectPath, 'nodes', 'Deep'), { recursive: true });
@@ -383,8 +391,8 @@ test.describe('Tabs', () => {
     // In an empty Editor tab, open nodes/Deep, then open a page from it: the folders stay open
     await openNav(win, 'Editor');
     await expect(win.getByText('No File Open')).toBeVisible();
-    await win.getByText('nodes', { exact: true }).first().click();
-    await win.getByText('Deep', { exact: true }).first().click();
+    await folderArrow(win, 'nodes').click();
+    await folderArrow(win, 'Deep').click();
     await expect(inner(win)).toBeVisible();
     await win.getByText('alpha.md', { exact: true }).first().click();
     await expect(editorText(win)).toContainText('Alpha page text.');
@@ -405,7 +413,7 @@ test.describe('Tabs', () => {
     await expect(inner(win)).toBeVisible();
 
     // Closing a folder is remembered too, and all of it after a restart
-    await entry(win, 'Deep').click();
+    await folderArrow(win, 'Deep').click();
     await expect(inner(win)).toHaveCount(0);
     await win.waitForTimeout(500);
     const win2 = await relaunch();

@@ -366,7 +366,7 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, ini
     return extras.length ? ` (updated ${extras.join(' and ')})` : ''
   }
 
-  const handleFileClick = async (node: FileNode) => {
+  const handleFileClick = (node: FileNode) => {
     if (node.type === 'file') {
       setSelectedNode(node)
       setSelectedFolder(folderOf(node.path))
@@ -374,10 +374,9 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, ini
       // Create or switch to editor tab (paths become absolute on desktop)
       navigate(openFileInTab(node.path, node.name))
     } else {
-      // Set selected folder when a directory is clicked (use relative path)
+      // Only select it (relative path): the arrow or a double-click opens and closes folders (#248)
       setSelectedFolder(node.path)
       setSelectedNode(node)
-      await toggleDirectory(node)
     }
   }
 
@@ -630,24 +629,36 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, ini
             <GripVertical className="w-3 h-3 text-muted-foreground" />
           </div>
           )}
-          <button
-            onClick={() => handleFileClick(node)}
+          <div
             className={clsx(
-              'flex-1 flex items-center gap-1 px-2 py-1 text-sm hover:bg-accent hover:text-accent-foreground',
+              'flex-1 flex items-stretch text-sm hover:bg-accent hover:text-accent-foreground',
               'transition-colors',
               isSelected && 'bg-accent/50'
             )}
-            style={{ paddingLeft: `${depth * 12 + 8}px` }}
+            style={{ paddingLeft: `${depth * 12}px` }}
           >
             {node.type === 'directory' && (
-              <ChevronIcon className="w-3 h-3 flex-shrink-0" />
+              <button
+                onClick={() => toggleDirectory(node)}
+                className="pl-2 pr-1 flex-shrink-0 flex items-center"
+                aria-expanded={isExpanded}
+                aria-label={`${isExpanded ? 'Close' : 'Open'} folder ${node.name}`}
+              >
+                <ChevronIcon className="w-3 h-3" />
+              </button>
             )}
-            <Icon className="w-4 h-4 flex-shrink-0" />
-            <span className="truncate">{highlightName(node.name)}</span>
-            {node.type === 'file' && findOpen && findResults.has(node.path) && (
-              <span className="ml-1 text-[10px] px-1 py-0.5 rounded bg-accent text-accent-foreground">{findResults.get(node.path)}</span>
-            )}
-          </button>
+            <button
+              onClick={() => handleFileClick(node)}
+              onDoubleClick={node.type === 'directory' ? () => toggleDirectory(node) : undefined}
+              className={clsx('flex-1 flex items-center gap-1 pr-2 py-1', node.type === 'file' && 'pl-2')}
+            >
+              <Icon className="w-4 h-4 flex-shrink-0" />
+              <span className="truncate">{highlightName(node.name)}</span>
+              {node.type === 'file' && findOpen && findResults.has(node.path) && (
+                <span className="ml-1 text-[10px] px-1 py-0.5 rounded bg-accent text-accent-foreground">{findResults.get(node.path)}</span>
+              )}
+            </button>
+          </div>
         </div>
         
         {node.type === 'directory' && isExpanded && node.children && (
@@ -784,10 +795,12 @@ function EditorSidebar({ readOnly = false, onOpenFile, activePath, openPath, ini
           </>}
         </div>
         </div>
-        {selectedFolder && selectedFolder !== 'nodes' && (
+        {/* Shown for nodes/ too: if the line came and went, the rows would move between the two
+            clicks of a double-click (#248) */}
+        {selectedFolder && (
           <p className="flex mt-1 text-xs text-muted-foreground whitespace-pre" title={selectedFolder} data-testid="files-selected-folder">
             {/* The parent folders are shortened before the folder's own name */}
-            <span className="truncate min-w-0">in {selectedFolder.slice(0, selectedFolder.lastIndexOf('/') + 1)}</span>
+            <span className="truncate min-w-0">in&nbsp;{selectedFolder.slice(0, selectedFolder.lastIndexOf('/') + 1)}</span>
             <span className="truncate shrink-0 max-w-full">{selectedFolder.slice(selectedFolder.lastIndexOf('/') + 1)}</span>
           </p>
         )}
