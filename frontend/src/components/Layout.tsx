@@ -1,3 +1,4 @@
+import SyncNotifier from './version/SyncNotifier'
 import { Outlet } from 'react-router-dom'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -183,6 +184,7 @@ function Layout() {
 
   return (
     <div className="h-screen flex flex-col bg-background">
+      <SyncNotifier />
       <PanelGroup ref={groupRef} direction="horizontal" className="flex-1">
         {/* Sidebar */}
         <Panel

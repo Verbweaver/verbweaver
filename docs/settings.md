@@ -51,7 +51,7 @@ Keeps your project in sync with an online copy when you work with others or on s
 
 ![Settings, Collaboration: automatic pull and push options](images/settings-collaboration.png)
 
-- **Automatic Pull:** regularly brings in changes made elsewhere.
+- **Automatic Pull:** regularly brings in changes made elsewhere. If they clash with yours, nothing changes and a notification takes you to choose what to keep. Automatic pull and push wait until you do.
 - **Automatic Push:** regularly sends your saved versions to the online copy.
 
 Tick either one, choose how often (in seconds, minutes, or hours), then click **Save Collaboration Settings**. See [Version Control](version-control.md) for more about pulling and pushing.

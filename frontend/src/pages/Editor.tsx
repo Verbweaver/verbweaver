@@ -9,6 +9,11 @@ import { useThemeStore } from '../store/themeStore'
 import { useTabStore, isEmptyEditorTab, FOCUS_EDITOR_EVENT } from '../store/tabStore'
 import EditorSidebar from '../components/editor/EditorSidebar'
 import PageDetailsPanel from '../components/editor/PageDetailsPanel'
+import ClashPanel from '../components/editor/ClashPanel'
+import FileSyncBanner from '../components/version/FileSyncBanner'
+import { useOpenVersionControl } from '../hooks/useOpenVersionControl'
+import { useRemoteCheck } from '../hooks/useRemoteCheck'
+import { useSyncStore } from '../store/syncStore'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
 import toast from 'react-hot-toast'
 import { EDITOR_DEFAULT_FONT_SIZE, HELP_DOCS, STORAGE_KEYS, isElectron } from '@verbweaver/shared'
@@ -660,7 +665,8 @@ function EditorView() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   // Save file
-  const handleSave = useCallback(async () => {
+  /** Save the open file. Resolves to false if that failed. */
+  const handleSave = useCallback(async (): Promise<boolean> => {
     if (isModified) {
       try {
         if (isElectron() && localFilePath && window.electronAPI) {
@@ -698,8 +704,10 @@ function EditorView() {
         }
       } catch (error) {
         toast.error('Failed to save file')
+        return false
       }
     }
+    return true
   }, [currentFile, currentProject, content, isModified, saveFile, localFilePath, findEditorTab, updateTab])
 
   const handleDuplicate = useCallback(async () => {
@@ -867,6 +875,17 @@ function EditorView() {
     if (!isElectron() && currentFile) return (currentFile as any).path || currentFile.id
     return undefined
   }, [localFilePath, currentProjectPath, currentFile])
+
+  // Whether this page is waiting to be combined after a pull (#245), so its clashes get a panel
+  useRemoteCheck()
+  const isCombining = useSyncStore(s => Boolean(previewProjectRel && s.status?.merge?.conflicts.some(c => c.projectPath === previewProjectRel)))
+  const openVersionControl = useOpenVersionControl()
+
+  const showNextClash = useCallback(() => {
+    const ed = editorRef.current
+    const next = ed?.getModel?.()?.findMatches('^<{7} ', false, true, false, null, false, 1)?.[0]
+    if (next) ed.revealLineInCenter(next.range.startLineNumber)
+  }, [])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -1294,6 +1313,8 @@ function EditorView() {
         </div>
       )}
 
+      {previewProjectRel && <FileSyncBanner path={previewProjectRel} />}
+
       {/* Editor Content */}
       <PanelGroup direction="horizontal" className="flex-1">
         <Panel defaultSize={20} minSize={15} maxSize={30}>
@@ -1306,6 +1327,15 @@ function EditorView() {
           <PanelGroup direction="horizontal">
           <Panel id="editor-text" order={1} minSize={30}>
           <div className="h-full flex flex-col">
+          {isCombining && loadedKey && (
+            <ClashPanel
+              key={loadedKey}
+              text={content}
+              onChange={handleEditorChange}
+              onShowNext={showNextClash}
+              onDone={async () => { if (await handleSave()) openVersionControl() }}
+            />
+          )}
           {isMarkdownPage && (
             <PageDetailsPanel content={content} onChange={handleEditorChange} otherPages={otherPageDetails} />
           )}

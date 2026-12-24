@@ -4,7 +4,7 @@ import toast from 'react-hot-toast'
 import { useProjectStore } from './projectStore'
 import { apiClient } from '../api/client'
 import { gitApi } from '../api/gitApi'
-import { parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter } from '../utils/frontMatter'
+import { detailsHaveConflict, parseMarkdownWithFrontMatter, stringifyMarkdownWithFrontMatter } from '../utils/frontMatter'
 
 // Check if we're in Electron
 
@@ -452,10 +452,17 @@ export const useNodeStore = create<NodeState>((set, get) => ({
     // on the cache right after a save would write the old text back (#182).
     let node = cached;
     if (isElectron() && window.electronAPI && currentProjectPath && cached.isMarkdown) {
+      let conflicted = false;
       try {
-        const parsed = parseMarkdownWithFrontMatter(await window.electronAPI.readFile(path));
+        const onDisk = await window.electronAPI.readFile(path);
+        conflicted = detailsHaveConflict(onDisk);
+        const parsed = parseMarkdownWithFrontMatter(onDisk);
         node = { ...cached, metadata: { ...cached.metadata, ...parsed.metadata }, content: parsed.content };
       } catch { /* fall back to the cached copy */ }
+      if (conflicted) {
+        toast.error('This page has two versions to combine. Open it in the Editor first.');
+        throw new Error(`Unresolved merge conflicts in ${path}`);
+      }
     }
 
     const updatedMetadata = {

@@ -15,7 +15,9 @@ import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { spawn, ChildProcess, execFile, execSync } from 'child_process';
 import { autoUpdater } from 'electron-updater';
-import { RELEASES_URL, type UpdateCheckOutcome, type DependencyStatus } from '@verbweaver/shared';
+import {
+  RELEASES_URL, type DependencyStatus, type GitResolveRequest, type GitSyncOptions, type UpdateCheckOutcome,
+} from '@verbweaver/shared';
 import Store from 'electron-store';
 import * as net from 'net';
 import * as path from 'path';
@@ -25,6 +27,10 @@ import * as jsYaml from 'js-yaml';
 import { ProjectWatcher } from './projectWatcher';
 import { syncGlobalTemplates, templateSources, describeDefaults, restoreDefaults } from './globalTemplates';
 import { BackendLog } from './backendLog';
+import { runGit, runGitOnFiles, gitErrorMessage, isNotARepo, gitRepoInfo } from './git';
+import {
+  abortMerge, assertNoMerge, finishMerge, pull, push, resolvePull, revertCommit, syncStatus, withRepo,
+} from './gitSync';
 // For Windows Job Objects, we'll lazy-load ffi bindings only on win32
 
 // Helper function to generate a slug for filenames (simple version)
@@ -336,61 +342,6 @@ async function writeProjectReadme(
   const raw = await fs.readFile(src, 'utf-8');
   await fs.writeFile(dst, renderProjectReadme(raw, name, description), 'utf-8');
   return true;
-}
-
-interface GitResult {
-  code: number | null;
-  stdout: Buffer;
-  stderr: string;
-  /** Set when git could not be started at all (e.g. ENOENT: not installed) */
-  spawnError?: NodeJS.ErrnoException;
-}
-
-/** Run git in `cwd` and collect its output. Never rejects; check `code` / `spawnError`. */
-function runGit(cwd: string, args: string[]): Promise<GitResult> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let stderr = '';
-    let settled = false;
-    const done = (r: GitResult) => { if (!settled) { settled = true; resolve(r); } };
-    const git = spawn('git', args, { cwd, shell: false });
-    git.stdout.on('data', (d: Buffer) => chunks.push(Buffer.from(d)));
-    git.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
-    git.on('error', (err: NodeJS.ErrnoException) =>
-      done({ code: null, stdout: Buffer.concat(chunks), stderr, spawnError: err }));
-    git.on('close', (code: number | null) => done({ code, stdout: Buffer.concat(chunks), stderr }));
-  });
-}
-
-/** A readable message for a failed git command, shown to the user on the Version Control page. */
-function gitErrorMessage(r: GitResult, cwd: string, what: string): string {
-  if (r.spawnError) {
-    return r.spawnError.code === 'ENOENT'
-      ? 'Git is not installed, or Verbweaver cannot find it. Install Git and restart Verbweaver.'
-      : `Could not run Git: ${r.spawnError.message}`;
-  }
-  if (/dubious ownership/i.test(r.stderr)) {
-    return 'Git refused to open this folder because it belongs to a different user account. ' +
-      'To trust it, run this in a terminal, then click refresh:\n\n' +
-      `git config --global --add safe.directory "${cwd}"`;
-  }
-  return r.stderr.trim() || `${what} failed (git exit code ${r.code})`;
-}
-
-function isNotARepo(r: GitResult): boolean {
-  return r.code === 128 && /not a git repository/i.test(r.stderr);
-}
-
-/**
- * Whether `dir` is inside a Git working tree, and the project's path relative to the repo root
- * (`prefix`, e.g. "novel/"; empty when the project is the repo root). A project can live in a
- * subfolder of an existing repo, such as a clone from GitHub.
- */
-async function gitRepoInfo(dir: string): Promise<{ inRepo: boolean; prefix: string; result: GitResult }> {
-  const r = await runGit(dir, ['rev-parse', '--is-inside-work-tree', '--show-prefix']);
-  if (r.code !== 0) return { inRepo: false, prefix: '', result: r };
-  const [inside, prefix = ''] = r.stdout.toString('utf8').split('\n');
-  return { inRepo: inside.trim() === 'true', prefix: prefix.trim(), result: r };
 }
 
 // Same text as the backend writes for web projects (backend/app/services/git_service.py)
@@ -2609,17 +2560,22 @@ function setupIpcHandlers() {
     return { changes, staged: [], untracked: [] };
   });
 
-  ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => {
+  ipc.handle('git:commit', async (_, projectPath: string, message: string, files?: string[]) => withRepo(projectPath, async () => {
+    await assertNoMerge(projectPath);
     if (files && files.length > 0) {
       // Stage the ticked files ("-A" so deletions are staged too), then commit exactly those
       // files, leaving anything else that was staged (possibly outside the project) alone
-      const add = await runGit(projectPath, ['add', '-A', '--', ...files]);
+      const add = await runGitOnFiles(projectPath, ['add', '-A'], files);
       if (add.code !== 0) throw new Error(gitErrorMessage(add, projectPath, 'git add'));
-      const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '-z', '--relative', '--', ...files]);
+      // "--no-renames" lists both names of a moved file; otherwise only the new one would be
+      // committed and the old one would stay behind (#247)
+      const staged = await runGit(projectPath, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--relative']);
       if (staged.code !== 0) throw new Error(gitErrorMessage(staged, projectPath, 'git diff'));
-      const paths = staged.stdout.toString('utf8').split('\0').filter(Boolean);
+      const selected = new Set(files);
+      const paths = staged.stdout.toString('utf8').split('\0').filter(Boolean)
+        .filter((p) => selected.has('.') || selected.has(p));
       if (paths.length === 0) throw new Error('There are no changes to commit in the selected files.');
-      const commit = await runGit(projectPath, ['commit', '-m', message, '--', ...paths]);
+      const commit = await runGitOnFiles(projectPath, ['commit', '-m', message], paths);
       if (commit.code !== 0) throw new Error(gitErrorMessage(commit, projectPath, 'Git commit'));
       return true;
     }
@@ -2627,51 +2583,15 @@ function setupIpcHandlers() {
     const commit = await runGit(projectPath, ['commit', '-m', message]);
     if (commit.code !== 0) throw new Error(gitErrorMessage(commit, projectPath, 'Git commit'));
     return true;
-  });
+  }));
 
-  ipc.handle('git:push', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['push'], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(`Git push failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
-
-  ipc.handle('git:pull', async (_, projectPath: string) => {
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['pull'], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(`Git pull failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
-  });
+  // Syncing with the online copy (gitSync.ts). These resolve to a result object, also on failure.
+  ipc.handle('git:syncStatus', (_, projectPath: string, options?: { fetch?: boolean }) => syncStatus(projectPath, options));
+  ipc.handle('git:push', (_, projectPath: string, options?: GitSyncOptions) => push(projectPath, options));
+  ipc.handle('git:pull', (_, projectPath: string, options?: GitSyncOptions) => pull(projectPath, options));
+  ipc.handle('git:resolvePull', (_, projectPath: string, request: GitResolveRequest) => resolvePull(projectPath, request));
+  ipc.handle('git:finishMerge', (_, projectPath: string) => finishMerge(projectPath));
+  ipc.handle('git:abortMerge', (_, projectPath: string) => abortMerge(projectPath));
 
   ipc.handle('git:getBranches', async (_, projectPath: string) => {
     const r = await runGit(projectPath, ['branch', '-a']);
@@ -2717,30 +2637,11 @@ function setupIpcHandlers() {
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['checkout', '-b', branchName], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let errorOutput = '';
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git create branch failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
+    return withRepo(projectPath, async () => {
+      await assertNoMerge(projectPath);
+      const r = await runGit(projectPath, ['checkout', '-b', branchName]);
+      if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, 'Git create branch'));
+      return true;
     });
   });
 
@@ -2748,101 +2649,38 @@ function setupIpcHandlers() {
     if (typeof branchName !== 'string' || !branchName || branchName.startsWith('-')) {
       throw new Error(`Invalid branch name: ${branchName}`);
     }
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', ['checkout', branchName], { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let errorOutput = '';
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git checkout failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
+    return withRepo(projectPath, async () => {
+      await assertNoMerge(projectPath);
+      const r = await runGit(projectPath, ['checkout', branchName]);
+      if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, 'Git checkout'));
+      return true;
     });
   });
 
   ipc.handle('git:getDiff', async (_, projectPath: string, filePath?: string) => {
-    
-    const args = ['diff'];
-    if (filePath) args.push('--', filePath);
-    
-    return new Promise((resolve, reject) => {
-      const git = spawn('git', args, { 
-        cwd: projectPath,
-        shell: false 
-      });
-      
-      let output = '';
-      let errorOutput = '';
-      
-      git.stdout.on('data', (data: Buffer) => {
-        output += data.toString();
-      });
-      
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-      
-      git.on('close', (code: number) => {
-        if (code === 0 || code === 1) { // code 1 means there are differences
-          resolve(output);
-        } else {
-          reject(new Error(errorOutput || `Git diff failed with code ${code}`));
-        }
-      });
-      
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    // Compare with the last commit. Git leaves out files it doesn't have yet, so compare a new
+    // file with nothing, which shows all of it as added.
+    const isNew = Boolean(filePath) && existsSync(join(projectPath, filePath!)) &&
+      (await runGit(projectPath, ['cat-file', '-e', `HEAD:./${filePath}`])).code !== 0;
+    const args = isNew
+      ? ['diff', '--no-index', '--', '/dev/null', filePath!]
+      : ['--literal-pathspecs', 'diff', 'HEAD', ...(filePath ? ['--', filePath] : [])];
+    const r = await runGit(projectPath, ['-c', 'core.quotepath=false', ...args]);
+    // 1 means there are differences
+    if (r.code !== 0 && r.code !== 1) throw new Error(gitErrorMessage(r, projectPath, 'Git diff'));
+    return r.stdout.toString('utf8');
   });
 
   ipc.handle('git:revert', async (_, projectPath: string, commitSha: string) => {
     if (typeof commitSha !== 'string' || !/^[0-9a-f]{4,64}$/i.test(commitSha)) {
       throw new Error(`Invalid commit SHA: ${commitSha}`);
     }
-    return new Promise((resolve, reject) => {
-      // Use 'git revert --no-edit <sha>' for a non-interactive revert
-      const git = spawn('git', ['revert', '--no-edit', commitSha], {
-        cwd: projectPath,
-        shell: false
-      });
-
-      let errorOutput = '';
-
-      git.stderr.on('data', (data: Buffer) => {
-        errorOutput += data.toString();
-      });
-
-      git.on('close', (code: number) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(errorOutput || `Git revert failed with code ${code}`));
-        }
-      });
-
-      git.on('error', (error: Error) => {
-        reject(error);
-      });
-    });
+    await revertCommit(projectPath, commitSha);
+    return true;
   });
 
-  ipc.handle('git:resetHard', async (_, projectPath: string) => {
+  ipc.handle('git:resetHard', async (_, projectPath: string) => withRepo(projectPath, async () => {
+    await assertNoMerge(projectPath);
     const repo = await gitRepoInfo(projectPath);
     if (!repo.inRepo) throw new Error(gitErrorMessage(repo.result, projectPath, 'Reset'));
     // Discard uncommitted changes and untracked files. When the project is a subfolder of a larger
@@ -2855,7 +2693,7 @@ function setupIpcHandlers() {
       if (r.code !== 0) throw new Error(gitErrorMessage(r, projectPath, `git ${args[0]}`));
     }
     return true;
-  });
+  }));
 
   // System operations
   ipc.handle('shell:openExternal', async (_, url: string) => {

@@ -31,6 +31,11 @@ export const HELP_GRAPH_SECTIONS = {
   PROGRESSION: 'progression',
 } as const;
 
+/** Headings in the Version Control guide that the app opens directly */
+export const HELP_VERSION_CONTROL_SECTIONS = {
+  READING_CHANGES: 'seeing-what-changed',
+} as const;
+
 // Section ids within HELP_DOCS.TEMPLATES
 export const HELP_TEMPLATES_SECTIONS = {
   /** How to write a Compiler template */
@@ -98,6 +103,7 @@ export const STORAGE_KEYS = {
   EDITOR_ATTACHMENTS_EXPANDED: 'verbweaver_editor_attachments_expanded',
   EDITOR_DETAILS_EXPANDED: 'verbweaver_editor_details_expanded',
   // 'false' once the guide beside Compiler templates is closed (#237)
+  DIFF_GUIDE_OPEN: 'verbweaver_diff_guide_open',
   EDITOR_TEMPLATE_GUIDE_OPEN: 'verbweaver_editor_template_guide_open',
   // Followed by _<project>: folders open in the Editor's Files list
   EDITOR_OPEN_FOLDERS: 'verbweaver_editor_open_folders',
