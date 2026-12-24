@@ -11,7 +11,7 @@ import path from 'node:path';
 import {
   buildDesktop, ensureFrontend, launchApp, closeApp, createProject, openProject, stopFrontend,
 } from '../../scripts/lib/electron-app.mjs';
-import { checkFilesButtonsStay, DEEP_FOLDERS } from './files-list.mjs';
+import { checkFilesButtonsStay, checkFolderClicks, DEEP_FOLDERS, folderArrow } from './files-list.mjs';
 
 // A 2x2 red PNG
 const PNG = Buffer.from(
@@ -242,7 +242,7 @@ async function choose({ app, win }, name) {
 async function openFromTree(win, folder, fileName) {
   const file = win.getByTestId('viewer').getByText(fileName, { exact: true }).first();
   if (!(await file.isVisible().catch(() => false))) {
-    await win.getByTestId('viewer').getByText(folder, { exact: true }).first().click();
+    await folderArrow(win.getByTestId('viewer'), folder).click();
   }
   await file.click();
 }
@@ -443,8 +443,14 @@ test.describe('Viewer', () => {
     await fs.mkdir(path.join(projectPath, 'nodes', ...DEEP_FOLDERS), { recursive: true });
     await openViewer(win, projectPath);
     const v = win.getByTestId('viewer');
-    await v.getByRole('button', { name: 'nodes', exact: true }).click();
+    await folderArrow(v, 'nodes').click();
     await checkFilesButtonsStay(v, 3);
+  });
+
+  test('a folder\'s name selects it and its arrow opens it (#248)', async ({ viewer }) => {
+    const { win, projectPath } = viewer;
+    await openViewer(win, projectPath);
+    await checkFolderClicks(win.getByTestId('viewer'), 'alpha.md');
   });
 
   test('Find in Files keeps every folder, and closing it leaves the list as it was', async ({ viewer }) => {
